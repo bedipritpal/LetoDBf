@@ -318,6 +318,17 @@ extern HB_EXPORT HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary );
+/* Operation-local diagnostics for the Harbour RDD CREATE; no wire change. */
+typedef struct
+{
+   HB_USHORT uiGenCode, uiSubCode, uiOsCode, uiFlags;
+   HB_BOOL fDetailed;
+   char szDescription[ 256 ];
+} LETOCREATEERROR;
+
+extern LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
+                                         const char * szFields, unsigned int uiArea, const char * szCdpage,
+                                         HB_BOOL fTemporary, LETOCREATEERROR * pError );
 extern HB_EXPORT LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, int iShared, int iReadOnly, const char * szCdp, unsigned int uiArea );
 extern HB_EXPORT const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned long * ulLen );
 extern HB_EXPORT HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount );

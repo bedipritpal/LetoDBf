@@ -4366,8 +4366,61 @@ void LetoDbCreateAlias( const char * szFile, char * szAlias )
    *ptr = '\0';
 }
 
+/* Read the existing detailed failure. A retry flag describes the Harbour
+ * error handler capability, not whether a remote CREATE already changed disk. */
+static void leto_CreateReadError( LETOCREATEERROR * pError, const char * p, HB_SIZE n )
+{
+   HB_USHORT aCode[ 4 ];
+   unsigned int i;
+   const char * end = p + n;
+
+   if( n < 6 || memcmp( p, "-004:", 5 ) != 0 )
+      return;
+   p += 5;
+   for( i = 0; i < 4; ++i )
+   {
+      HB_ULONG ulCode = 0;
+      if( p == end || *p < '0' || *p > '9' )
+         return;
+      do
+      {
+         ulCode = ulCode * 10 + ( *p++ - '0' );
+         if( ulCode > 65535 )
+            return;
+      }
+      while( p < end && *p >= '0' && *p <= '9' );
+      if( i < 3 && ( p == end || *p++ != '-' ) )
+         return;
+      aCode[ i ] = ( HB_USHORT ) ulCode;
+   }
+   if( ! aCode[ 0 ] || ( p < end && *p != '\t' && *p != '!' ) )
+      return;
+   pError->uiGenCode = aCode[ 0 ];
+   pError->uiSubCode = aCode[ 1 ];
+   pError->uiOsCode = aCode[ 2 ];
+   pError->uiFlags = aCode[ 3 ];
+   pError->fDetailed = HB_TRUE;
+   /* Use the caller's filename. Do not show or log a server filesystem path. */
+   if( p < end && *p++ == '!' )
+   {
+      HB_SIZE j = 0;
+      while( p < end && *p && j < sizeof( pError->szDescription ) - 1 )
+      {
+         HB_UCHAR ch = ( HB_UCHAR ) *p++;
+         pError->szDescription[ j++ ] = ch < 32 || ch == 127 ? ' ' : ( char ) ch;
+      }
+      pError->szDescription[ j ] = '\0';
+   }
+}
+
 LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
                                const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary )
+{
+   return leto_DbCreateTableEx( pConnection, szFile, szAlias, szFields, uiArea, szCdpage, fTemporary, NULL );
+}
+
+LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
+                               const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary, LETOCREATEERROR * pError )
 {
    LETOCONNECTION * pCallerConn = pConnection;
    LETOTABLE *   pTable;
@@ -4376,7 +4429,11 @@ LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile
    char *        ptrTmp;
    HB_USHORT     uiFields = 0;
    unsigned long ulLen;
+   long          lReply;
    char          szNewAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
+
+   if( pError )
+      memset( pError, 0, sizeof( *pError ) );
 
 #ifdef LETO_SMBSERVER
 
@@ -4421,7 +4478,8 @@ LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile
                     pCallerConn->uiMemoType,  pCallerConn->szMemoExt, pCallerConn->uiMemoBlocksize,
                     uiFields, szFields, uiArea, szCdpage ? szCdpage : "", hb_setGetDateFormat(),
                     fTemporary ? 'T' : 'F' );
-   if( ! leto_DataSendRecv( pConnection, szData, ulLen ) )
+   lReply = leto_DataSendRecv( pConnection, szData, ulLen );
+   if( ! lReply )
    {
       hb_xfree( szData );
       return NULL;
@@ -4433,8 +4491,12 @@ LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile
    {
       unsigned int  ui;
 
-      if( ptr[ 4 ] == ':' )
+      if( lReply > 4 && ptr[ 4 ] == ':' )
+      {
          sscanf( ptr + 5, "%u-%d-", &ui, &pConnection->iError );
+         if( pError )
+            leto_CreateReadError( pError, ptr, ( HB_SIZE ) lReply );
+      }
       else
          pConnection->iError = 1021;
 
