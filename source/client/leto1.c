@@ -47,11 +47,16 @@
 
 #include "rddleto.h"
 
+#if ! defined( __LETO_C_API__ )
+   #undef HB_FUNC
+   #define HB_FUNC( funcname )  LETO_HB_FUNC_LOCKED( funcname )
+#endif
+
 #define SUPERTABLE   ( &s_letoSuper )
 
 typedef struct
 {
-   unsigned int uiConnection;
+   LETOCONNECTION * pConnection;
    HB_ULONG     ulAreaID;
    LETOAREAP    pArea;
 } FINDAREASTRU;
@@ -213,6 +218,13 @@ static _HB_INLINE_ void leto_SetAreaFlags( LETOAREAP pArea )
    pArea->area.fFound = pArea->pTable->fFound;
 }
 
+void leto_FuncLockArea( LETOFUNCLOCK * pLock )
+{
+   AREAP pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
+
+   letoFuncLock( pLock, ( pArea && pArea->rddID == s_uiRddIdLETO ) ? ( ( LETOAREAP ) pArea )->pTable : NULL );
+}
+
 static _HB_INLINE_ HB_BOOL leto_CheckArea( LETOAREAP pArea )
 {
    return pArea && ( ( AREAP ) pArea )->rddID == s_uiRddIdLETO;
@@ -221,7 +233,7 @@ static _HB_INLINE_ HB_BOOL leto_CheckArea( LETOAREAP pArea )
 static _HB_INLINE_ HB_BOOL leto_CheckAreaConn( AREAP pArea, LETOCONNECTION * pConnection )
 {
    return pArea && pArea->rddID == s_uiRddIdLETO && ( ( LETOAREAP ) pArea )->pTable &&
-          ( ( LETOAREAP ) pArea )->pTable->uiConnection == pConnection->iConnection;
+          letoGetTableConn( ( ( LETOAREAP ) pArea )->pTable ) == pConnection;
 }
 
 static HB_ERRCODE leto_ClearBuffer( AREAP pArea, void * p )
@@ -294,7 +306,7 @@ static LETOCONNECTION * leto_GetWAConn( AREAP pArea )
    if( pArea && pArea->rddID == s_uiRddIdLETO )
    {
       if( ( ( LETOAREAP ) pArea )->pTable )
-         return letoGetConnPool( ( ( LETOAREAP ) pArea )->pTable->uiConnection );
+         return letoGetTableConn( ( ( LETOAREAP ) pArea )->pTable );
    }
    return NULL;
 }
@@ -354,7 +366,7 @@ static _HB_INLINE_ void leto_PutRec( LETOAREAP pArea )
    hb_rddSetNetErr( HB_FALSE );
    if( LetoDbPutRecord( pArea->pTable ) != 0 )
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
 
       if( pConnection->iError )
          commonError( pArea, pConnection->iError == 1000 ? EG_SYNTAX : EG_DATATYPE, pConnection->iError, 0, NULL, 0, NULL );
@@ -788,7 +800,7 @@ static HB_ERRCODE letoSkipRaw( LETOAREAP pArea, HB_LONG lToSkip )
       leto_SetAreaFlags( pArea );
    else
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
       int iErr;
 
       if( pConnection->iError != 1000 )
@@ -838,7 +850,7 @@ static HB_ERRCODE leto_IsRelationed( AREAP pArea, void * p )
 
 static HB_ERRCODE letoAppend( LETOAREAP pArea, HB_BOOL fUnLockAll )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE * pTable = pArea->pTable;
 
    HB_TRACE( HB_TR_DEBUG, ( "letoAppend(%p, %d)", pArea, ( int ) fUnLockAll ) );
@@ -927,7 +939,7 @@ static HB_ERRCODE letoFieldInfo( LETOAREAP pArea, HB_USHORT uiIndex, HB_USHORT u
    if( uiType == DBS_BLOB_LEN && ( pField->uiType == HB_FT_MEMO || pField->uiType == HB_FT_BLOB ||
                                    pField->uiType == HB_FT_PICTURE || pField->uiType == HB_FT_OLE ) )
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
       char         szData[ 42 ];
       HB_ULONG     ulLen = eprintf( szData, "%c;%lu;%d;%d;", LETOCMD_dbi, pTable->hTable, DBS_BLOB_LEN, uiIndex );
 
@@ -947,7 +959,7 @@ static HB_ERRCODE letoFieldInfo( LETOAREAP pArea, HB_USHORT uiIndex, HB_USHORT u
       if( pField->uiType == HB_FT_AUTOINC || pField->uiType == HB_FT_ROWVER ||
           ( pField->uiFlags & HB_FF_AUTOINC ) )
       {
-         LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+         LETOCONNECTION * pConnection = letoGetTableConn( pTable );
          char         szData[ 42 ];
          HB_ULONG     ulLen;
          const char * ptr;
@@ -1007,7 +1019,7 @@ static HB_ERRCODE letoFlush( LETOAREAP pArea )
    {
       /* pTable->uiUpdated |= LETO_FLAG_UPD_FLUSH; */
       leto_PutRec( pArea );
-      if( ! letoGetConnPool( pTable->uiConnection )->fTransActive )
+      if( ! letoGetTableConn( pTable )->fTransActive )
       {
          if( LetoDbCommit( pTable ) )
             return HB_FAILURE;
@@ -1343,8 +1355,18 @@ static HB_ERRCODE letoGetValue( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pIt
 }
 
 #define letoGetVarLen  NULL
-#define letoGoCold     NULL
 #define letoGoHot      NULL
+
+/* write pending record changes to server; used by hb_dbDetach() and others via SELF_GOCOLD() */
+static HB_ERRCODE letoGoCold( LETOAREAP pArea )
+{
+   HB_TRACE( HB_TR_DEBUG, ( "letoGoCold(%p)", pArea ) );
+
+   if( pArea->pTable && pArea->pTable->uiUpdated )
+      leto_PutRec( pArea );
+
+   return HB_SUCCESS;
+}
 
 static HB_ERRCODE letoPutRec( LETOAREAP pArea, HB_BYTE * pBuffer )
 {
@@ -1960,7 +1982,7 @@ static HB_ERRCODE letoRecInfo( LETOAREAP pArea, PHB_ITEM pRecID, HB_USHORT uiInf
 
          if( LetoDbIsRecLocked( pTable, ulRecNo, &uiRes ) )
          {
-            LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+            LETOCONNECTION * pConnection = letoGetTableConn( pTable );
 
             if( pConnection->iError )
                commonError( pArea, pConnection->iError == 1038 ? EG_DATATYPE : EG_SYNTAX, pConnection->iError, 0,
@@ -2091,7 +2113,7 @@ static HB_ERRCODE letoClose( LETOAREAP pArea )
 
    if( pTable )
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
 
       if( pConnection->fTransActive )
          return HB_FAILURE;
@@ -2593,7 +2615,7 @@ static HB_ERRCODE letoInfo( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
       return errCode;
    }
    else
-      pConnection = letoGetConnPool( pTable->uiConnection );
+      pConnection = letoGetTableConn( pTable );
 
    switch( uiIndex )
    {
@@ -2871,7 +2893,7 @@ static HB_ERRCODE letoInfo( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
                      leto_SetAreaFlags( pArea );
                else
                {
-                     LETOCONNECTION * pConn = letoGetConnPool( pTable->uiConnection );
+                     LETOCONNECTION * pConn = letoGetTableConn( pTable );
 
                      commonError( pArea,
                                   pConn->iError == 1000 ? EG_SYNTAX : EG_DATATYPE,
@@ -3098,7 +3120,7 @@ static HB_ERRCODE letoSysName( LETOAREAP pArea, HB_BYTE * pBuffer )
 
 static HB_ERRCODE letoEval( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    DBLOCKINFO       dbLockInfo;
    PHB_ITEM pProces = hb_itemPutNS( NULL, 0 );
    PHB_ITEM pEvalut = hb_itemPutNS( NULL, 0 );
@@ -3336,7 +3358,7 @@ static HB_ERRCODE letoPack( LETOAREAP pArea )
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
-   if( letoGetConnPool( pTable->uiConnection )->fTransActive )
+   if( letoGetTableConn( pTable )->fTransActive )
    {
       commonError( pArea, EG_SYNTAX, 1031, 0, NULL, 0, NULL );
       return HB_FAILURE;
@@ -3372,7 +3394,7 @@ static char * leto_PutTransInfo( LETOAREAP pArea, LETOAREAP pAreaDst, LPDBTRANSI
    if( pArr )
    {
 #if ! defined( __XHARBOUR__ )
-      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
       HB_SIZE nLen = szFor ? strlen( szFor ) : 0;
 
       if( szFor && Leto_VarExprCreate( NULL, szFor, nLen, NULL, NULL ) )
@@ -3514,7 +3536,7 @@ static void leto_CleanTransInfo( LPDBTRANSINFO pTransInfo, PHB_ITEM pFor, PHB_IT
 
 static HB_ERRCODE letoSort( LETOAREAP pArea, LPDBSORTINFO pSortInfo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LPDBTRANSINFO pTransInfo = &pSortInfo->dbtri;
    LETOAREAP     pAreaDst = ( LETOAREAP ) pTransInfo->lpaDest;
    HB_BOOL       fLetoAreaDst = leto_CheckArea( pAreaDst );
@@ -3544,7 +3566,7 @@ static HB_ERRCODE letoSort( LETOAREAP pArea, LPDBSORTINFO pSortInfo )
          pTransInfo->dbsci.fOptimized = Leto_VarExprTest( hb_itemGetCPtr( pTransInfo->dbsci.lpstrWhile ), fMemvarAllowed );
    }
    if( ! fLetoAreaDst || ! pTransInfo->dbsci.fOptimized ||
-       ( pArea->pTable->uiConnection != pAreaDst->pTable->uiConnection ) )
+       ( letoGetTableConn( pArea->pTable ) != letoGetTableConn( pAreaDst->pTable ) ) )
    {
       PHB_ITEM pFor = NULL, pWhile = NULL;
       HB_BOOL  fValid = leto_ChkTransInfo( pTransInfo, &pFor, &pWhile );
@@ -3627,7 +3649,7 @@ static HB_ERRCODE letoSort( LETOAREAP pArea, LPDBSORTINFO pSortInfo )
 
 static HB_ERRCODE letoTrans( LETOAREAP pArea, LPDBTRANSINFO pTransInfo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOAREAP  pAreaDst = ( LETOAREAP ) pTransInfo->lpaDest;
    HB_BOOL    fLetoAreaDst = leto_CheckArea( pAreaDst );
    HB_ERRCODE errCode = HB_FAILURE;
@@ -3657,7 +3679,7 @@ static HB_ERRCODE letoTrans( LETOAREAP pArea, LPDBTRANSINFO pTransInfo )
          pTransInfo->dbsci.fOptimized = Leto_VarExprTest( hb_itemGetCPtr( pTransInfo->dbsci.lpstrWhile ), fMemvarAllowed );
    }
    if( ! fLetoAreaDst || ! pTransInfo->dbsci.fOptimized ||
-       ( pArea->pTable->uiConnection != pAreaDst->pTable->uiConnection ) )
+       ( letoGetTableConn( pArea->pTable ) != letoGetTableConn( pAreaDst->pTable ) ) )
    {
       PHB_ITEM pFor = NULL, pWhile = NULL;
       HB_BOOL  fValid = leto_ChkTransInfo( pTransInfo, &pFor, &pWhile );
@@ -3751,7 +3773,7 @@ static HB_ERRCODE letoZap( LETOAREAP pArea )
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
-   if( letoGetConnPool( pTable->uiConnection )->fTransActive )
+   if( letoGetTableConn( pTable )->fTransActive )
    {
       commonError( pArea, EG_SYNTAX, 1031, 0, NULL, 0, NULL );
       return HB_FAILURE;
@@ -3842,7 +3864,7 @@ static HB_ERRCODE letoClearRel( LETOAREAP pArea )
       errCode = SUPER_CLEARREL( ( AREAP ) pArea );
       if( errCode == HB_SUCCESS && pTable )
       {
-         LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+         LETOCONNECTION * pConnection = letoGetTableConn( pTable );
 
          if( pConnection->uiServerMode >= 3 )
          {
@@ -3899,7 +3921,7 @@ static HB_BOOL leto_TestRelCyclic( PHB_ITEM pParentChain, HB_USHORT uiChildArea 
 /* can fail at server because of CB with a user function/ local variable, ignored if ! FORCEOPT */
 static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    HB_ERRCODE errCode;
    HB_BOOL    bCyclic;
 
@@ -3928,8 +3950,11 @@ static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
    errCode = SUPER_SETREL( ( AREAP ) pArea, pRelInf );
    if( errCode == HB_SUCCESS )
    {
+      LETOAREAP pChild = ( LETOAREAP ) hb_rddGetWorkAreaPointer( pRelInf->lpaChild->uiArea );
+
       if( pConnection->uiServerMode >= 3 &&  /* only possible in No_Save_WA = 1 */
-          leto_CheckArea( ( LETOAREAP ) hb_rddGetWorkAreaPointer( pRelInf->lpaChild->uiArea ) ) )
+          leto_CheckArea( pChild ) && pChild->pTable &&
+          letoGetTableConn( pChild->pTable ) == pConnection )
       {
          char *   szData = NULL;
          HB_ULONG ulLen = 0;
@@ -3946,9 +3971,10 @@ static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
             ulLen = hb_itemGetCLen( pRelInf->abKey ) + 32;
             szData = ( char * ) hb_xgrab( ulLen );
 
-            /* parent area transmitted as server internal ulAreaID, in this mode same as pRelInf->lpaParent->uiArea */
-            ulLen = eprintf( szData, "%c;%lu;01;%u;%s;", LETOCMD_rela, pArea->pTable->hTable,
-                                                         pRelInf->lpaChild->uiArea, hb_itemGetCPtr( pRelInf->abKey ) );
+            /* areas transmitted as server internal ulAreaID, which differs from the client
+             * work area number for areas moved by hb_dbDetach()/ hb_dbRequest() */
+            ulLen = eprintf( szData, "%c;%lu;01;%lu;%s;", LETOCMD_rela, pArea->pTable->hTable,
+                                                          pChild->pTable->hTable, hb_itemGetCPtr( pRelInf->abKey ) );
          }
 
          if( errCode == HB_SUCCESS )
@@ -3986,7 +4012,7 @@ static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
 
 static HB_ERRCODE letoOrderListAdd( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE *      pTable = pArea->pTable;
    char             szIFileName[ HB_PATH_MAX ];
 
@@ -4026,7 +4052,7 @@ static HB_ERRCODE letoOrderListClear( LETOAREAP pArea )  /* OrdListClear() */
 
 static HB_ERRCODE letoOrderListDelete( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )  /* OrdBagClear */
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE *   pTable = pArea->pTable;
    char          szBagName[ HB_PATH_MAX ];
 
@@ -4105,7 +4131,7 @@ static HB_ERRCODE letoOrderListRebuild( LETOAREAP pArea )
 
 static HB_ERRCODE letoOrderCreate( LETOAREAP pArea, LPDBORDERCREATEINFO pOrderInfo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE *   pTable = pArea->pTable;
    const char *  szKey, * szFor, * szBagName;
    char          szTag[ LETO_MAX_TAGNAME + 1 ];
@@ -4343,7 +4369,7 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
    else
      return HB_FAILURE;
 
-   pConnection = letoGetConnPool( pTable->uiConnection );
+   pConnection = letoGetTableConn( pTable );
    switch( uiIndex )
    {
       case DBOI_CONDITION:
@@ -5051,7 +5077,7 @@ static HB_ERRCODE letoClearFilter( LETOAREAP pArea )
 #if ! defined(  __XHARBOUR__ )
          if( pTable->pFilterVar )
          {
-            LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+            LETOCONNECTION * pConnection = letoGetTableConn( pTable );
 
             Leto_VarExprClear( pConnection, pTable->pFilterVar );
             hb_itemRelease( pTable->pFilterVar );
@@ -5098,7 +5124,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
 
          if( fCanOptimize && hb_setGetForceOpt() )
          {
-            LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+            LETOCONNECTION * pConnection = letoGetTableConn( pTable );
             HB_SIZE nLen = hb_itemGetCLen( pFilterInfo->abFilterText );
 
             /* first test for memvar in expression */
@@ -5133,7 +5159,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
          }
          else
          {
-            LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+            LETOCONNECTION * pConnection = letoGetTableConn( pTable );
 
             if( pArea->abFilterText )  /* reset to unmodified expression */
                hb_itemPutC( pFilterInfo->abFilterText, hb_itemGetCPtr( pArea->abFilterText ) );
@@ -5212,7 +5238,7 @@ static HB_BOOL leto_RelOptimized( LETOAREAP pArea )
 
 static HB_ERRCODE letoLocate( LETOAREAP pArea, HB_BOOL fContinue )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE * pTable = pArea->pTable;
    HB_BOOL     fOptimizeAble = pArea->area.dbsi.lpstrFor || pArea->area.dbsi.lpstrWhile;
    HB_ERRCODE  errCode;
@@ -5273,7 +5299,7 @@ static HB_ERRCODE letoLocate( LETOAREAP pArea, HB_BOOL fContinue )
 
 static HB_ERRCODE letoRawLock( LETOAREAP pArea, HB_USHORT uiAction, HB_ULONG ulRecNo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE * pTable = pArea->pTable;
 
    HB_TRACE( HB_TR_DEBUG, ( "letoRawLock(%p, %hu, %lu)", pArea, uiAction, ulRecNo ) );
@@ -5374,7 +5400,7 @@ static HB_ERRCODE letoRawLock( LETOAREAP pArea, HB_USHORT uiAction, HB_ULONG ulR
 
 static HB_ERRCODE letoLock( LETOAREAP pArea, LPDBLOCKINFO pLockInfo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE * pTable = pArea->pTable;
    HB_ULONG    ulRecNo = ( HB_ULONG ) hb_itemGetNL( pLockInfo->itmRecID );
    HB_USHORT   uiAction;
@@ -5423,7 +5449,7 @@ static HB_ERRCODE letoLock( LETOAREAP pArea, LPDBLOCKINFO pLockInfo )
 
 static HB_ERRCODE letoUnLock( LETOAREAP pArea, PHB_ITEM pRecNo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
    LETOTABLE * pTable = pArea->pTable;
    HB_ULONG    ulRecNo = hb_itemGetNL( pRecNo );
    HB_ERRCODE  errCode;
@@ -6165,94 +6191,628 @@ static HB_ERRCODE letoRddInfo( LPRDDNODE pRDD, HB_USHORT uiIndex, HB_ULONG ulCon
    return HB_SUCCESS;
 }
 
+/* Work area methods run with the connections of the table locked, so that a work area
+ * detached by hb_dbDetach() and requested by hb_dbRequest() in another thread can be used
+ * while the thread which opened it goes on to use the same connection for other tables. */
+static HB_ERRCODE letoBof_mt( LETOAREAP pArea, HB_BOOL * pBof )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoBof( pArea, pBof );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoEof_mt( LETOAREAP pArea, HB_BOOL * pEof )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoEof( pArea, pEof );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoFound_mt( LETOAREAP pArea, HB_BOOL * pFound )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoFound( pArea, pFound );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGoBottom_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGoBottom( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGoTo_mt( LETOAREAP pArea, HB_ULONG ulRecNo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGoTo( pArea, ulRecNo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGoToId_mt( LETOAREAP pArea, PHB_ITEM pItem )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGoToId( pArea, pItem );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGoTop_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGoTop( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoSeek_mt( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, HB_BOOL fFindLast )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoSeek( pArea, fSoftSeek, pKey, fFindLast );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoSkipFilter_mt( LETOAREAP pArea, HB_LONG lUpDown )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoSkipFilter( pArea, lUpDown );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoSkipRaw_mt( LETOAREAP pArea, HB_LONG lToSkip )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoSkipRaw( pArea, lToSkip );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoAddField_mt( LETOAREAP pArea, LPDBFIELDINFO pFieldInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoAddField( pArea, pFieldInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoAppend_mt( LETOAREAP pArea, HB_BOOL fUnLockAll )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoAppend( pArea, fUnLockAll );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoDeleteRec_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoDeleteRec( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoDeleted_mt( LETOAREAP pArea, HB_BOOL * pDeleted )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoDeleted( pArea, pDeleted );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoFieldInfo_mt( LETOAREAP pArea, HB_USHORT uiIndex, HB_USHORT uiType, PHB_ITEM pItem )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoFieldInfo( pArea, uiIndex, uiType, pItem );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoFlush_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoFlush( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGetRec_mt( LETOAREAP pArea, HB_BYTE ** pBuffer )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGetRec( pArea, pBuffer );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGetValue_mt( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGetValue( pArea, uiIndex, pItem );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoGoCold_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoGoCold( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoPutRec_mt( LETOAREAP pArea, HB_BYTE * pBuffer )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoPutRec( pArea, pBuffer );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoPutValue_mt( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoPutValue( pArea, uiIndex, pItem );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRecall_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoRecall( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRecCount_mt( LETOAREAP pArea, unsigned long * pRecCount )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoRecCount( pArea, pRecCount );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRecInfo_mt( LETOAREAP pArea, PHB_ITEM pRecID, HB_USHORT uiInfoType, PHB_ITEM pInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoRecInfo( pArea, pRecID, uiInfoType, pInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRecNo_mt( LETOAREAP pArea, HB_ULONG * ulRecNo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoRecNo( pArea, ulRecNo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRecId_mt( LETOAREAP pArea, PHB_ITEM pRecNo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoRecId( pArea, pRecNo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoClose_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoClose( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoInfo_mt( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoInfo( pArea, uiIndex, pItem );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoEval_mt( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoEval( pArea, pEvalInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoPack_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoPack( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoSort_mt( LETOAREAP pArea, LPDBSORTINFO pSortInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoSort( pArea, pSortInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoTrans_mt( LETOAREAP pArea, LPDBTRANSINFO pTransInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoTrans( pArea, pTransInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoZap_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoZap( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoChildEnd_mt( LETOAREAP pArea, LPDBRELINFO pRelInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoChildEnd( pArea, pRelInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoChildStart_mt( LETOAREAP pArea, LPDBRELINFO pRelInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoChildStart( pArea, pRelInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoChildSync_mt( LETOAREAP pArea, LPDBRELINFO pRelInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoChildSync( pArea, pRelInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoClearRel_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoClearRel( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoForceRel_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoForceRel( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoSetRel_mt( LETOAREAP pArea, LPDBRELINFO pRelInf )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoSetRel( pArea, pRelInf );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderListAdd_mt( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderListAdd( pArea, pOrderInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderListClear_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderListClear( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderListDelete_mt( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderListDelete( pArea, pOrderInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderListFocus_mt( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderListFocus( pArea, pOrderInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderListRebuild_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderListRebuild( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderCreate_mt( LETOAREAP pArea, LPDBORDERCREATEINFO pOrderInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderCreate( pArea, pOrderInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderDestroy_mt( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderDestroy( pArea, pOrderInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOrderInfo_mt( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERINFO pOrderInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoOrderInfo( pArea, uiIndex, pOrderInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoClearFilter_mt( LETOAREAP pArea )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoClearFilter( pArea );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoSetFilter_mt( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoSetFilter( pArea, pFilterInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoLocate_mt( LETOAREAP pArea, HB_BOOL fContinue )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoLocate( pArea, fContinue );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRawLock_mt( LETOAREAP pArea, HB_USHORT uiAction, HB_ULONG ulRecNo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoRawLock( pArea, uiAction, ulRecNo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoLock_mt( LETOAREAP pArea, LPDBLOCKINFO pLockInfo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoLock( pArea, pLockInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoUnLock_mt( LETOAREAP pArea, PHB_ITEM pRecNo )
+{
+   void *     pLock = letoTableLock( pArea->pTable );
+   HB_ERRCODE errCode = letoUnLock( pArea, pRecNo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoCreate_mt( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
+{
+   void *     pLock = letoPoolLockCurrent();
+   HB_ERRCODE errCode = letoCreate( pArea, pCreateInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoOpen_mt( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
+{
+   void *     pLock = letoPoolLockCurrent();
+   HB_ERRCODE errCode = letoOpen( pArea, pOpenInfo );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoDrop_mt( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pItemIndex, HB_ULONG ulConnect )
+{
+   void *     pLock = letoPoolLockCurrent();
+   HB_ERRCODE errCode = letoDrop( pRDD, pItemTable, pItemIndex, ulConnect );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoExists_mt( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pItemIndex, HB_ULONG ulConnect )
+{
+   void *     pLock = letoPoolLockCurrent();
+   HB_ERRCODE errCode = letoExists( pRDD, pItemTable, pItemIndex, ulConnect );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRename_mt( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pItemIndex, PHB_ITEM pItemNew, HB_ULONG ulConnect )
+{
+   void *     pLock = letoPoolLockCurrent();
+   HB_ERRCODE errCode = letoRename( pRDD, pItemTable, pItemIndex, pItemNew, ulConnect );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
+static HB_ERRCODE letoRddInfo_mt( LPRDDNODE pRDD, HB_USHORT uiIndex, HB_ULONG ulConnect, PHB_ITEM pItem )
+{
+   void *     pLock = letoPoolLockCurrent();
+   HB_ERRCODE errCode = letoRddInfo( pRDD, uiIndex, ulConnect, pItem );
+
+   letoTableUnlock( pLock );
+   return errCode;
+}
+
 #define letoWhoCares  NULL
 
-static const RDDFUNCS s_letoTable = { ( DBENTRYP_BP ) letoBof,
-                                      ( DBENTRYP_BP ) letoEof,
-                                      ( DBENTRYP_BP ) letoFound,
-                                      ( DBENTRYP_V ) letoGoBottom,
-                                      ( DBENTRYP_UL ) letoGoTo,
-                                      ( DBENTRYP_I ) letoGoToId,
-                                      ( DBENTRYP_V ) letoGoTop,
-                                      ( DBENTRYP_BIB ) letoSeek,
+static const RDDFUNCS s_letoTable = { ( DBENTRYP_BP ) letoBof_mt,
+                                      ( DBENTRYP_BP ) letoEof_mt,
+                                      ( DBENTRYP_BP ) letoFound_mt,
+                                      ( DBENTRYP_V ) letoGoBottom_mt,
+                                      ( DBENTRYP_UL ) letoGoTo_mt,
+                                      ( DBENTRYP_I ) letoGoToId_mt,
+                                      ( DBENTRYP_V ) letoGoTop_mt,
+                                      ( DBENTRYP_BIB ) letoSeek_mt,
                                       ( DBENTRYP_L ) letoSkip,
-                                      ( DBENTRYP_L ) letoSkipFilter,
-                                      ( DBENTRYP_L ) letoSkipRaw,
-                                      ( DBENTRYP_VF ) letoAddField,
-                                      ( DBENTRYP_B ) letoAppend,
+                                      ( DBENTRYP_L ) letoSkipFilter_mt,
+                                      ( DBENTRYP_L ) letoSkipRaw_mt,
+                                      ( DBENTRYP_VF ) letoAddField_mt,
+                                      ( DBENTRYP_B ) letoAppend_mt,
                                       ( DBENTRYP_I ) letoCreateFields,
-                                      ( DBENTRYP_V ) letoDeleteRec,
-                                      ( DBENTRYP_BP ) letoDeleted,
+                                      ( DBENTRYP_V ) letoDeleteRec_mt,
+                                      ( DBENTRYP_BP ) letoDeleted_mt,
                                       ( DBENTRYP_SP ) letoFieldCount,
                                       ( DBENTRYP_VF ) letoFieldDisplay,
-                                      ( DBENTRYP_SSI ) letoFieldInfo,
+                                      ( DBENTRYP_SSI ) letoFieldInfo_mt,
                                       ( DBENTRYP_SCP ) letoFieldName,
-                                      ( DBENTRYP_V ) letoFlush,
-                                      ( DBENTRYP_PP ) letoGetRec,
-                                      ( DBENTRYP_SI ) letoGetValue,
+                                      ( DBENTRYP_V ) letoFlush_mt,
+                                      ( DBENTRYP_PP ) letoGetRec_mt,
+                                      ( DBENTRYP_SI ) letoGetValue_mt,
                                       ( DBENTRYP_SVL ) letoGetVarLen,
-                                      ( DBENTRYP_V ) letoGoCold,
+                                      ( DBENTRYP_V ) letoGoCold_mt,
                                       ( DBENTRYP_V ) letoGoHot,
-                                      ( DBENTRYP_P ) letoPutRec,
-                                      ( DBENTRYP_SI ) letoPutValue,
-                                      ( DBENTRYP_V ) letoRecall,
-                                      ( DBENTRYP_ULP ) letoRecCount,
-                                      ( DBENTRYP_ISI ) letoRecInfo,
-                                      ( DBENTRYP_ULP ) letoRecNo,
-                                      ( DBENTRYP_I ) letoRecId,
+                                      ( DBENTRYP_P ) letoPutRec_mt,
+                                      ( DBENTRYP_SI ) letoPutValue_mt,
+                                      ( DBENTRYP_V ) letoRecall_mt,
+                                      ( DBENTRYP_ULP ) letoRecCount_mt,
+                                      ( DBENTRYP_ISI ) letoRecInfo_mt,
+                                      ( DBENTRYP_ULP ) letoRecNo_mt,
+                                      ( DBENTRYP_I ) letoRecId_mt,
                                       ( DBENTRYP_S ) letoSetFieldExtent,
                                       ( DBENTRYP_CP ) letoAlias,
-                                      ( DBENTRYP_V ) letoClose,
-                                      ( DBENTRYP_VO ) letoCreate,
-                                      ( DBENTRYP_SI ) letoInfo,
+                                      ( DBENTRYP_V ) letoClose_mt,
+                                      ( DBENTRYP_VO ) letoCreate_mt,
+                                      ( DBENTRYP_SI ) letoInfo_mt,
                                       ( DBENTRYP_V ) letoNewArea,
-                                      ( DBENTRYP_VO ) letoOpen,
+                                      ( DBENTRYP_VO ) letoOpen_mt,
                                       ( DBENTRYP_V ) letoRelease,
                                       ( DBENTRYP_SP ) letoStructSize,
                                       ( DBENTRYP_CP ) letoSysName,
-                                      ( DBENTRYP_VEI ) letoEval,
-                                      ( DBENTRYP_V ) letoPack,
+                                      ( DBENTRYP_VEI ) letoEval_mt,
+                                      ( DBENTRYP_V ) letoPack_mt,
                                       ( DBENTRYP_LSP ) letoPackRec,
-                                      ( DBENTRYP_VS ) letoSort,
-                                      ( DBENTRYP_VT ) letoTrans,
+                                      ( DBENTRYP_VS ) letoSort_mt,
+                                      ( DBENTRYP_VT ) letoTrans_mt,
                                       ( DBENTRYP_VT ) letoTransRec,
-                                      ( DBENTRYP_V ) letoZap,
-                                      ( DBENTRYP_VR ) letoChildEnd,
-                                      ( DBENTRYP_VR ) letoChildStart,
-                                      ( DBENTRYP_VR ) letoChildSync,
+                                      ( DBENTRYP_V ) letoZap_mt,
+                                      ( DBENTRYP_VR ) letoChildEnd_mt,
+                                      ( DBENTRYP_VR ) letoChildStart_mt,
+                                      ( DBENTRYP_VR ) letoChildSync_mt,
                                       ( DBENTRYP_V ) letoSyncChildren,
-                                      ( DBENTRYP_V ) letoClearRel,
-                                      ( DBENTRYP_V ) letoForceRel,
+                                      ( DBENTRYP_V ) letoClearRel_mt,
+                                      ( DBENTRYP_V ) letoForceRel_mt,
                                       ( DBENTRYP_SSP ) letoRelArea,
                                       ( DBENTRYP_VR ) letoRelEval,
                                       ( DBENTRYP_SI ) letoRelText,
-                                      ( DBENTRYP_VR ) letoSetRel,
-                                      ( DBENTRYP_VOI ) letoOrderListAdd,
-                                      ( DBENTRYP_V ) letoOrderListClear,
-                                      ( DBENTRYP_VOI ) letoOrderListDelete,
-                                      ( DBENTRYP_VOI ) letoOrderListFocus,
-                                      ( DBENTRYP_V ) letoOrderListRebuild,
+                                      ( DBENTRYP_VR ) letoSetRel_mt,
+                                      ( DBENTRYP_VOI ) letoOrderListAdd_mt,
+                                      ( DBENTRYP_V ) letoOrderListClear_mt,
+                                      ( DBENTRYP_VOI ) letoOrderListDelete_mt,
+                                      ( DBENTRYP_VOI ) letoOrderListFocus_mt,
+                                      ( DBENTRYP_V ) letoOrderListRebuild_mt,
                                       ( DBENTRYP_VOO ) letoOrderCondition,
-                                      ( DBENTRYP_VOC ) letoOrderCreate,
-                                      ( DBENTRYP_VOI ) letoOrderDestroy,
-                                      ( DBENTRYP_SVOI ) letoOrderInfo,
-                                      ( DBENTRYP_V ) letoClearFilter,
+                                      ( DBENTRYP_VOC ) letoOrderCreate_mt,
+                                      ( DBENTRYP_VOI ) letoOrderDestroy_mt,
+                                      ( DBENTRYP_SVOI ) letoOrderInfo_mt,
+                                      ( DBENTRYP_V ) letoClearFilter_mt,
                                       ( DBENTRYP_V ) letoClearLocate,
                                       ( DBENTRYP_V ) letoClearScope,
                                       ( DBENTRYP_VPLP ) letoCountScope,
                                       ( DBENTRYP_I ) letoFilterText,
                                       ( DBENTRYP_SI ) letoScopeInfo,
-                                      ( DBENTRYP_VFI ) letoSetFilter,
+                                      ( DBENTRYP_VFI ) letoSetFilter_mt,
                                       ( DBENTRYP_VLO ) letoSetLocate,
                                       ( DBENTRYP_VOS ) letoSetScope,
                                       ( DBENTRYP_VPL ) letoSkipScope,
-                                      ( DBENTRYP_B ) letoLocate,
+                                      ( DBENTRYP_B ) letoLocate_mt,
                                       ( DBENTRYP_CC ) letoCompile,
                                       ( DBENTRYP_I ) letoError,
                                       ( DBENTRYP_I ) letoEvalBlock,
-                                      ( DBENTRYP_VSP ) letoRawLock,
-                                      ( DBENTRYP_VL ) letoLock,
-                                      ( DBENTRYP_I ) letoUnLock,
+                                      ( DBENTRYP_VSP ) letoRawLock_mt,
+                                      ( DBENTRYP_VL ) letoLock_mt,
+                                      ( DBENTRYP_I ) letoUnLock_mt,
                                       ( DBENTRYP_V ) letoCloseMemFile,
                                       ( DBENTRYP_VO ) letoCreateMemFile,
                                       ( DBENTRYP_SCCS ) letoGetValueFile,
@@ -6262,10 +6822,10 @@ static const RDDFUNCS s_letoTable = { ( DBENTRYP_BP ) letoBof,
                                       ( DBENTRYP_V ) letoWriteDBHeader,
                                       ( DBENTRYP_R ) letoInit,
                                       ( DBENTRYP_R ) letoExit,
-                                      ( DBENTRYP_RVVL ) letoDrop,
-                                      ( DBENTRYP_RVVL ) letoExists,
-                                      ( DBENTRYP_RVVVL ) letoRename,
-                                      ( DBENTRYP_RSLV ) letoRddInfo,
+                                      ( DBENTRYP_RVVL ) letoDrop_mt,
+                                      ( DBENTRYP_RVVL ) letoExists_mt,
+                                      ( DBENTRYP_RVVVL ) letoRename_mt,
+                                      ( DBENTRYP_RSLV ) letoRddInfo_mt,
                                       ( DBENTRYP_SVP ) letoWhoCares };
 
 static void leto_RegisterRDD( HB_USHORT * pusRddId )
@@ -6349,7 +6909,7 @@ static HB_ERRCODE leto_FindArea( AREAP pArea, void * p )
       LETOAREAP      pLetoArea = ( LETOAREAP ) pArea;
       FINDAREASTRU * psArea = ( FINDAREASTRU * ) p;
 
-      if( pLetoArea->pTable->uiConnection == psArea->uiConnection &&
+      if( letoGetTableConn( pLetoArea->pTable ) == psArea->pConnection &&
           pLetoArea->pTable->hTable == psArea->ulAreaID )
       {
          psArea->pArea = pLetoArea;
@@ -6366,9 +6926,9 @@ static HB_ERRCODE leto_FindField( AREAP pArea, void * p )
       LETOAREAP      pLetoArea = ( LETOAREAP ) pArea;
       FINDAREASTRU * psArea = ( FINDAREASTRU * ) p;
 
-      if( pLetoArea->pTable->uiConnection == psArea->uiConnection )
+      if( letoGetTableConn( pLetoArea->pTable ) == psArea->pConnection )
       {
-         LETOCONNECTION * pConnection = letoGetConnPool( psArea->uiConnection );
+         LETOCONNECTION * pConnection = psArea->pConnection;
 
          if( hb_rddFieldIndex( pArea, hb_itemGetCPtr( pConnection->whoCares ) ) )
          {
@@ -6387,7 +6947,7 @@ static HB_BOOL leto_CheckTrans( LETOAREAP pArea, HB_BOOL fActive )
       return HB_FALSE;
    else
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
 
       return fActive ? pConnection->fTransActive : ! pConnection->fTransActive;
    }
@@ -6404,7 +6964,7 @@ HB_FUNC( LETO_BEGINTRANSACTION )
    else
    {
       LETOTABLE *      pTable = pArea->pTable;
-      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
 
       hb_rddIterateWorkAreas( leto_UpdArea, ( void * ) pConnection );
 #if 0  /* alternative */
@@ -6461,7 +7021,7 @@ HB_FUNC( LETO_ROLLBACK )
       commonError( pArea, EG_SYNTAX, 1031, 0, NULL, 0, NULL );
    else
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
       char szData[ 8 ];
 
       pConnection->fTransActive = HB_FALSE;
@@ -6487,7 +7047,7 @@ HB_FUNC( LETO_COMMITTRANSACTION )
 {
    LETOAREAP        pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    LETOTABLE *      pTable = pArea->pTable;
-   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
    HB_USHORT        ui = 0;
 
    HB_TRACE( HB_TR_DEBUG, ( "LETO_COMMITTRANSACTION(%d)", ( int ) ( HB_ISLOG( 1 ) ? hb_parl( 1 ) : HB_TRUE ) ) );
@@ -6561,7 +7121,7 @@ HB_FUNC( LETO_COMMITTRANSACTION )
                   {
                      if( ulLastArea != ulAreaID || ! pLastArea )
                      {
-                        sArea.uiConnection = pTable->uiConnection;
+                        sArea.pConnection = letoGetTableConn( pTable );
                         sArea.ulAreaID = ulAreaID;
                         sArea.pArea = NULL;
                         hb_rddIterateWorkAreas( leto_FindArea, ( void * ) &sArea );
@@ -6826,7 +7386,7 @@ HB_FUNC( LETO_DBEVALTEST )
    HB_BOOL          fOptimized = HB_FALSE;
 
    if( pArea && leto_CheckArea( pArea ) && pArea->pTable )
-      pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      pConnection = letoGetTableConn( pArea->pTable );
 
    if( pConnection )
    {
@@ -6890,7 +7450,7 @@ HB_FUNC( LETO_DBEVAL )
       fValid = HB_FALSE;
 
    if( fValid && leto_CheckArea( pArea ) && pArea->pTable )
-      pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      pConnection = letoGetTableConn( pArea->pTable );
    else
       fLocal = HB_TRUE;  /* non Leto WA */
 
@@ -7409,7 +7969,7 @@ HB_FUNC( LETO_GROUPBY )
 
    if( leto_CheckArea( pArea ) && szGroup && HB_ISCHAR( 2 ) )
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
       LETOTABLE *      pTable = pArea->pTable;
 
       if( pTable->uiUpdated )
@@ -7539,7 +8099,7 @@ HB_FUNC( LETO_SUM )
 
    if( leto_CheckArea( pArea ) && HB_ISCHAR( 1 ) )
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( pArea->pTable );
       LETOTABLE *      pTable = pArea->pTable;
 
       if( pTable->uiUpdated )
@@ -8054,8 +8614,8 @@ static PHB_ITEM leto_FieldBlockVerify( JOINAREASTRU pMArea, JOINAREASTRU pSArea,
          {
             LETOCONNECTION * pConnection;
 
-            sXArea.uiConnection = ( ( LETOAREAP ) pMArea.pArea )->pTable->uiConnection;
-            pConnection = letoGetConnPool( sXArea.uiConnection );
+            sXArea.pConnection = letoGetTableConn( ( ( LETOAREAP ) pMArea.pArea )->pTable );
+            pConnection = sXArea.pConnection;
             hb_itemPutC( pConnection->whoCares, szField );
             sXArea.ulAreaID = 0;
             sXArea.pArea = NULL;
@@ -8304,7 +8864,7 @@ HB_FUNC( LETO_DBJOIN )
 
    if( fOptimized && hb_arrayLen( pFieldList ) )  /* extended check for fOptimze */
    {
-      LETOCONNECTION * pConnection = letoGetConnPool( ( ( LETOAREAP ) pMArea.pArea )->pTable->uiConnection );
+      LETOCONNECTION * pConnection = letoGetTableConn( ( ( LETOAREAP ) pMArea.pArea )->pTable );
 
       if( pConnection != letoGetCurrConn() )
          fOptimized = HB_FALSE;
@@ -8372,7 +8932,7 @@ HB_FUNC( LETO_DBJOIN )
 
       if( fOptimized && errcode == HB_SUCCESS )  /* target created, let the server join */
       {
-         LETOCONNECTION * pConnection = letoGetConnPool( ( ( LETOAREAP ) pMArea.pArea )->pTable->uiConnection );
+         LETOCONNECTION * pConnection = letoGetTableConn( ( ( LETOAREAP ) pMArea.pArea )->pTable );
          PHB_ITEM pParam = hb_itemArrayNew( 4 );
          PHB_ITEM pBlocks = hb_itemArrayNew( nLen );
          HB_BOOL  fSuccess;
@@ -8488,7 +9048,7 @@ HB_FUNC( LETO_DBTOTAL )
    if( fOptimized )  /* extended check for fOptimze */
    {
       pTable = ( ( LETOAREAP ) pArea )->pTable;
-      pConnection = letoGetConnPool( pTable->uiConnection );
+      pConnection = letoGetTableConn( pTable );
       if( pConnection != letoGetCurrConn() )
          fOptimized = HB_FALSE;
       else
@@ -8621,8 +9181,8 @@ HB_FUNC( LETO_DBUPDATE )  /* candidate for RDDI_AUTOLOCK ;-) */
          fOptimized = HB_FALSE;
       else if( ! leto_param( 2, 2, HB_IT_STRING ) )
          fOptimized = HB_FALSE;
-      else if( ( ( LETOAREAP ) pMArea.pArea )->pTable->uiConnection !=
-               ( ( LETOAREAP ) pSArea.pArea )->pTable->uiConnection )
+      else if( letoGetTableConn( ( ( LETOAREAP ) pMArea.pArea )->pTable ) !=
+               letoGetTableConn( ( ( LETOAREAP ) pSArea.pArea )->pTable ) )
          fOptimized = HB_FALSE;
       else if( ( pMArea.pArea->dbfi.fFilter && ! pMArea.pArea->dbfi.fOptimized ) ||
                ( pSArea.pArea->dbfi.fFilter && ! pSArea.pArea->dbfi.fOptimized ) )
@@ -8684,7 +9244,7 @@ HB_FUNC( LETO_DBUPDATE )  /* candidate for RDDI_AUTOLOCK ;-) */
 
    if( fValid && fOptimized )  /* extended check for fOptimze */
    {
-      pConnection = letoGetConnPool( pTable->uiConnection );
+      pConnection = letoGetTableConn( pTable );
       if( pConnection != letoGetCurrConn() )
          fOptimized = HB_FALSE;
       else
@@ -9217,7 +9777,7 @@ HB_FUNC( LETO_RECLOCK )
 
       if( pArea->pTable && HB_ISNUM( 2 ) && hb_parnd( 2 ) >= 0 )
       {
-         pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+         pConnection = letoGetTableConn( pArea->pTable );
          if( pConnection )
          {
             iOldTimeout = pConnection->iLockTimeOut;
@@ -9279,7 +9839,7 @@ HB_FUNC( LETO_TABLELOCK )
 
       if( pArea->pTable && HB_ISNUM( 1 ) && hb_parnd( 1 ) >= 0 )
       {
-         pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+         pConnection = letoGetTableConn( pArea->pTable );
          if( pConnection )
          {
             iOldTimeout = pConnection->iLockTimeOut;
@@ -9351,7 +9911,7 @@ HB_FUNC( LETO_SETSKIPBUFFER )
       {
          if( HB_ISNUM( 1 ) )
          {
-            LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+            LETOCONNECTION * pConnection = letoGetTableConn( pTable );
             HB_USHORT uiNum = ( HB_USHORT ) hb_parni( 1 );
 
             if( uiNum < 1 )
@@ -9537,7 +10097,7 @@ HB_FUNC( LETO_SET )
             {
                pTable->ptrBuf = NULL;
                pTable->llCentiSec = 0;
-               pConnection = letoGetConnPool( pTable->uiConnection );
+               pConnection = letoGetTableConn( pTable );
             }
          }
       }

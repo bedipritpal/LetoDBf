@@ -4,6 +4,11 @@
 #include "hbapiitm.h"
 #include "letosqlt.h"
 
+#if ! defined( __LETO_C_API__ )
+   #undef HB_FUNC
+   #define HB_FUNC( funcname )  LETO_HB_FUNC_LOCKED( funcname )
+#endif
+
 typedef struct
 {
    LETOCONNECTION * connection;

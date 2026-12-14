@@ -47,6 +47,11 @@
 
 #include "rddleto.h"
 
+#if ! defined( __LETO_C_API__ )
+   #undef HB_FUNC
+   #define HB_FUNC( funcname )  LETO_HB_FUNC_LOCKED( funcname )
+#endif
+
 #ifndef __XHARBOUR__
    #define LETOVAR_TYPES    ( HB_IT_LOGICAL | HB_IT_NUMERIC | HB_IT_STRING | HB_IT_ARRAY | HB_IT_DATE )
 #else
@@ -2801,7 +2806,7 @@ static void leto_udp( HB_BOOL fInThread, PHB_ITEM pArray )
       szFuncName[ uLen - 2 ] = '\0';
 
    if( fLetoArea && ! pConnection )  /* ToDo: conflict with connection possible given in first param */
-      pConnection = letoGetConnPool( pArea->pTable->uiConnection );
+      pConnection = letoGetTableConn( pArea->pTable );
 
 #if 0  /* ToDo_ this limit is not forcible needed, but advised */
    if( pConnection && ! pConnection->uiServerMode >= 3 )

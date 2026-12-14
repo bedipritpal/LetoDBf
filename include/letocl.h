@@ -211,6 +211,7 @@ typedef struct _LETOTABLE
    HB_USHORT         uiLockScheme;      /* elch new */
    HB_U64            llCentiSec;        /* timepoint last access record[-buffer] data in 1/ 1000 s */
    PHB_ITEM          pFilterVar;        /* PHB_ITEM array with LETO_VAR in filter expression to sync */
+   void *            pConnPool;         /* connection pool of the thread which opened the table */
 } LETOTABLE;                            /* 344 */
 
 typedef struct
@@ -296,6 +297,10 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fMustResync;          /* future idea, e.g. after missing answer for a request */
    HB_BOOL           fCryptTraf;           /* if true, server demands! for network traffic encryotion */
    PHB_ITEM          whoCares;             /* temporary tasks, e.g. collect WA relations for Leto_ReConnect() */
+   void *            pConnPool;            /* connection pool this connection belongs to */
+   HB_ULONG *        pulAreaIDs;           /* server IDs of tables open over this connection */
+   unsigned int      uiAreaIDs;
+   unsigned int      uiAreaIDsAlloc;
 } LETOCONNECTION;                          /* 408 */
 
 
@@ -391,6 +396,33 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * sData, unsign
 unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen, int iErr );
 LETOCONNECTION * letoGetConnPool( unsigned int uiConnection );
 LETOCONNECTION * letoGetCurrConn( void );
+LETOCONNECTION * letoGetTableConn( LETOTABLE * pTable );
+void * letoTableLock( LETOTABLE * pTable );
+void letoTableUnlock( void * pLock );
+void * letoPoolLockCurrent( void );
+typedef struct
+{
+   void * pLock1;
+   void * pLock2;
+} LETOFUNCLOCK;
+void letoFuncLock( LETOFUNCLOCK * pLock, LETOTABLE * pTable );
+void letoFuncUnlock( LETOFUNCLOCK * pLock );
+void leto_FuncLockArea( LETOFUNCLOCK * pLock );
+
+/* Client Harbour functions run with the connections of the current thread and of the
+ * current LETO work area locked, so their requests and the parsing of the answers are
+ * not interleaved with another thread using a work area got by hb_dbRequest().
+ * Source files of the client library redefine HB_FUNC() with this. */
+#define LETO_HB_FUNC_LOCKED( funcname ) \
+   static void leto_unlocked_##funcname( void ); \
+   HB_EXTERN_C_ HB_EXPORT HARBOUR HB_FUN_##funcname( void ) \
+   { \
+      LETOFUNCLOCK funcLock; \
+      leto_FuncLockArea( &funcLock ); \
+      leto_unlocked_##funcname(); \
+      letoFuncUnlock( &funcLock ); \
+   } \
+   static void leto_unlocked_##funcname( void )
 unsigned int letoGetConnCount( void );
 void letoClearCurrConn( void );
 LETOCONNECTION * leto_ConnectionFind( const char * szAddr, int iPort );
