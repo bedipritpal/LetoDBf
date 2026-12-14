@@ -116,9 +116,9 @@ HB_FUNC( LETO_LOOKERROR )
 #endif
 }
 
-static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
+static HB_ERRCODE commonErrorWithDescription( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
                                HB_USHORT uiOsCode, const char * szFileName, HB_USHORT uiFlags,
-                               const char * szOperation )
+                               const char * szOperation, const char * szDescription )
 {
    HB_ERRCODE errCode = HB_SUCCESS;
 
@@ -134,7 +134,7 @@ static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE
       if( szOperation )
          hb_errPutOperation( pError, szOperation );
       else
-         hb_errPutDescription( pError, hb_langDGetErrorDesc( uiGenCode ) );
+         hb_errPutDescription( pError, szDescription ? szDescription : hb_langDGetErrorDesc( uiGenCode ) );
       if( uiOsCode )
          hb_errPutOsCode( pError, uiOsCode );
       if( szFileName )
@@ -148,6 +148,14 @@ static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE
    }
 
    return errCode;
+}
+
+static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
+                               HB_USHORT uiOsCode, const char * szFileName, HB_USHORT uiFlags,
+                               const char * szOperation )
+{
+   return commonErrorWithDescription( pArea, uiGenCode, uiSubCode, uiOsCode, szFileName,
+                                      uiFlags, szOperation, NULL );
 }
 
 static HB_LONG leto_SendRecv( LETOCONNECTION * pConnection, LETOAREAP pArea, const char * sData, HB_ULONG ulLen, int iErr )
@@ -2233,6 +2241,7 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
    const char *     szFieldName;
    HB_ERRCODE       errCode = HB_SUCCESS;
    HB_BOOL          fTemporary = HB_FALSE;
+   LETOCREATEERROR  createError;
 
    HB_TRACE( HB_TR_DEBUG, ( "letoCreate(%p, %p)", pArea, pCreateInfo ) );
 
@@ -2421,8 +2430,8 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
       do
       {
          hb_rddSetNetErr( HB_FALSE );
-         pTable = LetoDbCreateTable( pConnection, szFile, pCreateInfo->atomAlias, szData,
-                                     pCreateInfo->uiArea, pCreateInfo->cdpId, fTemporary );
+         pTable = leto_DbCreateTableEx( pConnection, szFile, pCreateInfo->atomAlias, szData,
+                                       pCreateInfo->uiArea, pCreateInfo->cdpId, fTemporary, &createError );
          if( pTable )
             break;
 
@@ -2433,7 +2442,10 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
          else if( pConnection->iError == EDBF_SHARED )
             break;  /* with hb_rddSetNetErr() set soon */
       }
-      while( commonError( pArea, EG_CREATE, pConnection->iError, 0, szFile, EF_CANRETRY | EF_CANDEFAULT, NULL ) == E_RETRY );
+      while( commonErrorWithDescription( pArea, EG_CREATE, pConnection->iError,
+              createError.fDetailed ? createError.uiOsCode : 0, szFile,
+              EF_CANRETRY | EF_CANDEFAULT, NULL,
+              createError.szDescription[ 0 ] ? createError.szDescription : NULL ) == E_RETRY );
    }
    else
       pTable = NULL;
