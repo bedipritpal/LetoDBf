@@ -46,6 +46,7 @@
  *
  */
 
+#include <setjmp.h>
 #include "srvleto.h"
 #if defined( LETO_SQLITE )
 #include "letosqlt.h"
@@ -179,19 +180,29 @@ static PHB_ITEM  s_pTransAppRecNo = NULL;
 
 /* table struct: no spinlock mutex as it may last longer */
 static HB_CRITICAL_NEW( s_TStruMtx );    /* also used for s_uiIndexCurr */
-#define HB_GC_LOCKT()       hb_threadEnterCriticalSection( &s_TStruMtx )
-#define HB_GC_UNLOCKT()     hb_threadLeaveCriticalSection( &s_TStruMtx )
+static __thread int s_iHeldT = 0, s_iHeldU = 0;   /* locks held by this thread: released if a request ends by an internal error */
+#define HB_GC_LOCKT()       do { hb_threadEnterCriticalSection( &s_TStruMtx ); s_iHeldT++; } while( 0 )
+#define HB_GC_UNLOCKT()     do { s_iHeldT--; hb_threadLeaveCriticalSection( &s_TStruMtx ); } while( 0 )
 
 /* user struct quick mutex */
 #if defined( HB_SPINLOCK_INIT ) && ! defined( HB_HELGRIND_FRIENDLY )
    static HB_SPINLOCK_T s_UStruMtx = HB_SPINLOCK_INIT;
-   #define HB_GC_LOCKU()    HB_SPINLOCK_ACQUIRE( &s_UStruMtx )
-   #define HB_GC_UNLOCKU()  HB_SPINLOCK_RELEASE( &s_UStruMtx )
+   #define HB_GC_LOCKU()    do { HB_SPINLOCK_ACQUIRE( &s_UStruMtx ); s_iHeldU++; } while( 0 )
+   #define HB_GC_UNLOCKU()  do { s_iHeldU--; HB_SPINLOCK_RELEASE( &s_UStruMtx ); } while( 0 )
 #else
    static HB_CRITICAL_NEW( s_UStruMtx );    /* also used for s_bLockLock */
-   #define HB_GC_LOCKU()       hb_threadEnterCriticalSection( &s_UStruMtx )
-   #define HB_GC_UNLOCKU()     hb_threadLeaveCriticalSection( &s_UStruMtx )
+   #define HB_GC_LOCKU()       do { hb_threadEnterCriticalSection( &s_UStruMtx ); s_iHeldU++; } while( 0 )
+   #define HB_GC_UNLOCKU()     do { s_iHeldU--; hb_threadLeaveCriticalSection( &s_UStruMtx ); } while( 0 )
 #endif
+
+/* called after an internal error ended a request: give back what the failing thread still holds */
+void leto_ReleaseHeldLocks( void )
+{
+   while( s_iHeldT > 0 )
+      HB_GC_UNLOCKT();
+   while( s_iHeldU > 0 )
+      HB_GC_UNLOCKU();
+}
 
 // #define LETO_SAVEMODE ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO )
 
@@ -14621,6 +14632,8 @@ static HB_THREAD_STARTFUNC( threadX )
    PHB_ITEM  pArray = NULL;
    HB_SIZE   nPCount = 0;
    PHB_DYNS  pSym = hb_dynsymFindName( pUStru->szLastRequest );
+   jmp_buf   jbX;
+   volatile HB_BOOL fDamaged = HB_FALSE;
 
    hb_vmThreadInit( NULL );
    leto_initSet();
@@ -14644,6 +14657,28 @@ static HB_THREAD_STARTFUNC( threadX )
 
       pUStru->bBeQuiet = HB_TRUE;
       hb_rddDefaultDrv( pUStru->szDriver );
+      pUStru->pJmpBuf = &jbX;
+      if( setjmp( jbX ) != 0 )  /* internal error (e.g. 9201, 1010) in this task: end only this task, server goes on */
+      {
+         pUStru->pJmpBuf = NULL;
+         leto_writelog( NULL, -1, "ERROR internal error in task %s(), task ended, server continues",
+                        ( const char * ) pUStru->szLastRequest );
+         pUStru->bBeQuiet = HB_FALSE;
+         fDamaged = HB_TRUE;
+         {
+            jmp_buf jb2;
+
+            pUStru->pJmpBuf = &jb2;
+            if( setjmp( jb2 ) == 0 )
+            {
+               if( pUStru->pCurAStru )
+                  leto_FreeCurrArea( pUStru );
+               leto_CloseUdfAreas( pUStru );  /* cleanup may fail again: then leak the area */
+            }
+            pUStru->pJmpBuf = NULL;
+         }
+         break;
+      }
       hb_xvmSeqBegin();
       if( hb_vmRequestReenter() )
       {
@@ -14665,6 +14700,7 @@ static HB_THREAD_STARTFUNC( threadX )
          hb_vmRequestRestore();
       }
       hb_xvmSeqEnd();
+      pUStru->pJmpBuf = NULL;
       if( ! pUStru->iHbError && s_iDebugMode > 1 )
          leto_writelog( NULL, -1, "INFO: task %s() SUCCESSFUL", ( const char * ) pUStru->szLastRequest );
       else if( pUStru->iHbError )
@@ -14676,8 +14712,29 @@ static HB_THREAD_STARTFUNC( threadX )
 
    if( pArray )
       hb_itemRelease( pArray );
-   leto_CloseUS( pUStru );
-   hb_rddCloseAll();
+   if( fDamaged )
+   {
+      /* HVM stack/workareas of this thread are damaged by the jump: do not run the normal thread exit
+         (it would close the damaged area again and fail). Park this thread, the server goes on. */
+      pUStru->bCloseConnection = HB_TRUE;
+      hb_vmUnlock();  /* else a GC stop-the-world waits for this thread forever */
+      while( ! leto_ExitGlobal( HB_FALSE ) )
+         hb_releaseCPU();
+      HB_THREAD_END
+   }
+   {
+      jmp_buf jbC;
+
+      pUStru->pJmpBuf = &jbC;
+      if( setjmp( jbC ) == 0 )
+      {
+         leto_CloseUS( pUStru );
+         hb_rddCloseAll();
+      }
+      else
+         leto_writelog( NULL, -1, "ERROR closing task %s() failed, user slot abandoned", ( const char * ) pUStru->szLastRequest );
+      pUStru->pJmpBuf = NULL;
+   }
 
    hb_vmThreadQuit();
    HB_THREAD_END

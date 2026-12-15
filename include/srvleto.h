@@ -276,6 +276,7 @@ typedef struct
    int               iLockTimeOut;            /* used for RDDI_AUTOLOCK; value >= 0; 0 = none ms */
    HB_FHANDLE        hSockPipe[ 2 ];          /* the magic pipe */
    HB_BOOL           bCloseConnection;        /* connection will be closed, e.g. after wrong login */
+   void *            pJmpBuf;                 /* jmp_buf of the running request: an internal error ends only this connection */
    HB_BOOL           bBeQuiet;                /* disable network answer for request; used by UDF functions */
    HB_BOOL           bRpcMode;                /* indicate an UDF running in an independent thread, own WA-set */
    HB_BOOL           bSetExclusive;           /* used by UDF: representing client set of _set_exclusive */

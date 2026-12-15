@@ -211,7 +211,6 @@ typedef struct _LETOTABLE
    HB_USHORT         uiLockScheme;      /* elch new */
    HB_U64            llCentiSec;        /* timepoint last access record[-buffer] data in 1/ 1000 s */
    PHB_ITEM          pFilterVar;        /* PHB_ITEM array with LETO_VAR in filter expression to sync */
-   void *            pConnPool;         /* connection pool of the thread which opened the table */
 } LETOTABLE;                            /* 344 */
 
 typedef struct
@@ -293,19 +292,20 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fUDFAllowed;          /* server config option Allow_UDF, set after first test */
    int               iErrorCode;
    HB_FHANDLE        hSockPipe[ 2 ];
+   volatile int      iElchStop;       /* set to end the auxiliary thread, where there is no wake-up pipe (Windows) */
    HB_BYTE           uSrvLock;             /* 0 or type of server 'lock for e.g. replication' mode */
    HB_BOOL           fMustResync;          /* future idea, e.g. after missing answer for a request */
    HB_BOOL           fCryptTraf;           /* if true, server demands! for network traffic encryotion */
    PHB_ITEM          whoCares;             /* temporary tasks, e.g. collect WA relations for Leto_ReConnect() */
-   void *            pConnPool;            /* connection pool this connection belongs to */
-   HB_ULONG *        pulAreaIDs;           /* server IDs of tables open over this connection */
-   unsigned int      uiAreaIDs;
-   unsigned int      uiAreaIDsAlloc;
 } LETOCONNECTION;                          /* 408 */
 
 
 extern HB_EXPORT void LetoInit( void );
 extern HB_EXPORT void LetoExit( unsigned int uiFull );
+extern HB_EXPORT void leto_mtxLock( void );
+extern HB_EXPORT void leto_TraceFn( const char * szName );  /* v9: opt-in call log, env LETO_TRACE=<file> */
+extern HB_EXPORT void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_ITEM pItem );
+extern HB_EXPORT void leto_mtxUnlock( void );
 extern HB_EXPORT HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szCommand );
 extern HB_EXPORT int LetoGetConnectRes( void );
 extern HB_EXPORT int leto_Connect( const char * szAddress, const char * szUser, const char * szPass, int iTimeOut, int iRefr, HB_BOOL fZombieCheck );
@@ -323,17 +323,6 @@ extern HB_EXPORT HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary );
-/* Operation-local diagnostics for the Harbour RDD CREATE; no wire change. */
-typedef struct
-{
-   HB_USHORT uiGenCode, uiSubCode, uiOsCode, uiFlags;
-   HB_BOOL fDetailed;
-   char szDescription[ 256 ];
-} LETOCREATEERROR;
-
-extern LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
-                                         const char * szFields, unsigned int uiArea, const char * szCdpage,
-                                         HB_BOOL fTemporary, LETOCREATEERROR * pError );
 extern HB_EXPORT LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, int iShared, int iReadOnly, const char * szCdp, unsigned int uiArea );
 extern HB_EXPORT const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned long * ulLen );
 extern HB_EXPORT HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount );
@@ -396,33 +385,6 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * sData, unsign
 unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen, int iErr );
 LETOCONNECTION * letoGetConnPool( unsigned int uiConnection );
 LETOCONNECTION * letoGetCurrConn( void );
-LETOCONNECTION * letoGetTableConn( LETOTABLE * pTable );
-void * letoTableLock( LETOTABLE * pTable );
-void letoTableUnlock( void * pLock );
-void * letoPoolLockCurrent( void );
-typedef struct
-{
-   void * pLock1;
-   void * pLock2;
-} LETOFUNCLOCK;
-void letoFuncLock( LETOFUNCLOCK * pLock, LETOTABLE * pTable );
-void letoFuncUnlock( LETOFUNCLOCK * pLock );
-void leto_FuncLockArea( LETOFUNCLOCK * pLock );
-
-/* Client Harbour functions run with the connections of the current thread and of the
- * current LETO work area locked, so their requests and the parsing of the answers are
- * not interleaved with another thread using a work area got by hb_dbRequest().
- * Source files of the client library redefine HB_FUNC() with this. */
-#define LETO_HB_FUNC_LOCKED( funcname ) \
-   static void leto_unlocked_##funcname( void ); \
-   HB_EXTERN_C_ HB_EXPORT HARBOUR HB_FUN_##funcname( void ) \
-   { \
-      LETOFUNCLOCK funcLock; \
-      leto_FuncLockArea( &funcLock ); \
-      leto_unlocked_##funcname(); \
-      letoFuncUnlock( &funcLock ); \
-   } \
-   static void leto_unlocked_##funcname( void )
 unsigned int letoGetConnCount( void );
 void letoClearCurrConn( void );
 LETOCONNECTION * leto_ConnectionFind( const char * szAddr, int iPort );

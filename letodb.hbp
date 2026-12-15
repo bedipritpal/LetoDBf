@@ -7,7 +7,7 @@
 #-prgflag=-D__HB_EXT_CDP__=yes
 
 # to enable full Harbour command set useable for UDF functions
-#-prgflag=-DLETO_FULLCMDSET_HB=1
+-prgflag=-DLETO_FULLCMDSET_HB=1
 # to enable full CT contrib command set useable for UDF functions
 #-prgflag=-DLETO_FULLCMDSET_CT=1
 
@@ -41,6 +41,11 @@
 {!bcc}hbmemio.hbc
 {!bcc}hbct.hbc
 
+# zip support for UDF: low level hbmzip functions (hb_zipOpen ...), added in v12
+# hb_ZipFile/hb_UnzipFile (hbziparc) are NOT linked: they crashed a server thread (tested)
+-lhbmzip
+-lminizip
+
 {bcc&__BM}-lrddbm
 {!bcc&__BM}rddbm.hbc
 
@@ -62,8 +67,8 @@
 {__PMURHASH}-cflag=-DUSE_PMURHASH=1
 
 source/server/server.prg
-source/server/errorsys.prg
 source/server/letocompat.prg
+source/server/errorsys.prg
 source/server/errint.c
 {unix}source/server/leto_lnx.c
 #{win}source/server/leto_win.c

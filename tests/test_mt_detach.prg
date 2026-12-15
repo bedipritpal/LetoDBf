@@ -116,14 +116,11 @@ STATIC FUNCTION ReadDetached( cServer )
    dbCommit()
    dbUnlock()
 
-   /* a second connection of this thread sees what GoCold wrote to server */
-   nId := leto_Connect( cServer )
-   lOk := lOk .AND. nId >= 0
+   /* a second area on the shared connection sees what GoCold wrote to server */
    USE ( cServer + "mtdet" ) ALIAS CHECKDET SHARED NEW
    dbGoto( 1 )
    lOk := lOk .AND. RTrim( FIELD->C ) == "worker" .AND. LastRec() == 11
    dbCloseArea()
-   leto_Disconnect()
 
    dbSelectArea( "MTDET" )
    lOk := lOk .AND. hb_dbDetach( "MTDET", "cargo2" )

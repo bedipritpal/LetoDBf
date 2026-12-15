@@ -136,7 +136,7 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
    LETOCONNECTION * pConnection;
 
    if( pTable )
-      pConnection = letoGetTableConn( pTable );
+      pConnection = letoGetConnPool( pTable->uiConnection );
    else
       pConnection = letoGetConnPool( uiConnection );
 
@@ -148,20 +148,155 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
 
 #endif  /* __LETO_C_API__ */
 
+/* LETO_POOL_TSD: old behaviour, connection list per thread. Default now: one list per process,
+   shared by all threads (as DBFCDX workareas are usable by every thread of a process). */
+#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && defined( LETO_TSD_POOL )
+   #define LETO_POOL_TSD
+#endif
+#ifndef LETO_POOL_TSD
+   #define LETO_POOL_GLOBAL
+#endif
+#define LETO_POOL_CAPACITY  256
+
 #if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD )
-   /* The connections of one application thread. A table keeps a pointer to the pool
-    * it was opened with, so a work area detached with hb_dbDetach() and requested
-    * with hb_dbRequest() in another thread still talks over the connection that
-    * owns it at server. The pool outlives its thread while such tables are open. */
-   typedef struct _LETOPOOL
+   static HB_CRITICAL_NEW( s_letoMtx );
+   static HB_TSD_NEW( s_letoDepth, sizeof( int ), NULL, NULL );  /* the critical section may not be recursive: count per thread */
+   void leto_mtxLock( void )
+   {
+      int * piDepth = ( int * ) hb_stackGetTSD( &s_letoDepth );
+
+      if( ( *piDepth )++ == 0 )
+         hb_threadEnterCriticalSectionGC( &s_letoMtx );
+   }
+   void leto_mtxUnlock( void )
+   {
+      int * piDepth = ( int * ) hb_stackGetTSD( &s_letoDepth );
+
+      if( *piDepth > 0 && --( *piDepth ) == 0 )
+         hb_threadLeaveCriticalSection( &s_letoMtx );
+   }
+#else
+   void leto_mtxLock( void )   { }
+   void leto_mtxUnlock( void ) { }
+#endif
+
+
+/* v9: opt-in call trace. Off unless the environment variable LETO_TRACE is set
+   (to a file name, or 1 for leto_trace.log). Only logs, changes no behaviour. */
+static int    s_iTrace = -1;
+static char   s_szTraceFile[ 256 ];
+static int    s_iTraceValues = 0;  /* v10: values only with LETO_TRACE_VALUES=1 */
+
+static int leto_TraceOn( void )
+{
+   if( s_iTrace < 0 )
+   {
+      char * szEnv = hb_getenv( "LETO_TRACE" );
+
+      s_iTrace = 0;
+      if( szEnv && *szEnv && strcmp( szEnv, "0" ) )
+      {
+         hb_strncpy( s_szTraceFile, strcmp( szEnv, "1" ) ? szEnv : "leto_trace.log", sizeof( s_szTraceFile ) - 1 );
+         s_iTrace = 1;
+      }
+      if( szEnv )
+         hb_xfree( szEnv );
+      szEnv = hb_getenv( "LETO_TRACE_VALUES" );
+      if( szEnv && *szEnv && strcmp( szEnv, "0" ) )
+         s_iTraceValues = 1;
+      if( szEnv )
+         hb_xfree( szEnv );
+   }
+   return s_iTrace;
+}
+
+static void leto_TraceDesc( char * szBuf, HB_SIZE nSize, PHB_ITEM pItem )
+{
+   if( ! pItem )
+      hb_snprintf( szBuf, nSize, "-" );
+   else if( HB_IS_NIL( pItem ) )
+      hb_snprintf( szBuf, nSize, "NIL" );
+   else if( HB_IS_ARRAY( pItem ) )
+      hb_snprintf( szBuf, nSize, "A[%lu]", ( unsigned long ) hb_arrayLen( pItem ) );
+   else if( HB_IS_STRING( pItem ) )
+   {
+      if( s_iTraceValues )
+         hb_snprintf( szBuf, nSize, "C(%lu)\"%.30s\"", ( unsigned long ) hb_itemGetCLen( pItem ), hb_itemGetCPtr( pItem ) );
+      else
+         hb_snprintf( szBuf, nSize, "C(%lu)", ( unsigned long ) hb_itemGetCLen( pItem ) );
+   }
+   else if( HB_IS_LOGICAL( pItem ) )
+      hb_snprintf( szBuf, nSize, s_iTraceValues ? "L(%s)" : "L%.0s", hb_itemGetL( pItem ) ? ".T." : ".F." );
+   else if( HB_IS_NUMERIC( pItem ) )
+   {
+      if( s_iTraceValues )
+         hb_snprintf( szBuf, nSize, "N(%.10g)", hb_itemGetND( pItem ) );
+      else
+         hb_snprintf( szBuf, nSize, "N" );
+   }
+   else if( HB_IS_BLOCK( pItem ) )
+      hb_snprintf( szBuf, nSize, "B" );
+   else if( HB_IS_HASH( pItem ) )
+      hb_snprintf( szBuf, nSize, "H" );
+   else if( HB_IS_DATETIME( pItem ) )
+      hb_snprintf( szBuf, nSize, "D/T" );
+   else
+      hb_snprintf( szBuf, nSize, "other" );
+}
+
+static void leto_TraceWrite( const char * szLine )
+{
+   FILE *      f = fopen( s_szTraceFile, "a" );
+   HB_MAXUINT  ms = ( HB_MAXUINT ) hb_dateMilliSeconds() % 86400000;
+
+   if( f )
+   {
+      fprintf( f, "%02u:%02u:%02u.%03u t%lx %s\n", ( unsigned ) ( ms / 3600000 ), ( unsigned ) ( ms / 60000 % 60 ),
+               ( unsigned ) ( ms / 1000 % 60 ), ( unsigned ) ( ms % 1000 ), ( unsigned long ) ( HB_PTRUINT ) hb_stackId(), szLine );
+      fclose( f );
+   }
+}
+
+void leto_TraceFn( const char * szName )
+{
+   if( leto_TraceOn() )
+   {
+      char szLine[ 512 ], szTmp[ 128 ];
+      int  i, iPar = hb_pcount();
+      HB_SIZE n;
+
+      n = ( HB_SIZE ) hb_snprintf( szLine, sizeof( szLine ), "%s(", szName );
+      for( i = 1; i <= iPar && i <= 6 && n < 300; i++ )
+      {
+         leto_TraceDesc( szTmp, sizeof( szTmp ), hb_param( i, HB_IT_ANY ) );
+         n += ( HB_SIZE ) hb_snprintf( szLine + n, sizeof( szLine ) - n, "%s%s", i > 1 ? "," : "", szTmp );
+      }
+      if( iPar > 6 )
+         n += ( HB_SIZE ) hb_snprintf( szLine + n, sizeof( szLine ) - n, ",+%d", iPar - 6 );
+      leto_TraceDesc( szTmp, sizeof( szTmp ), hb_stackReturnItem() );
+      hb_snprintf( szLine + n, sizeof( szLine ) - n, ") -> %s", szTmp );
+      leto_TraceWrite( szLine );
+   }
+}
+
+void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_ITEM pItem )
+{
+   if( leto_TraceOn() )
+   {
+      char szLine[ 256 ], szTmp[ 128 ];
+
+      leto_TraceDesc( szTmp, sizeof( szTmp ), pItem );
+      hb_snprintf( szLine, sizeof( szLine ), "rdd %s(idx %u) err=%d result %s", szName, uiIndex, iResult, szTmp );
+      leto_TraceWrite( szLine );
+   }
+}
+
+#if defined( LETO_POOL_TSD )
+   typedef struct
    {
       unsigned int     uiConnCount;   /* count of items in letoConnPool */
       LETOCONNECTION * letoConnPool;  /* array of connections */
       LETOCONNECTION * pCurrentConn;  /* pointer into letoConnPool list */
-      int              iRefs;         /* owning thread + open tables + lock holders, guarded by s_poolMtx */
-      int              iLockCount;    /* recursion depth of mutex, only touched by its owner */
-      HB_THREAD_ID     lockOwner;
-      HB_RAWCRITICAL_T mutex;         /* serializes use of the connections between threads */
    } LETOPOOL;
 #else
    void leto_BFExit( void );
@@ -276,13 +411,22 @@ static void leto_strncpy( char * pDest, const char * pSource, HB_SIZE nLen )
 #endif
 
 
-#ifndef LETO_NO_MT
+#ifdef LETO_POOL_TSD
 
 /* functions using Harbour Thread Local Storage technics */
-static HB_CRITICAL_NEW( s_poolMtx );
-
-static void leto_PoolFree( LETOPOOL * pLetoPool )
+static void leto_TSDInit( void * cargo )
 {
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) cargo;
+
+   pLetoPool->uiConnCount  = 0;
+   pLetoPool->letoConnPool = NULL;
+   pLetoPool->pCurrentConn = NULL;
+}
+
+static void leto_TSDExit( void * cargo )
+{
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) cargo;
+
    if( pLetoPool->letoConnPool )
    {
       LETOCONNECTION * pConnection;
@@ -298,186 +442,14 @@ static void leto_PoolFree( LETOPOOL * pLetoPool )
       pLetoPool->letoConnPool = NULL;
    }
    pLetoPool->uiConnCount = 0;
-   HB_CRITICAL_DESTROY( pLetoPool->mutex );
-   hb_xfree( pLetoPool );
 }
 
-static void leto_PoolAddRef( LETOPOOL * pLetoPool )
-{
-   hb_threadEnterCriticalSection( &s_poolMtx );
-   pLetoPool->iRefs++;
-   hb_threadLeaveCriticalSection( &s_poolMtx );
-}
-
-static void leto_PoolRelease( LETOPOOL * pLetoPool )
-{
-   HB_BOOL fFree;
-
-   hb_threadEnterCriticalSection( &s_poolMtx );
-   fFree = --pLetoPool->iRefs == 0;
-   hb_threadLeaveCriticalSection( &s_poolMtx );
-   if( fFree )
-      leto_PoolFree( pLetoPool );
-}
-
-static void leto_PoolLock( LETOPOOL * pLetoPool )
-{
-   if( pLetoPool->iLockCount > 0 && HB_THREAD_EQUAL( pLetoPool->lockOwner, HB_THREAD_SELF() ) )
-      pLetoPool->iLockCount++;
-   else
-   {
-      hb_vmUnlock();  /* let GC run while this thread waits for the other one */
-      HB_CRITICAL_LOCK( pLetoPool->mutex );
-      hb_vmLock();
-      pLetoPool->lockOwner = HB_THREAD_SELF();
-      pLetoPool->iLockCount = 1;
-   }
-}
-
-static void leto_PoolUnlock( LETOPOOL * pLetoPool )
-{
-   if( --pLetoPool->iLockCount == 0 )
-      HB_CRITICAL_UNLOCK( pLetoPool->mutex );
-}
-
-static void leto_TSDInit( void * cargo )
-{
-   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_xgrabz( sizeof( LETOPOOL ) );
-
-   pLetoPool->iRefs = 1;  /* held by the thread */
-   HB_CRITICAL_INIT( pLetoPool->mutex );
-   *( LETOPOOL ** ) cargo = pLetoPool;
-}
-
-static void leto_TSDExit( void * cargo )
-{
-   LETOPOOL * pLetoPool = *( LETOPOOL ** ) cargo;
-
-   *( LETOPOOL ** ) cargo = NULL;
-   if( pLetoPool )
-   {
-      pLetoPool->pCurrentConn = NULL;
-      /* connections stay open while tables of them are detached or used by other threads */
-      leto_PoolRelease( pLetoPool );
-   }
-}
-
-static HB_TSD_NEW( s_TSData, sizeof( LETOPOOL * ), leto_TSDInit, leto_TSDExit );
-
-static LETOPOOL * leto_Pool( void )
-{
-   return *( LETOPOOL ** ) hb_stackGetTSD( &s_TSData );
-}
-
-/* called for a new table of current thread, and when the table is freed */
-static void leto_TableBindPool( LETOTABLE * pTable, LETOCONNECTION * pConnection )
-{
-   LETOPOOL * pLetoPool = pConnection->pConnPool ? ( LETOPOOL * ) pConnection->pConnPool : leto_Pool();
-
-   pTable->pConnPool = ( void * ) pLetoPool;
-   leto_PoolAddRef( pLetoPool );
-}
-
-static void leto_TableUnbindPool( LETOTABLE * pTable )
-{
-   if( pTable->pConnPool )
-   {
-      LETOPOOL * pLetoPool = ( LETOPOOL * ) pTable->pConnPool;
-
-      pTable->pConnPool = NULL;
-      leto_PoolRelease( pLetoPool );
-   }
-}
-
-/* connection of a table, valid in whatever thread the table is used */
-LETOCONNECTION * letoGetTableConn( LETOTABLE * pTable )
-{
-   LETOPOOL * pLetoPool = ( LETOPOOL * ) pTable->pConnPool;
-
-   if( pLetoPool && pTable->uiConnection < pLetoPool->uiConnCount )
-      return pLetoPool->letoConnPool + pTable->uiConnection;
-   else
-      return letoGetConnPool( pTable->uiConnection );
-}
-
-/* lock the connections of a table against use by other threads; returns handle for unlock */
-void * letoTableLock( LETOTABLE * pTable )
-{
-   LETOPOOL * pLetoPool = pTable ? ( LETOPOOL * ) pTable->pConnPool : NULL;
-
-   if( pLetoPool )
-   {
-      leto_PoolAddRef( pLetoPool );
-      leto_PoolLock( pLetoPool );
-   }
-   return ( void * ) pLetoPool;
-}
-
-void letoTableUnlock( void * pLock )
-{
-   if( pLock )
-   {
-      LETOPOOL * pLetoPool = ( LETOPOOL * ) pLock;
-
-      leto_PoolUnlock( pLetoPool );
-      leto_PoolRelease( pLetoPool );
-   }
-}
-
-/* lock the connections of current thread; with pTable also those of the table, in a fixed order */
-void * letoPoolLockCurrent( void )
-{
-   LETOPOOL * pLetoPool = leto_Pool();
-
-   if( pLetoPool )
-   {
-      leto_PoolAddRef( pLetoPool );
-      leto_PoolLock( pLetoPool );
-   }
-   return ( void * ) pLetoPool;
-}
-
-void letoFuncLock( LETOFUNCLOCK * pLock, LETOTABLE * pTable )
-{
-   LETOPOOL * pCurrent = leto_Pool();
-   LETOPOOL * pOther = pTable ? ( LETOPOOL * ) pTable->pConnPool : NULL;
-
-   if( pOther == pCurrent )
-      pOther = NULL;
-   if( pOther && ( HB_PTRUINT ) pOther < ( HB_PTRUINT ) pCurrent )
-   {
-      pLock->pLock1 = letoTableLock( pTable );
-      pLock->pLock2 = letoPoolLockCurrent();
-   }
-   else
-   {
-      pLock->pLock1 = letoPoolLockCurrent();
-      pLock->pLock2 = pOther ? letoTableLock( pTable ) : NULL;
-   }
-}
-
-void letoFuncUnlock( LETOFUNCLOCK * pLock )
-{
-   letoTableUnlock( pLock->pLock2 );
-   letoTableUnlock( pLock->pLock1 );
-}
-
-static void * leto_ConnLock( LETOCONNECTION * pConnection )
-{
-   LETOPOOL * pLetoPool = ( LETOPOOL * ) pConnection->pConnPool;
-
-   if( pLetoPool )
-   {
-      leto_PoolAddRef( pLetoPool );
-      leto_PoolLock( pLetoPool );
-   }
-   return ( void * ) pLetoPool;
-}
+static HB_TSD_NEW( s_TSData, sizeof( LETOPOOL ), leto_TSDInit, leto_TSDExit );
 
 /* helper functions for easy global access elements of TSD struct */
 LETOCONNECTION * letoGetConnPool( HB_UINT uiConnection )
 {
-   LETOPOOL * pLetoPool = leto_Pool();
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
    if( uiConnection < pLetoPool->uiConnCount )
       return pLetoPool->letoConnPool + uiConnection;
@@ -488,21 +460,21 @@ LETOCONNECTION * letoGetConnPool( HB_UINT uiConnection )
 /* _HB_INLINE_ */
 LETOCONNECTION * letoGetCurrConn( void )
 {
-   LETOPOOL * pLetoPool = leto_Pool();
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
    return pLetoPool->pCurrentConn;
 }
 
 unsigned int letoGetConnCount( void )
 {
-   LETOPOOL * pLetoPool = leto_Pool();
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
    return pLetoPool->uiConnCount;
 }
 
 void letoClearCurrConn( void )
 {
-   LETOPOOL * pLetoPool = leto_Pool();
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
    pLetoPool->pCurrentConn = NULL;
 }
@@ -532,50 +504,7 @@ unsigned int letoGetConnCount( void )
    return s_uiConnCount;
 }
 
-#define leto_TableBindPool( pTable, pConnection )  do { HB_SYMBOL_UNUSED( pTable ); HB_SYMBOL_UNUSED( pConnection ); } while( 0 )
-#define leto_TableUnbindPool( pTable )  do { HB_SYMBOL_UNUSED( pTable ); } while( 0 )
-#define leto_ConnLock( pConnection )    NULL
-#define leto_PoolLock( pLetoPool )      do { } while( 0 )
-#define leto_PoolUnlock( pLetoPool )    do { } while( 0 )
-
-LETOCONNECTION * letoGetTableConn( LETOTABLE * pTable )
-{
-   return letoGetConnPool( pTable->uiConnection );
-}
-
-void * letoTableLock( LETOTABLE * pTable )
-{
-   HB_SYMBOL_UNUSED( pTable );
-   return NULL;
-}
-
-void letoTableUnlock( void * pLock )
-{
-   HB_SYMBOL_UNUSED( pLock );
-}
-
-void * letoPoolLockCurrent( void )
-{
-   return NULL;
-}
-
-void letoFuncLock( LETOFUNCLOCK * pLock, LETOTABLE * pTable )
-{
-   HB_SYMBOL_UNUSED( pTable );
-   pLock->pLock1 = pLock->pLock2 = NULL;
-}
-
-void letoFuncUnlock( LETOFUNCLOCK * pLock )
-{
-   HB_SYMBOL_UNUSED( pLock );
-}
-
 #endif  /* LETO_NO_MT */
-
-static void leto_ConnUnlock( void * pLock )
-{
-   letoTableUnlock( pLock );
-}
 
 
 static char * leto_AddLen( char * pData, HB_ULONG * ulLen, HB_BOOL fBefore )
@@ -1245,13 +1174,13 @@ void LetoInit( void )
    #endif
 #endif
 
-#ifndef LETO_NO_MT
-   LETOPOOL * pLetoPool = leto_Pool();
+#ifdef LETO_POOL_TSD
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
    pLetoPool->uiConnCount = 1;
    pLetoPool->letoConnPool = ( LETOCONNECTION * ) hb_xgrabz( sizeof( LETOCONNECTION ) );
 #else
-   s_letoConnPool = ( LETOCONNECTION * ) hb_xgrabz( sizeof( LETOCONNECTION ) );
+   s_letoConnPool = ( LETOCONNECTION * ) hb_xgrabz( sizeof( LETOCONNECTION ) * LETO_POOL_CAPACITY );
    s_uiConnCount = 1;
 #endif
 
@@ -1268,10 +1197,10 @@ void LetoInit( void )
 
 /*  hb_stackDestroyTSD(), hb_stackRelease(), hb_threadExit(), hb_xexit() */
 
-#ifndef LETO_NO_MT
+#ifdef LETO_POOL_TSD
 void LetoExit( unsigned int uiFull )
 {
-   LETOPOOL * pLetoPool = leto_Pool();
+   LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
    if( pLetoPool->letoConnPool )
    {
@@ -1344,7 +1273,9 @@ void LetoExit( unsigned int uiFull )
    if( uiFull )
    {
       leto_ipCleanup();
+#ifdef LETO_NO_MT
       leto_BFExit();
+#endif
 #if defined( __LETO_C_API__ )
       if( s_pLetoSetGet )
          hb_xfree( s_pLetoSetGet );
@@ -1938,7 +1869,7 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
 }
 
 /* splitted send and receive -- this func calls both after another */
-static long leto_DataSendRecvNoLock( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
+long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
 {
    long lRecv;
 
@@ -2001,16 +1932,6 @@ static long leto_DataSendRecvNoLock( LETOCONNECTION * pConnection, const char * 
    return lRecv;
 }
 
-/* one request and its answer, not interleaved with other threads using a table of this connection */
-long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
-{
-   void * pLock = leto_ConnLock( pConnection );
-   long   lRecv = leto_DataSendRecvNoLock( pConnection, szData, ulLen );
-
-   leto_ConnUnlock( pLock );
-   return lRecv;
-}
-
 /* if no second socket for asynchronous error is available send it the over first socket, wait for response */
 unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen, int iErr )
 {
@@ -2030,10 +1951,7 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
 
    if( pConnection->hSocketErr != HB_NO_SOCKET )
    {
-      void * pLock = leto_ConnLock( pConnection );
-
       ulRet = leto_Send( pConnection, szData, ulLen );
-      leto_ConnUnlock( pLock );
 
 #ifndef LETO_NO_THREAD
       /* also check for deleayed error */
@@ -2095,10 +2013,10 @@ HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szC
    return HB_SUCCESS;
 }
 
-#ifndef LETO_NO_MT
+#ifdef LETO_POOL_TSD
 LETOCONNECTION * leto_ConnectionFind( const char * szAddr, int iPort )
 {
-   LETOPOOL *   pLetoPool = leto_Pool();
+   LETOPOOL *   pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
    unsigned int ui;
 
    for( ui = 0; ui < pLetoPool->uiConnCount; ui++ )
@@ -3416,6 +3334,7 @@ typedef struct
 {
       HB_SOCKET     hSocket;
       HB_FHANDLE    hPipe;
+      volatile int * piStop;
       unsigned int  uiConnection;
 } LETOELCHDATA;
 
@@ -3424,6 +3343,7 @@ static HB_THREAD_STARTFUNC( leto_elch )
       LETOELCHDATA *   pData = ( LETOELCHDATA * ) Cargo;
       HB_SOCKET        hSocket = pData->hSocket;
       HB_FHANDLE       hPipe = pData->hPipe;
+      volatile int *   piStop = pData->piStop;
       HB_BOOL          fPipeControl = hPipe != FS_ERROR;
    int              iChange;
    char             szBuffer[ 256 ];
@@ -3454,7 +3374,19 @@ static HB_THREAD_STARTFUNC( leto_elch )
                   FD_SET( ( unsigned int ) hPipe, &readfds );
       }
 
+#if defined( HB_OS_WIN )
+      {  /* no wake-up pipe here, and a local shutdown() does not reliably end select(): poll the stop flag */
+         struct timeval tv;
+
+         tv.tv_sec = 0;
+         tv.tv_usec = 250000;
+         iChange = select( nfds + 1, &readfds, NULL, NULL, &tv );
+         if( iChange == 0 && piStop && *piStop )
+            break;
+      }
+#else
       iChange = select( nfds + 1, &readfds, NULL, NULL, NULL );
+#endif
       if( iChange <= 0 )
       {
          if( iChange == 0 )
@@ -3701,8 +3633,8 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
    if( hSocket != HB_NO_SOCKET && ! pConnection->iErrorCode )
    {
       unsigned int uiAddrLen = strlen( szAddr );
-#ifndef LETO_NO_MT
-      LETOPOOL * pLetoPool = leto_Pool();
+#ifdef LETO_POOL_TSD
+      LETOPOOL * pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 
       pLetoPool->pCurrentConn = pConnection;
 #else
@@ -3967,6 +3899,8 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
 
                                        pData->hSocket = pConnection->hSocketErr;
                                        pData->hPipe = pConnection->hSockPipe[ 0 ];
+                                       pData->piStop = &pConnection->iElchStop;
+                                       pConnection->iElchStop = 0;
                                        pData->uiConnection = pConnection->iConnection;
 
                                        #ifndef __XHARBOUR__
@@ -4014,13 +3948,13 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
 
 LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
 {
-#ifndef LETO_NO_MT
-   LETOPOOL *       pLetoPool = leto_Pool();
+#ifdef LETO_POOL_TSD
+   LETOPOOL *       pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
 #endif
    LETOCONNECTION * pConnection;
    unsigned int     ui, uiLast = 0;
 
-#ifndef LETO_NO_MT
+#ifdef LETO_POOL_TSD
 
    for( ui = 0; ui < pLetoPool->uiConnCount; ui++ )
    {
@@ -4031,18 +3965,14 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
    {
       if( pLetoPool->pCurrentConn )
          uiLast = pLetoPool->pCurrentConn->iConnection + 1;
-      /* the array moves: wait until no other thread works with a table of this pool */
-      leto_PoolLock( pLetoPool );
       pLetoPool->letoConnPool = ( LETOCONNECTION * ) hb_xrealloc( pLetoPool->letoConnPool, sizeof( LETOCONNECTION ) * ( pLetoPool->uiConnCount + 1 ) );
       memset( pLetoPool->letoConnPool + ui, 0, sizeof( LETOCONNECTION ) );
       pLetoPool->uiConnCount++;
-      leto_PoolUnlock( pLetoPool );
       if( uiLast )
          pLetoPool->pCurrentConn = pLetoPool->letoConnPool + uiLast - 1;
    }
    pConnection = pLetoPool->letoConnPool + ui;
    memset( pConnection, 0, sizeof( LETOCONNECTION ) );
-   pConnection->pConnPool = ( void * ) pLetoPool;
 
 #else
 
@@ -4056,7 +3986,8 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
    {
       if( s_pCurrentConn )
          uiLast = s_pCurrentConn->iConnection + 1;
-      s_letoConnPool = ( LETOCONNECTION * ) hb_xrealloc( s_letoConnPool, sizeof( LETOCONNECTION ) * ( s_uiConnCount + 1 ) );
+      if( s_uiConnCount >= LETO_POOL_CAPACITY )  /* capacity is fixed: others (threads, 2nd socket) keep pointers into the list */
+         s_letoConnPool = ( LETOCONNECTION * ) hb_xrealloc( s_letoConnPool, sizeof( LETOCONNECTION ) * ( s_uiConnCount + 1 ) );
       s_uiConnCount++;
       if( uiLast )
          s_pCurrentConn = s_letoConnPool + uiLast - 1;
@@ -4122,6 +4053,7 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
             }
             #endif
 
+            pConnection->iElchStop = 1;
             /* Interrupt a pending socket receive or send */
             if( pConnection->hSocketErr != HB_NO_SOCKET )
             {
@@ -4213,12 +4145,6 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
       pConnection->zstream = NULL;
    }
 
-   if( pConnection->pulAreaIDs )
-   {
-      hb_xfree( pConnection->pulAreaIDs );
-      pConnection->pulAreaIDs = NULL;
-   }
-   pConnection->uiAreaIDs = pConnection->uiAreaIDsAlloc = 0;
    if( pConnection->szBuffer )
    {
       hb_xfree( pConnection->szBuffer );
@@ -4603,111 +4529,8 @@ void LetoDbCreateAlias( const char * szFile, char * szAlias )
    *ptr = '\0';
 }
 
-/* Read the existing detailed failure. A retry flag describes the Harbour
- * error handler capability, not whether a remote CREATE already changed disk. */
-static void leto_CreateReadError( LETOCREATEERROR * pError, const char * p, HB_SIZE n )
-{
-   HB_USHORT aCode[ 4 ];
-   unsigned int i;
-   const char * end = p + n;
-
-   if( n < 6 || memcmp( p, "-004:", 5 ) != 0 )
-      return;
-   p += 5;
-   for( i = 0; i < 4; ++i )
-   {
-      HB_ULONG ulCode = 0;
-      if( p == end || *p < '0' || *p > '9' )
-         return;
-      do
-      {
-         ulCode = ulCode * 10 + ( *p++ - '0' );
-         if( ulCode > 65535 )
-            return;
-      }
-      while( p < end && *p >= '0' && *p <= '9' );
-      if( i < 3 && ( p == end || *p++ != '-' ) )
-         return;
-      aCode[ i ] = ( HB_USHORT ) ulCode;
-   }
-   if( ! aCode[ 0 ] || ( p < end && *p != '\t' && *p != '!' ) )
-      return;
-   pError->uiGenCode = aCode[ 0 ];
-   pError->uiSubCode = aCode[ 1 ];
-   pError->uiOsCode = aCode[ 2 ];
-   pError->uiFlags = aCode[ 3 ];
-   pError->fDetailed = HB_TRUE;
-   /* Use the caller's filename. Do not show or log a server filesystem path. */
-   if( p < end && *p++ == '!' )
-   {
-      HB_SIZE j = 0;
-      while( p < end && *p && j < sizeof( pError->szDescription ) - 1 )
-      {
-         HB_UCHAR ch = ( HB_UCHAR ) *p++;
-         pError->szDescription[ j++ ] = ch < 32 || ch == 127 ? ' ' : ( char ) ch;
-      }
-      pError->szDescription[ j ] = '\0';
-   }
-}
-
 LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
                                const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary )
-{
-   return leto_DbCreateTableEx( pConnection, szFile, szAlias, szFields, uiArea, szCdpage, fTemporary, NULL );
-}
-
-/* Server IDs of the tables open over a connection. With server mode No_Save_WA = 1 the
- * server uses the work area number sent by the client as ID. After hb_dbDetach() the client
- * number is free again while the table stays open at server, so it must not be reused. */
-static HB_BOOL leto_AreaIDUsed( LETOCONNECTION * pConnection, HB_ULONG ulAreaID )
-{
-   unsigned int ui;
-
-   for( ui = 0; ui < pConnection->uiAreaIDs; ui++ )
-   {
-      if( pConnection->pulAreaIDs[ ui ] == ulAreaID )
-         return HB_TRUE;
-   }
-   return HB_FALSE;
-}
-
-static unsigned int leto_AreaIDFree( LETOCONNECTION * pConnection, unsigned int uiArea )
-{
-   if( uiArea )
-   {
-      while( leto_AreaIDUsed( pConnection, uiArea ) && uiArea < 65534 )
-         uiArea++;
-   }
-   return uiArea;
-}
-
-static void leto_AreaIDAdd( LETOCONNECTION * pConnection, HB_ULONG ulAreaID )
-{
-   if( pConnection->uiAreaIDs == pConnection->uiAreaIDsAlloc )
-   {
-      pConnection->uiAreaIDsAlloc += 16;
-      pConnection->pulAreaIDs = ( HB_ULONG * ) hb_xrealloc( pConnection->pulAreaIDs,
-                                                            sizeof( HB_ULONG ) * pConnection->uiAreaIDsAlloc );
-   }
-   pConnection->pulAreaIDs[ pConnection->uiAreaIDs++ ] = ulAreaID;
-}
-
-static void leto_AreaIDRemove( LETOCONNECTION * pConnection, HB_ULONG ulAreaID )
-{
-   unsigned int ui;
-
-   for( ui = 0; ui < pConnection->uiAreaIDs; ui++ )
-   {
-      if( pConnection->pulAreaIDs[ ui ] == ulAreaID )
-      {
-         pConnection->pulAreaIDs[ ui ] = pConnection->pulAreaIDs[ --pConnection->uiAreaIDs ];
-         break;
-      }
-   }
-}
-
-LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
-                               const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary, LETOCREATEERROR * pError )
 {
    LETOCONNECTION * pCallerConn = pConnection;
    LETOTABLE *   pTable;
@@ -4716,13 +4539,7 @@ LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szF
    char *        ptrTmp;
    HB_USHORT     uiFields = 0;
    unsigned long ulLen;
-   long          lReply;
    char          szNewAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
-
-   uiArea = leto_AreaIDFree( pConnection, uiArea );
-
-   if( pError )
-      memset( pError, 0, sizeof( *pError ) );
 
 #ifdef LETO_SMBSERVER
 
@@ -4767,8 +4584,7 @@ LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szF
                     pCallerConn->uiMemoType,  pCallerConn->szMemoExt, pCallerConn->uiMemoBlocksize,
                     uiFields, szFields, uiArea, szCdpage ? szCdpage : "", hb_setGetDateFormat(),
                     fTemporary ? 'T' : 'F' );
-   lReply = leto_DataSendRecv( pConnection, szData, ulLen );
-   if( ! lReply )
+   if( ! leto_DataSendRecv( pConnection, szData, ulLen ) )
    {
       hb_xfree( szData );
       return NULL;
@@ -4780,12 +4596,8 @@ LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szF
    {
       unsigned int  ui;
 
-      if( lReply > 4 && ptr[ 4 ] == ':' )
-      {
+      if( ptr[ 4 ] == ':' )
          sscanf( ptr + 5, "%u-%d-", &ui, &pConnection->iError );
-         if( pError )
-            leto_CreateReadError( pError, ptr, ( HB_SIZE ) lReply );
-      }
       else
          pConnection->iError = 1021;
 
@@ -4800,7 +4612,6 @@ LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szF
    pTable = ( LETOTABLE * ) hb_xgrabz( sizeof( LETOTABLE ) );
    strcpy( pTable->szAlias, szNewAlias );
    pTable->uiConnection = pConnection->iConnection;
-   leto_TableBindPool( pTable, pConnection );
    pTable->iBufRefreshTime = pConnection->iBufRefreshTime;
    pTable->fShared = pTable->fReadonly = pTable->fEncrypted = HB_FALSE;
    pTable->fTemporary = fTemporary;
@@ -4816,7 +4627,6 @@ LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szF
 
    ptr = leto_firstchar( pConnection );
    pTable->hTable = strtoul( ptr, &ptrTmp, 10 );
-   leto_AreaIDAdd( pConnection, pTable->hTable );
    ptr = ++ptrTmp;
    if( *ptr == '1' )
       pTable->uiDriver = LETO_NTX;
@@ -4905,7 +4715,6 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    HB_ULONG     ulLen;
    char         szNewAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
 
-   uiArea = leto_AreaIDFree( pConnection, uiArea );
    if( ! szAlias || ! *szAlias )
       LetoDbCreateAlias( szFile, szNewAlias );
    else
@@ -4991,7 +4800,6 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
 
    pTable = ( LETOTABLE * ) hb_xgrabz( sizeof( LETOTABLE ) );
    pTable->uiConnection = pConnection->iConnection;
-   leto_TableBindPool( pTable, pConnection );
    strcpy( pTable->szAlias, szNewAlias );
 
    pTable->fMemIO = fMemIO;
@@ -5006,7 +4814,6 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    strcpy( pTable->szDriver, pConnection->szDriver );
 
    pTable->hTable = strtoul( ptr, &ptrTmp, 10 );
-   leto_AreaIDAdd( pConnection, pTable->hTable );
    ptr = ++ptrTmp;
    pTable->uiDriver = *ptr - '0';  /* LETO_CDX = '0', LETO_NTX = '1' */
    ptr += 2;
@@ -5030,7 +4837,7 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
 
 HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( pConnection->fTransActive )
    {
@@ -5056,7 +4863,6 @@ HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable )
          if( ! leto_SendRecv2( pConnection, szData, ulLen, 1021 ) )
             return HB_FAILURE;
       }
-      leto_AreaIDRemove( pConnection, pTable->hTable );
       pTable->hTable = 0;
    }
 
@@ -5106,7 +4912,6 @@ HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable )
    if( pTable->pTagInfo )
       letoDbClearTagInfos( pTable );
 
-   leto_TableUnbindPool( pTable );
    hb_xfree( pTable );
    return HB_SUCCESS;
 }
@@ -5151,7 +4956,7 @@ unsigned int LetoDbAreaFlags( LETOTABLE * pTable, unsigned int * uiFlags )
 
 const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned long * ulLenMemo )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char             szData[ 32 ];
    unsigned long    ulLen;
 
@@ -5287,7 +5092,7 @@ unsigned int LetoDbGetFieldLen( LETOTABLE * pTable, HB_USHORT uiIndex, unsigned 
    if( pField->uiType == HB_FT_MEMO || pField->uiType == HB_FT_BLOB ||
        pField->uiType == HB_FT_PICTURE || pField->uiType == HB_FT_OLE )
    {
-      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
       char     szData[ 42 ];
       HB_ULONG ulLen = eprintf( szData, "%c;%lu;%d;%d;", LETOCMD_dbi, pTable->hTable, DBS_BLOB_LEN, uiIndex );
 
@@ -5309,7 +5114,7 @@ unsigned int LetoDbGetFieldLen( LETOTABLE * pTable, HB_USHORT uiIndex, unsigned 
 
 HB_ERRCODE LetoDbPutMemo( LETOTABLE * pTable, unsigned int uiIndex, const char * szMemoText, unsigned long ulLenMemo )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char *           szData = ( char * ) hb_xgrab( ulLenMemo + 42 ), * ptr;
    HB_ULONG         ulLen = ulLenMemo;
    HB_BOOL          fAppend = ( pTable->uiUpdated & LETO_FLAG_UPD_APPEND );
@@ -5478,7 +5283,7 @@ unsigned int LetoDbAlias( LETOTABLE * pTable, char * szAlias )
 
 HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( ( pConnection->fRefreshCount && pTable->fShared ) || ! pTable->ulRecCount )
    {
@@ -5607,7 +5412,7 @@ HB_ERRCODE LetoDbHot( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    HB_BOOL          fFound = HB_FALSE;
 
    Leto_VarExprSync( pConnection, pTable->pFilterVar, HB_FALSE );
@@ -5667,7 +5472,7 @@ HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
 
 HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          sData[ 32 ];
    unsigned long ulLen;
 
@@ -5690,7 +5495,7 @@ HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbGoTop( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          sData[ 32 ];
    unsigned long ulLen;
 
@@ -5713,7 +5518,7 @@ HB_ERRCODE LetoDbGoTop( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    HB_ULONG         ulDataLen;
    const char *     ptr;
    char             sData[ 42 ];
@@ -5808,7 +5613,7 @@ HB_ERRCODE LetoDbSeek( LETOTABLE * pTable, const char * szKey, HB_USHORT uiKeyLe
 {
    if( szKey )
    {
-      LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+      LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
       char          szData[ LETO_MAX_KEY + LETO_MAX_TAGNAME + 56 ];
       unsigned long ulLen;
 
@@ -5836,7 +5641,7 @@ HB_ERRCODE LetoDbSeek( LETOTABLE * pTable, const char * szKey, HB_USHORT uiKeyLe
 HB_ERRCODE LetoDbLocate( LETOTABLE * pTable, HB_BOOL fContinue, const char * szFor, const char * szWhile,
                          HB_LONG lNext, HB_LONG lRecNo, HB_LONG lRest )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
@@ -5874,7 +5679,7 @@ HB_ERRCODE LetoDbLocate( LETOTABLE * pTable, HB_BOOL fContinue, const char * szF
 
 HB_ERRCODE LetoDbClearFilter( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ 24 ];
    unsigned long ulLen;
 
@@ -5891,7 +5696,7 @@ HB_ERRCODE LetoDbClearFilter( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbSetFilter( LETOTABLE * pTable, const char * szFilter, HB_BOOL fForceOpt )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char *        pData;
    unsigned long ulLen;
 
@@ -5922,7 +5727,7 @@ HB_ERRCODE LetoDbSetFilter( LETOTABLE * pTable, const char * szFilter, HB_BOOL f
 /* unused */
 unsigned int LetoDbSetRelation( LETOTABLE * pTable, HB_USHORT uiChildArea, const char * szRelation )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( pConnection && pConnection->uiServerMode >= 3 && szRelation )
    {
@@ -5944,7 +5749,7 @@ unsigned int LetoDbSetRelation( LETOTABLE * pTable, HB_USHORT uiChildArea, const
 /* unused */
 unsigned int LetoDbClearRelation( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( pConnection && pConnection->uiServerMode >= 3 )
    {
@@ -5960,7 +5765,7 @@ unsigned int LetoDbClearRelation( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbCommit( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ 32 ];
    unsigned long ulLen;
 
@@ -5992,13 +5797,24 @@ HB_ERRCODE LetoDbCommit( LETOTABLE * pTable )
    }
    else if( ! leto_SendRecv2( pConnection, szData, ulLen, 1011 ) )
       return 1;
+   else if( pConnection->hSocketErr != HB_NO_SOCKET )
+   {
+      /* MT client: flush was sent without waiting for an answer. Wait for a ping answer so
+         dbCommit() returns only after the server has processed the flush (same connection, same order). */
+      if( ! LetoPing( pConnection ) )
+      {
+         pConnection->fMustResync = HB_TRUE;
+         pConnection->iError = 1000;
+         return 1;
+      }
+   }
 
    return HB_SUCCESS;
 }
 
 HB_ERRCODE LetoDbPutRecord( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    HB_BOOL       fAppend = ( pTable->uiUpdated & LETO_FLAG_UPD_APPEND );
    HB_USHORT     ui, uiUpd = 0;
    char *        szData, * pData, * ptr;
@@ -6292,7 +6108,7 @@ void leto_DelRecLock( LETOTABLE * pTable, HB_ULONG ulRecNo )
 
 HB_ERRCODE LetoDbAppend( LETOTABLE * pTable, unsigned int fUnLockAll )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
@@ -6335,7 +6151,7 @@ HB_ERRCODE LetoDbEval( LETOTABLE * pTable, const char * szBlock, const char * sz
                        long lNext, long lRecNo, int iRest, HB_BOOL fResultSet, HB_BOOL fNeedLock, HB_BOOL fBackward, HB_BOOL fStay,
                        PHB_ITEM * pParams, const char * szJoins )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    const char * aszExpr[] = { szBlock, szFor, szWhile };
    HB_SIZE anExprLen[ 3 ];
    HB_SIZE nLenJoins = szJoins ? strlen( szJoins ) : 0;
@@ -6443,7 +6259,7 @@ HB_ERRCODE LetoDbOrderCreate( LETOTABLE * pTable, const char * szBagName, const 
                                         const char * szKey, unsigned int uiFlags,
                                         const char * szFor, const char * szWhile, unsigned long ulNext )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ LETO_IDXINFOBLOCK ];
    unsigned long ulLen;
    const char *  ptr;
@@ -6504,7 +6320,7 @@ HB_ERRCODE LetoDbOrderCreate( LETOTABLE * pTable, const char * szBagName, const 
 
 HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const char * szBagName )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szTag[ LETO_MAX_TAGNAME + 1 ];
    char          szData[ HB_PATH_MAX ];
    unsigned long ulLen;
@@ -6528,7 +6344,7 @@ HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const
 
 HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    unsigned long ulLen;
    char          szData[ HB_PATH_MAX + 16 ];
    char          szBagName[ HB_PATH_MAX ];
@@ -6561,7 +6377,7 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
 
 HB_ERRCODE LetoDbOrderListDelete( LETOTABLE * pTable, const char * szIFileName )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ HB_PATH_MAX + 16 ];
    char          szBagName[ HB_PATH_MAX ];
    unsigned long ulLen;
@@ -6587,7 +6403,7 @@ HB_ERRCODE LetoDbOrderListDelete( LETOTABLE * pTable, const char * szIFileName )
 
 HB_ERRCODE LetoDbOrderListClear( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
@@ -6631,7 +6447,7 @@ const char * LetoDbOrder( LETOTABLE * pTable, unsigned int uiNameKeyTagBag )
 /* note: szTagName must be converted to UPPER case by caller */
 HB_ERRCODE LetoDbOrderFocus( LETOTABLE * pTable, const char * szTagName, unsigned int uiOrder )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    LETOTAGINFO * pTagInfo;
    char          szData[ 42 + LETO_MAX_TAGNAME ];
    unsigned long ulLen;
@@ -6751,7 +6567,7 @@ unsigned int LetoDbOrdInfo( LETOTABLE * pTable, HB_BOOL fActive, char * szOrdInf
 
 HB_ERRCODE LetoDbIsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo, unsigned int * uiRes )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
 
    pConnection->iError = 0;
    if( ulRecNo != 0 && ulRecNo != pTable->ulRecNo && ! pTable->fReadonly )
@@ -6779,7 +6595,7 @@ HB_ERRCODE LetoDbIsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo, unsigne
 
 HB_ERRCODE LetoDbRecLock( LETOTABLE * pTable, unsigned long ulRecNo )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char             szData[ 48 ];
    unsigned long    ulLen;
 
@@ -6817,7 +6633,7 @@ HB_ERRCODE LetoDbRecLock( LETOTABLE * pTable, unsigned long ulRecNo )
 
 HB_ERRCODE LetoDbRecUnLock( LETOTABLE * pTable, unsigned long ulRecNo )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char             szData[ 48 ];
    unsigned long    ulLen;
 
@@ -6866,7 +6682,7 @@ HB_ERRCODE LetoDbRecUnLock( LETOTABLE * pTable, unsigned long ulRecNo )
 
 HB_ERRCODE LetoDbFileLock( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char             szData[ 48 ];
    HB_ULONG         ulLen;
    const char *     ptr;
@@ -6901,7 +6717,7 @@ HB_ERRCODE LetoDbFileLock( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbFileUnLock( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char             szData[ 48 ];
    unsigned long    ulLen;
 
@@ -6945,7 +6761,7 @@ HB_ERRCODE LetoDbFileUnLock( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbPack( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ 32 ];
    unsigned long ulLen;
 
@@ -6967,7 +6783,7 @@ HB_ERRCODE LetoDbPack( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbZap( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ 32 ];
    unsigned long ulLen;
 
@@ -6989,7 +6805,7 @@ HB_ERRCODE LetoDbZap( LETOTABLE * pTable )
 
 HB_ERRCODE LetoDbReindex( LETOTABLE * pTable )
 {
-   LETOCONNECTION * pConnection = letoGetTableConn( pTable );
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    char          szData[ 32 ];
    unsigned long ulLen;
 
@@ -8092,6 +7908,8 @@ HB_BOOL LetoUdf( LETOCONNECTION * pConnection, LETOTABLE * pTable, HB_BOOL fInTh
 #endif
          }
       }
+      else if( pItem && *pItem )  /* connection lost / no answer: do not hand back the parameter array as 'result' */
+         hb_itemSetNil( *pItem );
 
       hb_xfree( szData );
    }
