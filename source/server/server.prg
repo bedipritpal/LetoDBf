@@ -60,6 +60,9 @@
 #ifndef HB_HRB_BIND_DEFAULT
    #define HB_HRB_BIND_DEFAULT 0x0
 #endif
+#ifndef HB_HRB_BIND_LAZY
+   #define HB_HRB_BIND_LAZY    0x4
+#endif
 
 REQUEST DBFNTX
 REQUEST DBFCDX
@@ -363,7 +366,9 @@ STATIC PROCEDURE leto_hrbLoad( cData )
    BEGIN SEQUENCE
       IF File( cHrbName )
          IF lUdfEnabled
-            pHrb := hb_hrbLoad( HB_HRB_BIND_DEFAULT, cHrbName )
+            /* lazy binding: an HRB made for another server ( e.g. LetoDB ) may call functions
+             * this server lacks; load it anyway, those functions fail only when called */
+            pHrb := hb_hrbLoad( hb_bitOr( HB_HRB_BIND_DEFAULT, HB_HRB_BIND_LAZY ), cHrbName )
             IF ! Empty( pHrb )
                WrLog( "UDF file: " + cHrbName + " have been loaded." )
 
