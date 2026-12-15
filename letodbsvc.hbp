@@ -63,6 +63,7 @@
 
 source/server/server.prg
 source/server/errorsys.prg
+source/server/letocompat.prg
 source/server/errint.c
 {unix}source/server/leto_lnx.c
 {win}source/server/leto_win.c
