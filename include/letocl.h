@@ -292,6 +292,7 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fUDFAllowed;          /* server config option Allow_UDF, set after first test */
    int               iErrorCode;
    HB_FHANDLE        hSockPipe[ 2 ];
+   volatile int      iElchStop;       /* set to end the auxiliary thread, where there is no wake-up pipe (Windows) */
    HB_BYTE           uSrvLock;             /* 0 or type of server 'lock for e.g. replication' mode */
    HB_BOOL           fMustResync;          /* future idea, e.g. after missing answer for a request */
    HB_BOOL           fCryptTraf;           /* if true, server demands! for network traffic encryotion */
@@ -301,6 +302,10 @@ typedef struct _LETOCONNECTION_
 
 extern HB_EXPORT void LetoInit( void );
 extern HB_EXPORT void LetoExit( unsigned int uiFull );
+extern HB_EXPORT void leto_mtxLock( void );
+extern HB_EXPORT void leto_TraceFn( const char * szName );  /* v9: opt-in call log, env LETO_TRACE=<file> */
+extern HB_EXPORT void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_ITEM pItem );
+extern HB_EXPORT void leto_mtxUnlock( void );
 extern HB_EXPORT HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szCommand );
 extern HB_EXPORT int LetoGetConnectRes( void );
 extern HB_EXPORT int leto_Connect( const char * szAddress, const char * szUser, const char * szPass, int iTimeOut, int iRefr, HB_BOOL fZombieCheck );
@@ -318,17 +323,6 @@ extern HB_EXPORT HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary );
-/* Operation-local diagnostics for the Harbour RDD CREATE; no wire change. */
-typedef struct
-{
-   HB_USHORT uiGenCode, uiSubCode, uiOsCode, uiFlags;
-   HB_BOOL fDetailed;
-   char szDescription[ 256 ];
-} LETOCREATEERROR;
-
-extern LETOTABLE * leto_DbCreateTableEx( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
-                                         const char * szFields, unsigned int uiArea, const char * szCdpage,
-                                         HB_BOOL fTemporary, LETOCREATEERROR * pError );
 extern HB_EXPORT LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, int iShared, int iReadOnly, const char * szCdp, unsigned int uiArea );
 extern HB_EXPORT const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned long * ulLen );
 extern HB_EXPORT HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount );

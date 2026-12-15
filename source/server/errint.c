@@ -54,6 +54,7 @@ static HB_BOOL s_bErrHandlerRun = 0;
 
 extern void leto_errInternal( HB_ULONG ulIntCode, const char * szText, const char * szPar1, const char * szPar2 );
 extern HB_BOOL leto_errServerCrash( HB_ULONG ulIntCode );
+extern void leto_errRecoverJump( void );
 
 /* NOTE: Use as minimal calls from here, as possible.
          Don't allocate memory from this function. [vszakats] */
@@ -91,10 +92,11 @@ static void hb_errInternalRaw( HB_ERRCODE ulIntCode, const char * szText, const 
 void hb_errInternal( HB_ERRCODE ulIntCode, const char * szText, const char * szPar1, const char * szPar2 )
 {
    hb_errInternalRaw( ulIntCode, szText, szPar1, szPar2 );
-   if( ! leto_errServerCrash( ulIntCode ) && s_bErrHandlerRun == 1 )
+   if( ! leto_errServerCrash( ulIntCode ) )
    {
+      /* a client request is running: end only this connection (does not return) */
       s_bErrHandlerRun = 0;
-      return;
+      leto_errRecoverJump();
    }
 
    /* release console settings */

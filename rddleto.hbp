@@ -52,6 +52,11 @@ source/client/letocl.c
 source/client/leto1.c
 source/client/letomgmn.c
 source/client/letosqlt.c
+source/client/letosplit_fcopy.c
+source/client/letosplit_fcopytosrv.c
+source/client/letosplit_fcopyfromsrv.c
+source/client/letosplit_dirmake.c
+source/client/letosplit_togglezip.c
 source/client/rddsys.prg
 {__BM}source/client/letobmcl.prg
 

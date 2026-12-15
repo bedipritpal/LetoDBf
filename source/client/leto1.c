@@ -107,7 +107,15 @@ static HB_BYTE leto_ItemType( PHB_ITEM pItem )
    }
 }
 
+static void LETO_LOOKERROR_impl( void );
 HB_FUNC( LETO_LOOKERROR )
+{
+   leto_mtxLock();
+   LETO_LOOKERROR_impl();
+   leto_TraceFn( "leto_lookerror" );
+   leto_mtxUnlock();
+}
+static void LETO_LOOKERROR_impl( void )
 {
 #ifndef LETO_NO_THREAD
    hb_retni( delayedError() );
@@ -116,9 +124,9 @@ HB_FUNC( LETO_LOOKERROR )
 #endif
 }
 
-static HB_ERRCODE commonErrorWithDescription( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
+static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
                                HB_USHORT uiOsCode, const char * szFileName, HB_USHORT uiFlags,
-                               const char * szOperation, const char * szDescription )
+                               const char * szOperation )
 {
    HB_ERRCODE errCode = HB_SUCCESS;
 
@@ -134,7 +142,7 @@ static HB_ERRCODE commonErrorWithDescription( LETOAREAP pArea, HB_ERRCODE uiGenC
       if( szOperation )
          hb_errPutOperation( pError, szOperation );
       else
-         hb_errPutDescription( pError, szDescription ? szDescription : hb_langDGetErrorDesc( uiGenCode ) );
+         hb_errPutDescription( pError, hb_langDGetErrorDesc( uiGenCode ) );
       if( uiOsCode )
          hb_errPutOsCode( pError, uiOsCode );
       if( szFileName )
@@ -148,14 +156,6 @@ static HB_ERRCODE commonErrorWithDescription( LETOAREAP pArea, HB_ERRCODE uiGenC
    }
 
    return errCode;
-}
-
-static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
-                               HB_USHORT uiOsCode, const char * szFileName, HB_USHORT uiFlags,
-                               const char * szOperation )
-{
-   return commonErrorWithDescription( pArea, uiGenCode, uiSubCode, uiOsCode, szFileName,
-                                      uiFlags, szOperation, NULL );
 }
 
 static HB_LONG leto_SendRecv( LETOCONNECTION * pConnection, LETOAREAP pArea, const char * sData, HB_ULONG ulLen, int iErr )
@@ -1343,7 +1343,20 @@ static HB_ERRCODE letoGetValue( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pIt
 }
 
 #define letoGetVarLen  NULL
-#define letoGoCold     NULL
+static HB_ERRCODE letoGoCold( LETOAREAP pArea )
+{
+   /* needed for hb_dbDetach(): write a pending record change, like DBFCDX does */
+   HB_ERRCODE errCode = HB_SUCCESS;
+   LETOTABLE * pTable = pArea->pTable;
+
+   if( pTable && pTable->uiUpdated )
+   {
+      leto_mtxLock();
+      leto_PutRec( pArea );
+      leto_mtxUnlock();
+   }
+   return errCode;
+}
 #define letoGoHot      NULL
 
 static HB_ERRCODE letoPutRec( LETOAREAP pArea, HB_BYTE * pBuffer )
@@ -2083,6 +2096,8 @@ static HB_ERRCODE letoRecId( LETOAREAP pArea, PHB_ITEM pRecNo )
 #define letoSetFieldExtent  NULL
 #define letoAlias           NULL
 
+static void leto_AreaRegDel( void * pTable );
+
 static HB_ERRCODE letoClose( LETOAREAP pArea )
 {
    LETOTABLE * pTable = pArea->pTable;
@@ -2105,6 +2120,7 @@ static HB_ERRCODE letoClose( LETOAREAP pArea )
          commonError( pArea, EG_SYNTAX, pConnection->iError, 0, NULL, 0, NULL );
          return HB_FAILURE;
       }
+      leto_AreaRegDel( pTable );
       pArea->pTable = NULL;
       SUPER_CLOSE( ( AREAP ) pArea );
    }
@@ -2228,6 +2244,63 @@ static void letoCreateAliasWA( char * szAlias )
    eprintf( szAlias, "TmpWA%d", iArea );
 }
 
+/* Threads of one process share a connection but each thread numbers its workareas and names its aliases on its own.
+   The server identifies an open table by connection + workarea number + alias, so two threads with their own area "1"
+   or the same alias would collide. Keep Harbour's number and alias when free, else send a unique virtual pair. */
+#define LETO_AREAREG_MAX  4096
+static struct
+{
+   LETOCONNECTION * pConn;
+   HB_USHORT        uiArea;
+   char             szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
+   void *           pTable;
+} s_areaReg[ LETO_AREAREG_MAX ];
+static HB_USHORT s_uiVirtArea = 2000;
+
+static HB_BOOL leto_AreaRegBusy( LETOCONNECTION * pConn, HB_USHORT uiArea, const char * szAlias )
+{
+   int i;
+
+   for( i = 0; i < LETO_AREAREG_MAX; i++ )
+   {
+      if( s_areaReg[ i ].pTable && s_areaReg[ i ].pConn == pConn &&
+          ( s_areaReg[ i ].uiArea == uiArea || ( szAlias && *szAlias && ! hb_stricmp( s_areaReg[ i ].szAlias, szAlias ) ) ) )
+         return HB_TRUE;
+   }
+   return HB_FALSE;
+}
+
+static void leto_AreaRegAdd( LETOCONNECTION * pConn, HB_USHORT uiArea, const char * szAlias, void * pTable )
+{
+   int i;
+
+   for( i = 0; i < LETO_AREAREG_MAX; i++ )
+   {
+      if( ! s_areaReg[ i ].pTable )
+      {
+         s_areaReg[ i ].pConn = pConn;
+         s_areaReg[ i ].uiArea = uiArea;
+         hb_strncpy( s_areaReg[ i ].szAlias, szAlias ? szAlias : "", HB_RDD_MAX_ALIAS_LEN );
+         s_areaReg[ i ].pTable = pTable;
+         return;
+      }
+   }
+}
+
+static void leto_AreaRegDel( void * pTable )
+{
+   int i;
+
+   for( i = 0; i < LETO_AREAREG_MAX; i++ )
+   {
+      if( s_areaReg[ i ].pTable == pTable )
+      {
+         s_areaReg[ i ].pTable = NULL;
+         return;
+      }
+   }
+}
+
 static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
 {
    LETOCONNECTION * pConnection;
@@ -2241,7 +2314,8 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
    const char *     szFieldName;
    HB_ERRCODE       errCode = HB_SUCCESS;
    HB_BOOL          fTemporary = HB_FALSE;
-   LETOCREATEERROR  createError;
+   HB_USHORT        uiSendArea;
+   char             szSendAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
 
    HB_TRACE( HB_TR_DEBUG, ( "letoCreate(%p, %p)", pArea, pCreateInfo ) );
 
@@ -2427,11 +2501,23 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
          fTemporary = pArea->fTemporary;
       }
 
+      /* same collision handling as letoOpen(): on a connection shared by threads the
+         create must not reuse an area number or alias already used on the server */
+      uiSendArea = pCreateInfo->uiArea;
+      hb_strncpy( szSendAlias, pCreateInfo->atomAlias ? pCreateInfo->atomAlias : "", HB_RDD_MAX_ALIAS_LEN );
+      if( leto_AreaRegBusy( pConnection, uiSendArea, szSendAlias ) )
+      {
+         do
+            uiSendArea = ++s_uiVirtArea < 2000 ? ( s_uiVirtArea = 2001 ) : s_uiVirtArea;
+         while( leto_AreaRegBusy( pConnection, uiSendArea, NULL ) );
+         hb_snprintf( szSendAlias + HB_MIN( strlen( szSendAlias ), HB_RDD_MAX_ALIAS_LEN - 7 ), 8, "_%05u", ( unsigned int ) uiSendArea );
+      }
+
       do
       {
          hb_rddSetNetErr( HB_FALSE );
-         pTable = leto_DbCreateTableEx( pConnection, szFile, pCreateInfo->atomAlias, szData,
-                                       pCreateInfo->uiArea, pCreateInfo->cdpId, fTemporary, &createError );
+         pTable = LetoDbCreateTable( pConnection, szFile, szSendAlias, szData,
+                                     uiSendArea, pCreateInfo->cdpId, fTemporary );
          if( pTable )
             break;
 
@@ -2442,10 +2528,7 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
          else if( pConnection->iError == EDBF_SHARED )
             break;  /* with hb_rddSetNetErr() set soon */
       }
-      while( commonErrorWithDescription( pArea, EG_CREATE, pConnection->iError,
-              createError.fDetailed ? createError.uiOsCode : 0, szFile,
-              EF_CANRETRY | EF_CANDEFAULT, NULL,
-              createError.szDescription[ 0 ] ? createError.szDescription : NULL ) == E_RETRY );
+      while( commonError( pArea, EG_CREATE, pConnection->iError, 0, szFile, EF_CANRETRY | EF_CANDEFAULT, NULL ) == E_RETRY );
    }
    else
       pTable = NULL;
@@ -2460,6 +2543,7 @@ static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
    }
 
    pArea->pTable = pTable;
+   leto_AreaRegAdd( pConnection, uiSendArea, szSendAlias, pTable );
    if( pCreateInfo->cdpId )
    {
       pArea->area.cdPage = hb_cdpFind( pCreateInfo->cdpId );
@@ -2619,6 +2703,20 @@ static HB_ERRCODE letoInfo( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
 
       case DBI_LOCKCOUNT:
       case DBI_GETLOCKARRAY:
+         if( ! pTable->fFLocked )  /* record locks of this workarea are known to the client, like DBFCDX per area; also after hb_dbRequest() */
+         {
+            HB_ULONG ul;
+
+            if( uiIndex == DBI_LOCKCOUNT )
+               hb_itemPutNL( pItem, pTable->ulLocksMax );
+            else
+            {
+               hb_arrayNew( pItem, pTable->ulLocksMax );
+               for( ul = 0; ul < pTable->ulLocksMax; ul++ )
+                  hb_arraySetNL( pItem, ul + 1, pTable->pLocksPos[ ul ] );
+            }
+            break;
+         }
       {
          char   szData[ 32 ];
          char * ptr;
@@ -2648,8 +2746,26 @@ static HB_ERRCODE letoInfo( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pItem )
          break;
       }
 
-      case DBI_FULLPATH:
-         hb_itemPutC( pItem, pArea->szDataFileName );
+      case DBI_FULLPATH:  /* v9: like DBFCDX the name includes the extension */
+      {
+         PHB_FNAME pFilePath = hb_fsFNameSplit( pArea->szDataFileName );
+
+         if( ! pFilePath->szExtension || ! *pFilePath->szExtension )
+         {
+            char * szFull = ( char * ) hb_xgrab( strlen( pArea->szDataFileName ) + 6 );
+
+            strcpy( szFull, pArea->szDataFileName );
+            strcat( szFull, ".dbf" );
+            hb_itemPutCPtr( pItem, szFull );
+         }
+         else
+            hb_itemPutC( pItem, pArea->szDataFileName );
+         hb_xfree( pFilePath );
+         break;
+      }
+
+      case DBI_FILEHANDLE:  /* v9: the file is on the server, there is no local handle: FS_ERROR (-1), a number like DBFCDX */
+         hb_itemPutNI( pItem, -1 );
          break;
 
       case DBI_ISFLOCK:
@@ -2956,6 +3072,8 @@ static HB_ERRCODE letoOpen( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
    char             szFile[ HB_PATH_MAX ];
    char             szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
    unsigned int     uiConnNext = 0;
+   HB_USHORT        uiSendArea;
+   char             szSendAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
 
    HB_TRACE( HB_TR_DEBUG, ( "letoOpen(%p, %p)", pArea, pOpenInfo ) );
 
@@ -2974,14 +3092,24 @@ static HB_ERRCODE letoOpen( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
 
    hb_rddSetNetErr( HB_FALSE );
 
+   uiSendArea = pOpenInfo->uiArea;
+   hb_strncpy( szSendAlias, pOpenInfo->atomAlias ? pOpenInfo->atomAlias : "", HB_RDD_MAX_ALIAS_LEN );
+   if( leto_AreaRegBusy( pConnection, uiSendArea, szSendAlias ) )
+   {
+      do
+         uiSendArea = ++s_uiVirtArea < 2000 ? ( s_uiVirtArea = 2001 ) : s_uiVirtArea;
+      while( leto_AreaRegBusy( pConnection, uiSendArea, NULL ) );
+      hb_snprintf( szSendAlias + HB_MIN( strlen( szSendAlias ), HB_RDD_MAX_ALIAS_LEN - 7 ), 8, "_%05u", ( unsigned int ) uiSendArea );
+   }
+
    do
    {
       while( HB_TRUE )
       {
          /* sets pTable->pTagCurrent */
-         pTable = LetoDbOpenTable( pConnection, szFile, pOpenInfo->atomAlias,
+         pTable = LetoDbOpenTable( pConnection, szFile, szSendAlias,
                                    pOpenInfo->fShared, pOpenInfo->fReadonly,
-                                   pOpenInfo->cdpId ? pOpenInfo->cdpId : "", pOpenInfo->uiArea );
+                                   pOpenInfo->cdpId ? pOpenInfo->cdpId : "", uiSendArea );
          if( pTable || pConnection->iError == EDBF_SHARED ||
              ! pConnFirst->fTryOtherConn || letoGetConnCount() < 2 )
             break;
@@ -3024,6 +3152,7 @@ static HB_ERRCODE letoOpen( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
       return HB_FAILURE;
    }
    pArea->pTable = pTable;
+   leto_AreaRegAdd( pConnection, uiSendArea, szSendAlias, pTable );
    pArea->area.uiMaxFieldNameLength = pTable->uiFieldNameLength;
 
    if( pOpenInfo->cdpId )
@@ -4464,10 +4593,12 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                }
                else
                {
-                  HB_BYTE cType = leto_ItemType( pOrderInfo->itmNewVal );
+                  /* like DBFCDX: a codeblock scope is evaluated once, its value is the scope, the block itself is kept for read back */
+                  PHB_ITEM pScopeVal = HB_IS_BLOCK( pOrderInfo->itmNewVal ) ? hb_vmEvalBlock( pOrderInfo->itmNewVal ) : pOrderInfo->itmNewVal;
+                  HB_BYTE cType = leto_ItemType( pScopeVal );
 
                   if( pTagInfo->cKeyType == cType )
-                     uiKeyLen = leto_KeyToStr( pArea, szKey, cType, pOrderInfo->itmNewVal, pTagInfo->uiKeySize );
+                     uiKeyLen = leto_KeyToStr( pArea, szKey, cType, pScopeVal, pTagInfo->uiKeySize );
                   else
                      fSetTop = fSetBottom = fUpdateTop = fUpdateBottom = HB_FALSE;
                }
@@ -4479,7 +4610,9 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                   else if( ! pTagInfo->pTopScopeAsString )
                      fUpdateTop = HB_TRUE;
                   else
-                     fUpdateTop = ( strcmp( szKey, pTagInfo->pTopScopeAsString ) != 0 );
+                     fUpdateTop = ( strcmp( szKey, pTagInfo->pTopScopeAsString ) != 0 ) ||
+                                  HB_IS_BLOCK( pOrderInfo->itmNewVal ) ||
+                                  HB_IS_BLOCK( ( ( LETOTAGEXTRAINFO * ) pTagInfo->pExtra )->pTopScope );  /* keep the item in step */
                }
                if( fSetBottom )
                {
@@ -4488,7 +4621,9 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                   else if( ! pTagInfo->pBottomScopeAsString )
                      fUpdateBottom = HB_TRUE;
                   else
-                     fUpdateBottom = ( strcmp( szKey, pTagInfo->pBottomScopeAsString ) != 0 );
+                     fUpdateBottom = ( strcmp( szKey, pTagInfo->pBottomScopeAsString ) != 0 ) ||
+                                     HB_IS_BLOCK( pOrderInfo->itmNewVal ) ||
+                                     HB_IS_BLOCK( ( ( LETOTAGEXTRAINFO * ) pTagInfo->pExtra )->pBottomScope );
                }
 
                if( fUpdateTop || fUpdateBottom )
@@ -4632,6 +4767,16 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
       {
          HB_ULONG ulLen;
 
+         if( ! pTagInfo )  /* DBFCDX without an active order: plain SKIP, result = success of the skip */
+         {
+            HB_LONG lSkip = pOrderInfo->itmNewVal && HB_IS_NUMERIC( pOrderInfo->itmNewVal ) ?
+                            hb_itemGetNL( pOrderInfo->itmNewVal ) : 1;
+            HB_ERRCODE errCode = SELF_SKIP( ( AREAP ) pArea, lSkip );
+
+            pOrderInfo->itmResult = hb_itemPutL( pOrderInfo->itmResult, errCode == HB_SUCCESS );
+            return errCode;
+         }
+
          pArea->lpdbPendingRel = NULL;
          if( pTable->uiUpdated )
             leto_PutRec( pArea );
@@ -4653,7 +4798,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
          if( pTable->fAutoRefresh )
             pTable->llCentiSec = leto_MilliSec();
 
-         pOrderInfo->itmResult = hb_itemPutL( pOrderInfo->itmResult, ! pArea->area.fEof && ! pArea->area.fBof );
+         /* DBFCDX: result is the success of the skip, not "not at EOF/BOF" */
+         pOrderInfo->itmResult = hb_itemPutL( pOrderInfo->itmResult, HB_TRUE );
          if( pArea->area.lpdbRelations )
             return SELF_SYNCCHILDREN( ( AREAP ) pArea );
          break;
@@ -4759,13 +4905,36 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                return HB_FAILURE;
 
             ptr = leto_firstchar( pConnection );
-            fResult = ( *ptr == 'T' );
-            if( uiIndex == DBOI_ISDESC )
-               pTagInfo->fUsrAscend = ! fResult;
-            else if( uiIndex == DBOI_CUSTOM )
-               pTagInfo->fCustom = fResult;
-            else
-               pTagInfo->fUniqueKey = fResult;
+            fResult = ( *ptr == 'T' );  /* the server answers the OLD value, like DBFCDX; result is that old value */
+            {  /* but the tag state is the NEW value */
+               HB_BOOL fNew = hb_itemGetL( pOrderInfo->itmNewVal );
+
+               if( uiIndex == DBOI_ISDESC )
+               {
+                  if( fNew == pTagInfo->fUsrAscend )  /* direction toggled: DBFCDX reads TOP and BOTTOM from the other slot now */
+                  {
+                     LETOTAGEXTRAINFO * pExtra = ( LETOTAGEXTRAINFO * ) pTagInfo->pExtra;
+                     char *       pStr = pTagInfo->pTopScopeAsString;
+                     HB_USHORT    uiStr = pTagInfo->uiTopScopeAsString;
+                     PHB_ITEM     pItm = pExtra ? pExtra->pTopScope : NULL;
+
+                     pTagInfo->pTopScopeAsString = pTagInfo->pBottomScopeAsString;
+                     pTagInfo->uiTopScopeAsString = pTagInfo->uiBottomScopeAsString;
+                     pTagInfo->pBottomScopeAsString = pStr;
+                     pTagInfo->uiBottomScopeAsString = uiStr;
+                     if( pExtra )
+                     {
+                        pExtra->pTopScope = pExtra->pBottomScope;
+                        pExtra->pBottomScope = pItm;
+                     }
+                  }
+                  pTagInfo->fUsrAscend = ! fNew;
+               }
+               else if( uiIndex == DBOI_CUSTOM )
+                  pTagInfo->fCustom = fNew;
+               else
+                  pTagInfo->fUniqueKey = fNew;
+            }
          }
          else
          {
@@ -4785,8 +4954,20 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
          break;
 
       case DBOI_FULLPATH:
-      case DBOI_BAGNAME:
          pOrderInfo->itmResult = hb_itemPutC( pOrderInfo->itmResult, pTagInfo ? pTagInfo->BagName : "" );
+         break;
+
+      case DBOI_BAGNAME:  /* v9: like DBFCDX, file name without path and without extension */
+      {
+         PHB_FNAME pBagName = hb_fsFNameSplit( pTagInfo && pTagInfo->BagName ? pTagInfo->BagName : "" );
+
+         pOrderInfo->itmResult = hb_itemPutC( pOrderInfo->itmResult, pBagName->szName ? pBagName->szName : "" );
+         hb_xfree( pBagName );
+         break;
+      }
+
+      case DBOI_FILEHANDLE:  /* v9: no local handle, FS_ERROR (-1) like DBFCDX without an open tag */
+         pOrderInfo->itmResult = hb_itemPutNI( pOrderInfo->itmResult, -1 );
          break;
 
       case DBOI_BAGCOUNT:
@@ -5416,7 +5597,14 @@ static HB_ERRCODE letoLock( LETOAREAP pArea, LPDBLOCKINFO pLockInfo )
          return HB_FAILURE;
    }
 
-   pLockInfo->fResult = SELF_RAWLOCK( ( AREAP ) pArea, uiAction, ulRecNo ) == HB_SUCCESS ? HB_TRUE : HB_FALSE;
+   {
+      HB_BOOL fWasFLocked = pTable->fFLocked;
+
+      pLockInfo->fResult = SELF_RAWLOCK( ( AREAP ) pArea, uiAction, ulRecNo ) == HB_SUCCESS ? HB_TRUE : HB_FALSE;
+      /* like DBFCDX hb_dbfLockFile(): at EOF (not positioned) a new FLOCK re-does GOTO, which sets BOF and EOF */
+      if( pLockInfo->fResult && uiAction == FILE_LOCK && ! fWasFLocked && pArea->area.fEof )
+         SELF_GOTO( ( AREAP ) pArea, pTable->ulRecNo );
+   }
 
    return HB_SUCCESS;
 }
@@ -6167,92 +6355,723 @@ static HB_ERRCODE letoRddInfo( LPRDDNODE pRDD, HB_USHORT uiIndex, HB_ULONG ulCon
 
 #define letoWhoCares  NULL
 
-static const RDDFUNCS s_letoTable = { ( DBENTRYP_BP ) letoBof,
-                                      ( DBENTRYP_BP ) letoEof,
-                                      ( DBENTRYP_BP ) letoFound,
-                                      ( DBENTRYP_V ) letoGoBottom,
-                                      ( DBENTRYP_UL ) letoGoTo,
-                                      ( DBENTRYP_I ) letoGoToId,
-                                      ( DBENTRYP_V ) letoGoTop,
-                                      ( DBENTRYP_BIB ) letoSeek,
+/* every Leto RDD method runs under one process mutex: threads share the connection and its reply buffer */
+static HB_ERRCODE w_letoBof( AREAP area, HB_BOOL * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_BP ) letoBof )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoBof", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoEof( AREAP area, HB_BOOL * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_BP ) letoEof )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoEof", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoFound( AREAP area, HB_BOOL * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_BP ) letoFound )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoFound", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoGoBottom( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoGoBottom )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoGoBottom", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoGoTo( AREAP area, HB_ULONG param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_UL ) letoGoTo )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoGoTo", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoGoToId( AREAP area, PHB_ITEM param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_I ) letoGoToId )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoGoToId", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoGoTop( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoGoTop )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoGoTop", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSeek( AREAP area, HB_BOOL p1, PHB_ITEM p2, HB_BOOL p3 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_BIB ) letoSeek )( area, p1, p2, p3 );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSeek", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSkipFilter( AREAP area, HB_LONG param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_L ) letoSkipFilter )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSkipFilter", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSkipRaw( AREAP area, HB_LONG param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_L ) letoSkipRaw )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSkipRaw", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoAddField( AREAP area, LPDBFIELDINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VF ) letoAddField )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoAddField", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoAppend( AREAP area, HB_BOOL param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_B ) letoAppend )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoAppend", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoDeleteRec( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoDeleteRec )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoDeleteRec", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoDeleted( AREAP area, HB_BOOL * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_BP ) letoDeleted )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoDeleted", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoFieldInfo( AREAP area, HB_USHORT p1, HB_USHORT p2, PHB_ITEM p3 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_SSI ) letoFieldInfo )( area, p1, p2, p3 );
+   leto_TraceRdd( "letoFieldInfo", p2, r, p3 );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoFlush( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoFlush )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoFlush", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoGetRec( AREAP area, HB_BYTE ** param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_PP ) letoGetRec )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoGetRec", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoGetValue( AREAP area, HB_USHORT index, PHB_ITEM param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_SI ) letoGetValue )( area, index, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoGetValue", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoPutRec( AREAP area, const HB_BYTE * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_P ) letoPutRec )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoPutRec", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoPutValue( AREAP area, HB_USHORT index, PHB_ITEM param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_SI ) letoPutValue )( area, index, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoPutValue", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRecall( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoRecall )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRecall", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRecCount( AREAP area, HB_ULONG * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_ULP ) letoRecCount )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRecCount", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRecInfo( AREAP area, PHB_ITEM p1, HB_USHORT p2, PHB_ITEM p3 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_ISI ) letoRecInfo )( area, p1, p2, p3 );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRecInfo", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRecNo( AREAP area, HB_ULONG * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_ULP ) letoRecNo )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRecNo", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRecId( AREAP area, PHB_ITEM param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_I ) letoRecId )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRecId", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoClose( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoClose )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoClose", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoCreate( AREAP area, LPDBOPENINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VO ) letoCreate )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoCreate", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoInfo( AREAP area, HB_USHORT index, PHB_ITEM param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_SI ) letoInfo )( area, index, param );
+   leto_TraceRdd( "letoInfo", index, r, param );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoNewArea( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoNewArea )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoNewArea", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOpen( AREAP area, LPDBOPENINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VO ) letoOpen )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOpen", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoStructSize( AREAP area, HB_USHORT * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_SP ) letoStructSize )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoStructSize", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSysName( AREAP area, char * param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_CP ) letoSysName )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSysName", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoEval( AREAP area, LPDBEVALINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VEI ) letoEval )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoEval", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoPack( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoPack )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoPack", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSort( AREAP area, LPDBSORTINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VS ) letoSort )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSort", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoTrans( AREAP area, LPDBTRANSINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VT ) letoTrans )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoTrans", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoZap( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoZap )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoZap", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoChildEnd( AREAP area, LPDBRELINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VR ) letoChildEnd )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoChildEnd", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoChildStart( AREAP area, LPDBRELINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VR ) letoChildStart )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoChildStart", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoChildSync( AREAP area, LPDBRELINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VR ) letoChildSync )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoChildSync", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoClearRel( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoClearRel )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoClearRel", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoForceRel( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoForceRel )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoForceRel", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSetRel( AREAP area, LPDBRELINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VR ) letoSetRel )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSetRel", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderListAdd( AREAP area, LPDBORDERINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VOI ) letoOrderListAdd )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderListAdd", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderListClear( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoOrderListClear )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderListClear", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderListDelete( AREAP area, LPDBORDERINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VOI ) letoOrderListDelete )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderListDelete", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderListFocus( AREAP area, LPDBORDERINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VOI ) letoOrderListFocus )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderListFocus", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderListRebuild( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoOrderListRebuild )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderListRebuild", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderCreate( AREAP area, LPDBORDERCREATEINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VOC ) letoOrderCreate )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderCreate", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderDestroy( AREAP area, LPDBORDERINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VOI ) letoOrderDestroy )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoOrderDestroy", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoOrderInfo( AREAP area, HB_USHORT index, LPDBORDERINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_SVOI ) letoOrderInfo )( area, index, param );
+   leto_TraceRdd( "letoOrderInfo", index, r, param->itmResult );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoClearFilter( AREAP area )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_V ) letoClearFilter )( area );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoClearFilter", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoSetFilter( AREAP area, LPDBFILTERINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VFI ) letoSetFilter )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoSetFilter", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoLocate( AREAP area, HB_BOOL param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_B ) letoLocate )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoLocate", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRawLock( AREAP area, HB_USHORT action, HB_ULONG lRecord )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VSP ) letoRawLock )( area, action, lRecord );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRawLock", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoLock( AREAP area, LPDBLOCKINFO param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_VL ) letoLock )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoLock", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoUnLock( AREAP area, PHB_ITEM param )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_I ) letoUnLock )( area, param );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoUnLock", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoInit( struct _RDDNODE * pRDD )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_R ) letoInit )( pRDD );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoInit", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoExit( struct _RDDNODE * pRDD )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_R ) letoExit )( pRDD );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoExit", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoDrop( struct _RDDNODE * pRDD, PHB_ITEM p1, PHB_ITEM p2, HB_ULONG p3 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_RVVL ) letoDrop )( pRDD, p1, p2, p3 );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoDrop", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoExists( struct _RDDNODE * pRDD, PHB_ITEM p1, PHB_ITEM p2, HB_ULONG p3 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_RVVL ) letoExists )( pRDD, p1, p2, p3 );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoExists", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRename( struct _RDDNODE * pRDD, PHB_ITEM p1, PHB_ITEM p2, PHB_ITEM p3, HB_ULONG p4 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_RVVVL ) letoRename )( pRDD, p1, p2, p3, p4 );
+   if( r != HB_SUCCESS ) leto_TraceRdd( "letoRename", 0, r, NULL );
+   leto_mtxUnlock();
+   return r;
+}
+
+static HB_ERRCODE w_letoRddInfo( struct _RDDNODE * pRDD, HB_USHORT index, HB_ULONG p1, PHB_ITEM p2 )
+{
+   HB_ERRCODE r;
+   leto_mtxLock();
+   r = ( ( DBENTRYP_RSLV ) letoRddInfo )( pRDD, index, p1, p2 );
+   leto_TraceRdd( "letoRddInfo", index, r, p2 );
+   leto_mtxUnlock();
+   return r;
+}
+
+static const RDDFUNCS s_letoTable = { ( DBENTRYP_BP ) w_letoBof,
+                                      ( DBENTRYP_BP ) w_letoEof,
+                                      ( DBENTRYP_BP ) w_letoFound,
+                                      ( DBENTRYP_V ) w_letoGoBottom,
+                                      ( DBENTRYP_UL ) w_letoGoTo,
+                                      ( DBENTRYP_I ) w_letoGoToId,
+                                      ( DBENTRYP_V ) w_letoGoTop,
+                                      ( DBENTRYP_BIB ) w_letoSeek,
                                       ( DBENTRYP_L ) letoSkip,
-                                      ( DBENTRYP_L ) letoSkipFilter,
-                                      ( DBENTRYP_L ) letoSkipRaw,
-                                      ( DBENTRYP_VF ) letoAddField,
-                                      ( DBENTRYP_B ) letoAppend,
+                                      ( DBENTRYP_L ) w_letoSkipFilter,
+                                      ( DBENTRYP_L ) w_letoSkipRaw,
+                                      ( DBENTRYP_VF ) w_letoAddField,
+                                      ( DBENTRYP_B ) w_letoAppend,
                                       ( DBENTRYP_I ) letoCreateFields,
-                                      ( DBENTRYP_V ) letoDeleteRec,
-                                      ( DBENTRYP_BP ) letoDeleted,
+                                      ( DBENTRYP_V ) w_letoDeleteRec,
+                                      ( DBENTRYP_BP ) w_letoDeleted,
                                       ( DBENTRYP_SP ) letoFieldCount,
                                       ( DBENTRYP_VF ) letoFieldDisplay,
-                                      ( DBENTRYP_SSI ) letoFieldInfo,
+                                      ( DBENTRYP_SSI ) w_letoFieldInfo,
                                       ( DBENTRYP_SCP ) letoFieldName,
-                                      ( DBENTRYP_V ) letoFlush,
-                                      ( DBENTRYP_PP ) letoGetRec,
-                                      ( DBENTRYP_SI ) letoGetValue,
+                                      ( DBENTRYP_V ) w_letoFlush,
+                                      ( DBENTRYP_PP ) w_letoGetRec,
+                                      ( DBENTRYP_SI ) w_letoGetValue,
                                       ( DBENTRYP_SVL ) letoGetVarLen,
                                       ( DBENTRYP_V ) letoGoCold,
                                       ( DBENTRYP_V ) letoGoHot,
-                                      ( DBENTRYP_P ) letoPutRec,
-                                      ( DBENTRYP_SI ) letoPutValue,
-                                      ( DBENTRYP_V ) letoRecall,
-                                      ( DBENTRYP_ULP ) letoRecCount,
-                                      ( DBENTRYP_ISI ) letoRecInfo,
-                                      ( DBENTRYP_ULP ) letoRecNo,
-                                      ( DBENTRYP_I ) letoRecId,
+                                      ( DBENTRYP_P ) w_letoPutRec,
+                                      ( DBENTRYP_SI ) w_letoPutValue,
+                                      ( DBENTRYP_V ) w_letoRecall,
+                                      ( DBENTRYP_ULP ) w_letoRecCount,
+                                      ( DBENTRYP_ISI ) w_letoRecInfo,
+                                      ( DBENTRYP_ULP ) w_letoRecNo,
+                                      ( DBENTRYP_I ) w_letoRecId,
                                       ( DBENTRYP_S ) letoSetFieldExtent,
                                       ( DBENTRYP_CP ) letoAlias,
-                                      ( DBENTRYP_V ) letoClose,
-                                      ( DBENTRYP_VO ) letoCreate,
-                                      ( DBENTRYP_SI ) letoInfo,
-                                      ( DBENTRYP_V ) letoNewArea,
-                                      ( DBENTRYP_VO ) letoOpen,
+                                      ( DBENTRYP_V ) w_letoClose,
+                                      ( DBENTRYP_VO ) w_letoCreate,
+                                      ( DBENTRYP_SI ) w_letoInfo,
+                                      ( DBENTRYP_V ) w_letoNewArea,
+                                      ( DBENTRYP_VO ) w_letoOpen,
                                       ( DBENTRYP_V ) letoRelease,
-                                      ( DBENTRYP_SP ) letoStructSize,
-                                      ( DBENTRYP_CP ) letoSysName,
-                                      ( DBENTRYP_VEI ) letoEval,
-                                      ( DBENTRYP_V ) letoPack,
+                                      ( DBENTRYP_SP ) w_letoStructSize,
+                                      ( DBENTRYP_CP ) w_letoSysName,
+                                      ( DBENTRYP_VEI ) w_letoEval,
+                                      ( DBENTRYP_V ) w_letoPack,
                                       ( DBENTRYP_LSP ) letoPackRec,
-                                      ( DBENTRYP_VS ) letoSort,
-                                      ( DBENTRYP_VT ) letoTrans,
+                                      ( DBENTRYP_VS ) w_letoSort,
+                                      ( DBENTRYP_VT ) w_letoTrans,
                                       ( DBENTRYP_VT ) letoTransRec,
-                                      ( DBENTRYP_V ) letoZap,
-                                      ( DBENTRYP_VR ) letoChildEnd,
-                                      ( DBENTRYP_VR ) letoChildStart,
-                                      ( DBENTRYP_VR ) letoChildSync,
+                                      ( DBENTRYP_V ) w_letoZap,
+                                      ( DBENTRYP_VR ) w_letoChildEnd,
+                                      ( DBENTRYP_VR ) w_letoChildStart,
+                                      ( DBENTRYP_VR ) w_letoChildSync,
                                       ( DBENTRYP_V ) letoSyncChildren,
-                                      ( DBENTRYP_V ) letoClearRel,
-                                      ( DBENTRYP_V ) letoForceRel,
+                                      ( DBENTRYP_V ) w_letoClearRel,
+                                      ( DBENTRYP_V ) w_letoForceRel,
                                       ( DBENTRYP_SSP ) letoRelArea,
                                       ( DBENTRYP_VR ) letoRelEval,
                                       ( DBENTRYP_SI ) letoRelText,
-                                      ( DBENTRYP_VR ) letoSetRel,
-                                      ( DBENTRYP_VOI ) letoOrderListAdd,
-                                      ( DBENTRYP_V ) letoOrderListClear,
-                                      ( DBENTRYP_VOI ) letoOrderListDelete,
-                                      ( DBENTRYP_VOI ) letoOrderListFocus,
-                                      ( DBENTRYP_V ) letoOrderListRebuild,
+                                      ( DBENTRYP_VR ) w_letoSetRel,
+                                      ( DBENTRYP_VOI ) w_letoOrderListAdd,
+                                      ( DBENTRYP_V ) w_letoOrderListClear,
+                                      ( DBENTRYP_VOI ) w_letoOrderListDelete,
+                                      ( DBENTRYP_VOI ) w_letoOrderListFocus,
+                                      ( DBENTRYP_V ) w_letoOrderListRebuild,
                                       ( DBENTRYP_VOO ) letoOrderCondition,
-                                      ( DBENTRYP_VOC ) letoOrderCreate,
-                                      ( DBENTRYP_VOI ) letoOrderDestroy,
-                                      ( DBENTRYP_SVOI ) letoOrderInfo,
-                                      ( DBENTRYP_V ) letoClearFilter,
+                                      ( DBENTRYP_VOC ) w_letoOrderCreate,
+                                      ( DBENTRYP_VOI ) w_letoOrderDestroy,
+                                      ( DBENTRYP_SVOI ) w_letoOrderInfo,
+                                      ( DBENTRYP_V ) w_letoClearFilter,
                                       ( DBENTRYP_V ) letoClearLocate,
                                       ( DBENTRYP_V ) letoClearScope,
                                       ( DBENTRYP_VPLP ) letoCountScope,
                                       ( DBENTRYP_I ) letoFilterText,
                                       ( DBENTRYP_SI ) letoScopeInfo,
-                                      ( DBENTRYP_VFI ) letoSetFilter,
+                                      ( DBENTRYP_VFI ) w_letoSetFilter,
                                       ( DBENTRYP_VLO ) letoSetLocate,
                                       ( DBENTRYP_VOS ) letoSetScope,
                                       ( DBENTRYP_VPL ) letoSkipScope,
-                                      ( DBENTRYP_B ) letoLocate,
+                                      ( DBENTRYP_B ) w_letoLocate,
                                       ( DBENTRYP_CC ) letoCompile,
                                       ( DBENTRYP_I ) letoError,
                                       ( DBENTRYP_I ) letoEvalBlock,
-                                      ( DBENTRYP_VSP ) letoRawLock,
-                                      ( DBENTRYP_VL ) letoLock,
-                                      ( DBENTRYP_I ) letoUnLock,
+                                      ( DBENTRYP_VSP ) w_letoRawLock,
+                                      ( DBENTRYP_VL ) w_letoLock,
+                                      ( DBENTRYP_I ) w_letoUnLock,
                                       ( DBENTRYP_V ) letoCloseMemFile,
                                       ( DBENTRYP_VO ) letoCreateMemFile,
                                       ( DBENTRYP_SCCS ) letoGetValueFile,
@@ -6260,12 +7079,12 @@ static const RDDFUNCS s_letoTable = { ( DBENTRYP_BP ) letoBof,
                                       ( DBENTRYP_SCCS ) letoPutValueFile,
                                       ( DBENTRYP_V ) letoReadDBHeader,
                                       ( DBENTRYP_V ) letoWriteDBHeader,
-                                      ( DBENTRYP_R ) letoInit,
-                                      ( DBENTRYP_R ) letoExit,
-                                      ( DBENTRYP_RVVL ) letoDrop,
-                                      ( DBENTRYP_RVVL ) letoExists,
-                                      ( DBENTRYP_RVVVL ) letoRename,
-                                      ( DBENTRYP_RSLV ) letoRddInfo,
+                                      ( DBENTRYP_R ) w_letoInit,
+                                      ( DBENTRYP_R ) w_letoExit,
+                                      ( DBENTRYP_RVVL ) w_letoDrop,
+                                      ( DBENTRYP_RVVL ) w_letoExists,
+                                      ( DBENTRYP_RVVVL ) w_letoRename,
+                                      ( DBENTRYP_RSLV ) w_letoRddInfo,
                                       ( DBENTRYP_SVP ) letoWhoCares };
 
 static void leto_RegisterRDD( HB_USHORT * pusRddId )
@@ -6303,7 +7122,15 @@ HB_FUNC_STATIC( LETO_GETFUNCTABLE )
    leto_RegisterRDD( &s_uiRddIdLETO );
 }
 
+static void LETORDD_impl( void );
 HB_FUNC( LETORDD )
+{
+   leto_mtxLock();
+   LETORDD_impl();
+   leto_TraceFn( "letordd" );
+   leto_mtxUnlock();
+}
+static void LETORDD_impl( void )
 {
 }
 
@@ -6393,7 +7220,15 @@ static HB_BOOL leto_CheckTrans( LETOAREAP pArea, HB_BOOL fActive )
    }
 }
 
+static void LETO_BEGINTRANSACTION_impl( void );
 HB_FUNC( LETO_BEGINTRANSACTION )
+{
+   leto_mtxLock();
+   LETO_BEGINTRANSACTION_impl();
+   leto_TraceFn( "leto_begintransaction" );
+   leto_mtxUnlock();
+}
+static void LETO_BEGINTRANSACTION_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -6451,7 +7286,15 @@ static void leto_ClearTransBuffers( LETOCONNECTION * pConnection )
    pConnection->ulTransDataLen = pConnection->ulRecsInTrans = pConnection->uiTransAppLen = 0;
 }
 
+static void LETO_ROLLBACK_impl( void );
 HB_FUNC( LETO_ROLLBACK )
+{
+   leto_mtxLock();
+   LETO_ROLLBACK_impl();
+   leto_TraceFn( "leto_rollback" );
+   leto_mtxUnlock();
+}
+static void LETO_ROLLBACK_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -6483,7 +7326,15 @@ HB_FUNC( LETO_ROLLBACK )
 }
 
 /* if NOT fUnlockAll, client will not know about append RLocks */
+static void LETO_COMMITTRANSACTION_impl( void );
 HB_FUNC( LETO_COMMITTRANSACTION )
+{
+   leto_mtxLock();
+   LETO_COMMITTRANSACTION_impl();
+   leto_TraceFn( "leto_committransaction" );
+   leto_mtxUnlock();
+}
+static void LETO_COMMITTRANSACTION_impl( void )
 {
    LETOAREAP        pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    LETOTABLE *      pTable = pArea->pTable;
@@ -6585,7 +7436,15 @@ HB_FUNC( LETO_COMMITTRANSACTION )
    hb_retl( HB_TRUE );
 }
 
+static void LETO_INTRANSACTION_impl( void );
 HB_FUNC( LETO_INTRANSACTION )
+{
+   leto_mtxLock();
+   LETO_INTRANSACTION_impl();
+   leto_TraceFn( "leto_intransaction" );
+   leto_mtxUnlock();
+}
+static void LETO_INTRANSACTION_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -6819,7 +7678,15 @@ static HB_BOOL leto_LockValidate( LETOAREAP pArea, char ** pszBlock, HB_SIZE * p
    return ! nCount ? HB_TRUE : HB_FALSE;
 }
 
+static void LETO_DBEVALTEST_impl( void );
 HB_FUNC( LETO_DBEVALTEST )
+{
+   leto_mtxLock();
+   LETO_DBEVALTEST_impl();
+   leto_TraceFn( "leto_dbevaltest" );
+   leto_mtxUnlock();
+}
+static void LETO_DBEVALTEST_impl( void )
 {
    LETOCONNECTION * pConnection = NULL;
    LETOAREAP        pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
@@ -6840,7 +7707,15 @@ HB_FUNC( LETO_DBEVALTEST )
 }
 
 /* leto_DbEval( acbBlock[, acbFor, acbWhile, nNext, nRec, lRest, @aResultArr, lNeedLock, lBackward, lStay, cJoin ] ) */
+static void LETO_DBEVAL_impl( void );
 HB_FUNC( LETO_DBEVAL )
+{
+   leto_mtxLock();
+   LETO_DBEVAL_impl();
+   leto_TraceFn( "leto_dbeval" );
+   leto_mtxUnlock();
+}
+static void LETO_DBEVAL_impl( void )
 {
    LETOCONNECTION * pConnection = NULL;
    PHB_ITEM pBlock  = HB_ISARRAY( 1 ) ? hb_arrayGetItemPtr( hb_stackItemFromBase( 1 ), 1 ) : hb_param( 1, HB_IT_BLOCK );
@@ -7399,7 +8274,15 @@ HB_FUNC( LETO_DBEVAL )
    hb_itemRelease( pRefresh );
 }
 
+static void LETO_GROUPBY_impl( void );
 HB_FUNC( LETO_GROUPBY )
+{
+   leto_mtxLock();
+   LETO_GROUPBY_impl();
+   leto_TraceFn( "leto_groupby" );
+   leto_mtxUnlock();
+}
+static void LETO_GROUPBY_impl( void )
 {
    LETOAREAP    pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    char         szData[ LETO_MAX_EXP * 2 + LETO_MAX_EXP + LETO_MAX_TAGNAME + 47 ], * pData;
@@ -7530,7 +8413,15 @@ HB_FUNC( LETO_GROUPBY )
    }
 }
 
+static void LETO_SUM_impl( void );
 HB_FUNC( LETO_SUM )
+{
+   leto_mtxLock();
+   LETO_SUM_impl();
+   leto_TraceFn( "leto_sum" );
+   leto_mtxUnlock();
+}
+static void LETO_SUM_impl( void )
 {
    LETOAREAP    pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    char         szData[ LETO_MAX_EXP * 2 + LETO_MAX_EXP + LETO_MAX_TAGNAME + 35 ], * pData;
@@ -7775,7 +8666,15 @@ static PHB_ITEM leto_param( int iParam, int iSub, long lMask )
 }
 
 /* __dbSort( cToFileName, aFields, cbFor, cbWhile, nNext, nRecord, lRest, cRDD, nConnection, cCodePage */
+static void LETO_DBSORT_impl( void );
 HB_FUNC( LETO_DBSORT )
+{
+   leto_mtxLock();
+   LETO_DBSORT_impl();
+   leto_TraceFn( "leto_dbsort" );
+   leto_mtxUnlock();
+}
+static void LETO_DBSORT_impl( void )
 {
    HB_ERRCODE errCode = HB_FAILURE;
    LETOAREAP  pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
@@ -7824,7 +8723,15 @@ HB_FUNC( LETO_DBSORT )
 }
 
 /* __dbArrange( cnToArea, aStruct, cbFor, cbWhile, nNext, nRecord, lRest, aFields ) */
+static void LETO_DBARRANGE_impl( void );
 HB_FUNC( LETO_DBARRANGE )
+{
+   leto_mtxLock();
+   LETO_DBARRANGE_impl();
+   leto_TraceFn( "leto_dbarrange" );
+   leto_mtxUnlock();
+}
+static void LETO_DBARRANGE_impl( void )
 {
    HB_ERRCODE errCode;
    PHB_ITEM   pDstArea, pStruct, pFor, pWhile, pNext, pRecord, pRest, pFields;
@@ -7845,7 +8752,15 @@ HB_FUNC( LETO_DBARRANGE )
 }
 
 /* __dbTrans( cnDstArea, aFields, cbFor, cbWhile, nNext, nRecord, lRest ) */
+static void LETO_DBTRANS_impl( void );
 HB_FUNC( LETO_DBTRANS )
+{
+   leto_mtxLock();
+   LETO_DBTRANS_impl();
+   leto_TraceFn( "leto_dbtrans" );
+   leto_mtxUnlock();
+}
+static void LETO_DBTRANS_impl( void )
 {
    AREAP   pSrcArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
    AREAP   pDstArea = NULL;
@@ -7920,7 +8835,15 @@ HB_FUNC( LETO_DBTRANS )
  *                     pCobFor, pStrFor, pCobWhile, pStrWhile, pNext, pRecID, pRest, szCpId, pDelim ) */
 
 /* __dbApp( cFilename, aFields, cbFor, cbWhile, nNext, nRecord, lRest, cRDD, nConnection, cCDP, xDelimiter ) */
+static void LETO_DBAPP_impl( void );
 HB_FUNC( LETO_DBAPP )
+{
+   leto_mtxLock();
+   LETO_DBAPP_impl();
+   leto_TraceFn( "leto_dbapp" );
+   leto_mtxUnlock();
+}
+static void LETO_DBAPP_impl( void )
 {
    AREAP pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -7951,7 +8874,15 @@ HB_FUNC( LETO_DBAPP )
 }
 
 /* __dbCopy( cFilename, aFields, cbFor, cbWhile, nNext, nRecID, lRest, cRDD, nConnection, cCDP, xDelim ) */
+static void LETO_DBCOPY_impl( void );
 HB_FUNC( LETO_DBCOPY )
+{
+   leto_mtxLock();
+   LETO_DBCOPY_impl();
+   leto_TraceFn( "leto_dbcopy" );
+   leto_mtxUnlock();
+}
+static void LETO_DBCOPY_impl( void )
 {
    AREAP pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -8186,7 +9117,15 @@ static PHB_ITEM leto_FieldBlockVerify( JOINAREASTRU pMArea, JOINAREASTRU pSArea,
 }
 
 /* __dbJoin( cnAlias, cFile, aFields|CBs, cbFor, cRDD, nConnection, cCodePage[, lTemp ] ) */
+static void LETO_DBJOIN_impl( void );
 HB_FUNC( LETO_DBJOIN )
+{
+   leto_mtxLock();
+   LETO_DBJOIN_impl();
+   leto_TraceFn( "leto_dbjoin" );
+   leto_mtxUnlock();
+}
+static void LETO_DBJOIN_impl( void )
 {
    JOINAREASTRU pMArea, pSArea;
    char         szFile[ HB_PATH_MAX ] = { 0 };
@@ -8467,7 +9406,15 @@ HB_FUNC( LETO_DBJOIN )
 }
 
 /* __dbTotal( cFile, xKey, aFields, xFor, xWhile, nNext, nRec, lRest, cRDD, nConnection, cCodePage ) */
+static void LETO_DBTOTAL_impl( void );
 HB_FUNC( LETO_DBTOTAL )
+{
+   leto_mtxLock();
+   LETO_DBTOTAL_impl();
+   leto_TraceFn( "leto_dbtotal" );
+   leto_mtxUnlock();
+}
+static void LETO_DBTOTAL_impl( void )
 {
    LETOCONNECTION * pConnection = NULL;
    LETOTABLE * pTable = NULL;
@@ -8787,7 +9734,15 @@ HB_FUNC( LETO_DBUPDATE )  /* candidate for RDDI_AUTOLOCK ;-) */
    hb_vmDestroyBlockOrMacro( pBlocks );
 }
 
+static void LETO_DBLOCATE_impl( void );
 HB_FUNC( LETO_DBLOCATE )
+{
+   leto_mtxLock();
+   LETO_DBLOCATE_impl();
+   leto_TraceFn( "leto_dblocate" );
+   leto_mtxUnlock();
+}
+static void LETO_DBLOCATE_impl( void )
 {
    AREAP pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -8838,7 +9793,15 @@ static void hb_DbCreateTemp( const char * szAlias, PHB_ITEM pStruct, const char 
 }
 
 /* leto_DbCreateTemp( cFile, aStruct [, cDriver, lKeepOpen, cAlias, xDelim, cCdp, nConnection ] ) */
+static void LETO_DBCREATETEMP_impl( void );
 HB_FUNC( LETO_DBCREATETEMP )
+{
+   leto_mtxLock();
+   LETO_DBCREATETEMP_impl();
+   leto_TraceFn( "leto_dbcreatetemp" );
+   leto_mtxUnlock();
+}
+static void LETO_DBCREATETEMP_impl( void )
 {
    PHB_ITEM pStruct = hb_param( 2, HB_IT_ARRAY );
 
@@ -8920,7 +9883,15 @@ HB_FUNC( LETO_DBCREATETEMP )
    }
 }
 
+static void LETO_COMMIT_impl( void );
 HB_FUNC( LETO_COMMIT )
+{
+   leto_mtxLock();
+   LETO_COMMIT_impl();
+   leto_TraceFn( "leto_commit" );
+   leto_mtxUnlock();
+}
+static void LETO_COMMIT_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -8928,7 +9899,15 @@ HB_FUNC( LETO_COMMIT )
       hb_retni( letoFlush( pArea ) );
 }
 
+static void LETO_CONNECT_ERR_impl( void );
 HB_FUNC( LETO_CONNECT_ERR )
+{
+   leto_mtxLock();
+   LETO_CONNECT_ERR_impl();
+   leto_TraceFn( "leto_connect_err" );
+   leto_mtxUnlock();
+}
+static void LETO_CONNECT_ERR_impl( void )
 {
    HB_BOOL fAsText = hb_parldef( 1, HB_FALSE );
    int     iResult = LetoGetConnectRes();
@@ -8981,7 +9960,15 @@ HB_FUNC( LETO_CONNECT_ERR )
    }
 }
 
+static void LETO_ISFLTOPTIM_impl( void );
 HB_FUNC( LETO_ISFLTOPTIM )
+{
+   leto_mtxLock();
+   LETO_ISFLTOPTIM_impl();
+   leto_TraceFn( "leto_isfltoptim" );
+   leto_mtxUnlock();
+}
+static void LETO_ISFLTOPTIM_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -8991,7 +9978,15 @@ HB_FUNC( LETO_ISFLTOPTIM )
       hb_retl( HB_FALSE );
 }
 
+static void LETO_ISERROPTIM_impl( void );
 HB_FUNC( LETO_ISERROPTIM )
+{
+   leto_mtxLock();
+   LETO_ISERROPTIM_impl();
+   leto_TraceFn( "leto_iserroptim" );
+   leto_mtxUnlock();
+}
+static void LETO_ISERROPTIM_impl( void )
 {
    LETOCONNECTION * pConnection = letoGetCurrConn();
 
@@ -9002,12 +9997,28 @@ HB_FUNC( LETO_ISERROPTIM )
 }
 
 /* deprecated */
+static void LETO_SETFASTAPPEND_impl( void );
 HB_FUNC( LETO_SETFASTAPPEND )
+{
+   leto_mtxLock();
+   LETO_SETFASTAPPEND_impl();
+   leto_TraceFn( "leto_setfastappend" );
+   leto_mtxUnlock();
+}
+static void LETO_SETFASTAPPEND_impl( void )
 {
    hb_retl( HB_FALSE );
 }
 
+static void LETO_DBDRIVER_impl( void );
 HB_FUNC( LETO_DBDRIVER )
+{
+   leto_mtxLock();
+   LETO_DBDRIVER_impl();
+   leto_TraceFn( "leto_dbdriver" );
+   leto_mtxUnlock();
+}
+static void LETO_DBDRIVER_impl( void )
 {
    LETOCONNECTION * pConnection = leto_getConnection( hb_parc( 4 ) );
    const char *     szDriver = HB_ISCHAR( 1 ) ? hb_parc( 1 ) : NULL;
@@ -9142,7 +10153,15 @@ HB_FUNC( LETO_DBDRIVER )
    hb_ret();
 }
 
+static void LETO_MEMOISEMPTY_impl( void );
 HB_FUNC( LETO_MEMOISEMPTY )
+{
+   leto_mtxLock();
+   LETO_MEMOISEMPTY_impl();
+   leto_TraceFn( "leto_memoisempty" );
+   leto_mtxUnlock();
+}
+static void LETO_MEMOISEMPTY_impl( void )
 {
    HB_BOOL   fEmpty = HB_TRUE;  /* return HB_TRUE for all param errors and also not memofields */
    int       iArea = 0;
@@ -9199,7 +10218,15 @@ HB_FUNC( LETO_MEMOISEMPTY )
    hb_retl( fEmpty );
 }
 
+static void LETO_RECLOCK_impl( void );
 HB_FUNC( LETO_RECLOCK )
+{
+   leto_mtxLock();
+   LETO_RECLOCK_impl();
+   leto_TraceFn( "leto_reclock" );
+   leto_mtxUnlock();
+}
+static void LETO_RECLOCK_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    HB_ULONG  ulRecNo = ( HB_ULONG ) hb_parnldef( 1, 0 );
@@ -9264,7 +10291,15 @@ HB_FUNC( LETO_RECUNLOCK )  /* mimic server-side with DbRunlock() */
    hb_retl( fRet );
 }
 
+static void LETO_TABLELOCK_impl( void );
 HB_FUNC( LETO_TABLELOCK )
+{
+   leto_mtxLock();
+   LETO_TABLELOCK_impl();
+   leto_TraceFn( "leto_tablelock" );
+   leto_mtxUnlock();
+}
+static void LETO_TABLELOCK_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    HB_BOOL   fRet = HB_FALSE;
@@ -9299,7 +10334,15 @@ HB_FUNC( LETO_TABLELOCK )
    hb_retl( fRet );
 }
 
+static void LETO_TABLEUNLOCK_impl( void );
 HB_FUNC( LETO_TABLEUNLOCK )
+{
+   leto_mtxLock();
+   LETO_TABLEUNLOCK_impl();
+   leto_TraceFn( "leto_tableunlock" );
+   leto_mtxUnlock();
+}
+static void LETO_TABLEUNLOCK_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
    HB_BOOL   fRet = HB_FALSE;
@@ -9319,7 +10362,15 @@ HB_FUNC( LETO_TABLEUNLOCK )
    hb_retl( fRet );
 }
 
+static void LETO_CLOSEALL_impl( void );
 HB_FUNC( LETO_CLOSEALL )
+{
+   leto_mtxLock();
+   LETO_CLOSEALL_impl();
+   leto_TraceFn( "leto_closeall" );
+   leto_mtxUnlock();
+}
+static void LETO_CLOSEALL_impl( void )
 {
    LETOCONNECTION * pConnection = leto_getConnection( hb_parc( 1 ) );
 
@@ -9329,7 +10380,15 @@ HB_FUNC( LETO_CLOSEALL )
       hb_retl( HB_FALSE );
 }
 
+static void LETO_ERRORCODE_impl( void );
 HB_FUNC( LETO_ERRORCODE )
+{
+   leto_mtxLock();
+   LETO_ERRORCODE_impl();
+   leto_TraceFn( "leto_errorcode" );
+   leto_mtxUnlock();
+}
+static void LETO_ERRORCODE_impl( void )
 {
    LETOCONNECTION * pCurrentConn = letoGetCurrConn();
 
@@ -9339,7 +10398,15 @@ HB_FUNC( LETO_ERRORCODE )
       hb_retni( 0 );
 }
 
+static void LETO_SETSKIPBUFFER_impl( void );
 HB_FUNC( LETO_SETSKIPBUFFER )
+{
+   leto_mtxLock();
+   LETO_SETSKIPBUFFER_impl();
+   leto_TraceFn( "leto_setskipbuffer" );
+   leto_mtxUnlock();
+}
+static void LETO_SETSKIPBUFFER_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -9378,13 +10445,29 @@ HB_FUNC( LETO_SETSKIPBUFFER )
 }
 
 /* deprecated */
+static void LETO_SETSEEKBUFFER_impl( void );
 HB_FUNC( LETO_SETSEEKBUFFER )
+{
+   leto_mtxLock();
+   LETO_SETSEEKBUFFER_impl();
+   leto_TraceFn( "leto_setseekbuffer" );
+   leto_mtxUnlock();
+}
+static void LETO_SETSEEKBUFFER_impl( void )
 {
    hb_retni( 0 );
 }
 
 #ifdef __BM
+static void LETO_SETBM_impl( void );
 HB_FUNC( LETO_SETBM )
+{
+   leto_mtxLock();
+   LETO_SETBM_impl();
+   leto_TraceFn( "leto_setbm" );
+   leto_mtxUnlock();
+}
+static void LETO_SETBM_impl( void )
 {
    LETOAREAP pArea = ( LETOAREAP ) hb_rddGetCurrentWorkAreaPointer();
 
@@ -9397,7 +10480,15 @@ HB_FUNC( LETO_SETBM )
 }
 #endif
 
+static void LETO_SET_impl( void );
 HB_FUNC( LETO_SET )
+{
+   leto_mtxLock();
+   LETO_SET_impl();
+   leto_TraceFn( "leto_set" );
+   leto_mtxUnlock();
+}
+static void LETO_SET_impl( void )
 {
    HB_set_enum setId = ( HB_set_enum ) hb_parnidef( 1, HB_SET_INVALID_ );
    PHB_ITEM    pItem, pNewItem = NULL;
@@ -10343,7 +11434,15 @@ static HB_ERRCODE leto_doReopen( AREAP pArea, void * p )
    return errCode;
 }
 
+static void LETO_RECONNECT_impl( void );
 HB_FUNC( LETO_RECONNECT )
+{
+   leto_mtxLock();
+   LETO_RECONNECT_impl();
+   leto_TraceFn( "leto_reconnect" );
+   leto_mtxUnlock();
+}
+static void LETO_RECONNECT_impl( void )
 {
    LETOCONNECTION * pConnection = letoGetCurrConn();
 
