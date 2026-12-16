@@ -1911,6 +1911,10 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    lRecv = leto_Send( pConnection, szData, ulLen );
 #ifndef LETO_NO_THREAD
    pConnection->iError = delayedError();
+#ifdef LETO_CLIENTLOG
+   if( pConnection->iError )
+      leto_clientlog( NULL, 0, "leto_DataSendRecv() delayed error %d, reply not read", pConnection->iError );
+#endif
    if( pConnection->iError )
       lRecv = 0;
    else if( ! lRecv )
@@ -1939,7 +1943,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
          hb_socketSetError( LETO_SOCK_GETERROR() );
 #endif
 #ifdef LETO_CLIENTLOG
-         leto_clientlog( NULL, 0, "leto_DataSendRecv() read error %ld", lRecv );
+         leto_clientlog( NULL, 0, "leto_DataSendRecv() read error %ld sockerr %d", lRecv, ( int ) LETO_SOCK_GETERROR() );
 #endif
          lRecv = 0;
          pConnection->fMustResync = HB_TRUE;
