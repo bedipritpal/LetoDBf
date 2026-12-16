@@ -212,6 +212,7 @@ typedef struct _LETOTABLE
    HB_USHORT         uiLockScheme;      /* elch new */
    HB_U64            llCentiSec;        /* timepoint last access record[-buffer] data in 1/ 1000 s */
    PHB_ITEM          pFilterVar;        /* PHB_ITEM array with LETO_VAR in filter expression to sync */
+   HB_BOOL           fOrdListCleared;   /* last order request was a clear that left only production tags */
 } LETOTABLE;                            /* 344 */
 
 typedef struct

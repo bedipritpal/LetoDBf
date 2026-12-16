@@ -6277,6 +6277,7 @@ HB_ERRCODE LetoDbOrderCreate( LETOTABLE * pTable, const char * szBagName, const 
    const char *  ptr;
    char *        pUseIndex = NULL;
 
+   pTable->fOrdListCleared = HB_FALSE;
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
    if( ! ( uiFlags & ( LETO_INDEX_REST | LETO_INDEX_CUST | LETO_INDEX_FILT ) )
@@ -6343,6 +6344,7 @@ HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const
       LetoDbPutRecord( pTable );
 
    leto_strncpy( szTag, szTagName, LETO_MAX_TAGNAME );
+   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;13;%s;%s;", LETOCMD_ord, pTable->hTable, szTag, szBagName );
    ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
    if( ! ulLen || *pConnection->szBuffer != '+' )
@@ -6352,6 +6354,52 @@ HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const
    pTable->ptrBuf = NULL;
 
    return HB_SUCCESS;
+}
+
+/* HB_TRUE when szBag names a bag whose tags are already registered for pTable.
+   Leading separators are ignored, case too where the server folds paths. */
+static HB_BOOL leto_BagIsOpen( LETOTABLE * pTable, const char * szBag )
+{
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   LETOTAGINFO *    pTagInfo = pTable->pTagInfo;
+   HB_BOOL          fFold = pConnection->fLowerCase;
+
+#if defined( HB_OS_WIN )
+   fFold = HB_TRUE;
+#endif
+   while( *szBag == '/' || *szBag == '\\' )
+      szBag++;
+   while( pTagInfo )
+   {
+      const char * szName = pTagInfo->BagName;
+
+      if( szName )
+      {
+         const char * p1 = szName, * p2 = szBag;
+
+         while( *p1 == '/' || *p1 == '\\' )
+            p1++;
+         while( *p1 && *p2 )
+         {
+            char c1 = ( *p1 == '\\' ) ? '/' : *p1;
+            char c2 = ( *p2 == '\\' ) ? '/' : *p2;
+
+            if( fFold )
+            {
+               c1 = ( char ) HB_TOLOWER( c1 );
+               c2 = ( char ) HB_TOLOWER( c2 );
+            }
+            if( c1 != c2 )
+               break;
+            p1++;
+            p2++;
+         }
+         if( ! *p1 && ! *p2 )
+            return HB_TRUE;
+      }
+      pTagInfo = pTagInfo->pNext;
+   }
+   return HB_FALSE;
 }
 
 HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
@@ -6370,6 +6418,12 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
    leto_strncpy( szBagName, szIFileName, HB_PATH_MAX - 1 );
    leto_BeautifyPath( szBagName, 0 );
 
+   /* Bag already open with an active order: DBFCDX does nothing here, so save
+      the round trip (a repeated add also made the server register the tags twice). */
+   if( pTable->pTagCurrent && leto_BagIsOpen( pTable, szBagName ) )
+      return HB_SUCCESS;
+
+   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;%s;", LETOCMD_open_i, pTable->hTable, szBagName );
    ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
    if( ! ulLen || *pConnection->szBuffer != '+' )
@@ -6402,6 +6456,7 @@ HB_ERRCODE LetoDbOrderListDelete( LETOTABLE * pTable, const char * szIFileName )
    leto_strncpy( szBagName, szIFileName, HB_PATH_MAX - 1 );
    leto_BeautifyPath( szBagName, 0 );
 
+   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;10;%s;", LETOCMD_ord, pTable->hTable, szBagName );
    ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
    if( ! ulLen || *pConnection->szBuffer != '+' )
@@ -6420,16 +6475,26 @@ HB_ERRCODE LetoDbOrderListClear( LETOTABLE * pTable )
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
 
-   if( pTable->pTagInfo )
+   /* nothing changed since the last clear, which left only production tags:
+      a second clear gives the same result, so skip the round trip */
+   if( pTable->pTagInfo && ! pTable->fOrdListCleared )
    {
       char          szData[ 32 ];
       unsigned long ulLen;
+      LETOTAGINFO * pTagInfo;
+      HB_BOOL       fAllProd = HB_TRUE;
 
       ulLen = eprintf( szData, "%c;%lu;04;", LETOCMD_ord, pTable->hTable );
       if( ! leto_SendRecv( pConnection, szData, ulLen, 0 ) || *pConnection->szBuffer != '+' )
          return HB_FAILURE;
       leto_ParseTagInfo( pTable, leto_firstchar( pConnection ) );
       pTable->ptrBuf = NULL;
+      for( pTagInfo = pTable->pTagInfo; pTagInfo; pTagInfo = pTagInfo->pNext )
+      {
+         if( ! pTagInfo->fProduction )
+            fAllProd = HB_FALSE;
+      }
+      pTable->fOrdListCleared = fAllProd;
    }
 
    return HB_SUCCESS;
@@ -6463,6 +6528,34 @@ HB_ERRCODE LetoDbOrderFocus( LETOTABLE * pTable, const char * szTagName, unsigne
    LETOTAGINFO * pTagInfo;
    char          szData[ 42 + LETO_MAX_TAGNAME ];
    unsigned long ulLen;
+
+   LETOTAGINFO * pTagWant = NULL;
+
+   /* same order as now: DBFCDX does not move or re-read, so skip the round trip */
+   pTagInfo = pTable->pTagInfo;
+   if( szTagName )
+   {
+      if( *szTagName )
+      {
+         for( ; pTagInfo; pTagInfo = pTagInfo->pNext )
+         {
+            if( ! strcmp( pTagInfo->TagName, szTagName ) )
+               break;
+         }
+         pTagWant = pTagInfo;
+      }
+   }
+   else if( uiOrder && uiOrder <= ( unsigned int ) pTable->uiOrders )
+   {
+      while( pTagInfo && --uiOrder )
+         pTagInfo = pTagInfo->pNext;
+      pTagWant = pTagInfo;
+      uiOrder = 0;  /* consumed; pTagWant holds the result */
+      szTagName = pTagWant ? pTagWant->TagName : "";
+   }
+   if( pTagWant && pTagWant == pTable->pTagCurrent )
+      return 0;
+   pTable->fOrdListCleared = HB_FALSE;
 
    pTagInfo = pTable->pTagInfo;
    if( pTable->pTagCurrent )
@@ -6827,6 +6920,7 @@ HB_ERRCODE LetoDbReindex( LETOTABLE * pTable )
       return 1;
    }
 
+   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;03;", LETOCMD_ord, pTable->hTable );
    if( ! leto_SendRecv( pConnection, szData, ulLen, 1006 ) )
       return 1; /* 2; */
