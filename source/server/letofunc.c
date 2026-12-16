@@ -4373,26 +4373,28 @@ int leto_PingForZombies( long lTimeInactive )
       {
          if( ! leto_AskAnswer( pUStru->hSocketErr ) )
          {
-            /* wake up the serving thread for this dead connection */
+            /* wake up the serving thread for this dead connection,
+             * also when shutdown() fails: a vanished peer must never keep its locks */
             if( hb_socketShutdown( pUStru->hSocket, HB_SOCKET_SHUT_RDWR ) != 0 )
                uiError++;
+            if( pUStru->hSockPipe[ 1 ] != FS_ERROR )
+            {
+               const char cToPipe[ 1 ] = { ' ' };
+
+               hb_fsPipeWrite( pUStru->hSockPipe[ 1 ], cToPipe, 1, 0 );
+            }
+#if defined( HB_OS_WIN )
             else
             {
-               if( pUStru->hSockPipe[ 1 ] != FS_ERROR )
-               {
-                  const char cToPipe[ 1 ] = { ' ' };
-
-                  hb_fsPipeWrite( pUStru->hSockPipe[ 1 ], cToPipe, 1, 0 );
-               }
-#if defined( HB_OS_WIN )
-               else
-               {
-                  hb_socketClose( pUStru->hSocket );
-                  pUStru->bCloseConnection = HB_TRUE;
-               }
-#endif
-               iZombies++;
+               hb_socketClose( pUStru->hSocket );
+               pUStru->bCloseConnection = HB_TRUE;
             }
+#endif
+            iZombies++;
+            if( iDebugMode() > 0 )
+               leto_writelog( NULL, -1, "INFO: dead client %s:%d %s, no answer on error socket, closing",
+                              pUStru->szAddr ? ( char * ) pUStru->szAddr : "?", pUStru->iPort,
+                              *( pUStru->szExename ) ? ( char * ) pUStru->szExename : "?" );
          }
       }
 
@@ -4400,7 +4402,7 @@ int leto_PingForZombies( long lTimeInactive )
    }
 
    if( uiError )
-      leto_writelog( NULL, 0, "DEBUG could not send shutdown to %d zombies ", uiError );
+      leto_writelog( NULL, -1, "DEBUG shutdown() failed for %d zombies", ( int ) uiError );
    if( pPingUsers )
       hb_xfree( pPingUsers );
 
