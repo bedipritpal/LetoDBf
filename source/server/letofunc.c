@@ -347,6 +347,8 @@ HB_BOOL leto_CheckPass( int iType )
       return HB_FALSE;
 }
 
+static HB_BOOL s_bLogStarted = HB_FALSE;  /* blank line before the first letodbf.log entry of a server start */
+
 void leto_writelog( const char * sFile, int n, const char * s, ... )
 {
    HB_FHANDLE handle;
@@ -385,7 +387,16 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
       hb_dateTimeStr( szTime );
       sprintf( szDateTime, "%02d.%02d.%04d %s ", iMonth, iDay, iYear, szTime );
 
-      hb_fsSeekLarge( handle, 0, SEEK_END );
+      if( hb_fsSeekLarge( handle, 0, SEEK_END ) > 0 && ! sFile && ! s_bLogStarted )
+      {
+#if defined( HB_OS_UNIX ) && ! defined( HB_EOL_CRLF )
+         hb_fsWrite( handle, "\n", 1 );
+#else
+         hb_fsWrite( handle, "\r\n", 2 );
+#endif
+      }
+      if( ! sFile )
+         s_bLogStarted = HB_TRUE;
       hb_fsWrite( handle, szDateTime, 20 );
       if( iMsgLen >= 0 )
          hb_fsWrite( handle, s, ( HB_USHORT ) iMsgLen );
