@@ -287,7 +287,6 @@ typedef struct _LETOCONNECTION_
    HB_USHORT         uiTBufOffset;
    HB_THREAD_HANDLE  hThread;
    HB_THREAD_ID      hThreadID;
-   volatile int       fThreadStop;
    int               iDebugMode;
    HB_USHORT         uiServerMode;         /* server file mode: 1,3 == shareTables=0, >= 3 NoSaveWa=1 */
    HB_BOOL           fLowerCase;           /* server config option Lower_Path */
