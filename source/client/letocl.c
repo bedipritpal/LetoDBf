@@ -1449,10 +1449,7 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
    pPoll[ 0 ].fd = hSocket;
    pPoll[ 0 ].events = POLLIN | POLLRDNORM;
 
-   if( lTimeOut > 0 )
-      llMilliSec = leto_MilliSec();
-   else
-      llMilliSec = 0;
+   HB_SYMBOL_UNUSED( llMilliSec );
 
    do
    {
@@ -1462,33 +1459,22 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
          iChange = -1;  /* socket closed or else serious .. */
          break;
       }
-      else if( iChange <= 0 )
+      else if( iChange < 0 )
       {
          if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
             continue;
-#ifndef __SOCKET_EAGAIN__
-         else if( LETO_SOCK_GETERROR() )
-            break;
-#else
-         else if( ! LETO_SOCK_IS_EAGAIN( LETO_SOCK_GETERROR() ) && LETO_SOCK_GETERROR() )
-            break;
-#endif
+         break;
+      }
+      else if( iChange == 0 )
+      {
+         char c;
+
+         /* timeout: same as the select() variant below, a late answer is still read */
+         if( recv( hSocket, &c, 1, MSG_PEEK ) <= 0 )
+            iChange = -1;
          else
-         {
-            if( llMilliSec != 0 )
-            {
-               lTimeOut -= leto_MilliDiff( llMilliSec );
-               if( lTimeOut <= 0 )
-                  break;
-               else
-               {
-                  llMilliSec = leto_MilliSec();
-                  continue;
-               }
-            }
-            else
-               continue;
-         }
+            iChange = 1;
+         break;
       }
       else
          break;
@@ -1499,10 +1485,7 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
    fd_set readfds;
    struct timeval MicroWait;
 
-   if( lTimeOut > 0 )
-      llMilliSec = leto_MilliSec();
-   else
-      llMilliSec = 0;
+   HB_SYMBOL_UNUSED( llMilliSec );
 
    do
    {
@@ -1516,40 +1499,27 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
       FD_SET( hSocket, &readfds );
 
       iChange = select( ( int ) hSocket + 1, &readfds, NULL, NULL, lTimeOut > 0 ? &MicroWait : NULL );
-      if( iChange <= 0 )
+      if( iChange < 0 )
+      {
+         if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
+            continue;
+         break;
+      }
+      else if( iChange == 0 )
       {
          char c;
 
-         if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
-            continue;
-#ifndef __SOCKET_EAGAIN__
-         else if( LETO_SOCK_GETERROR() )
-            break;
-#else
-         else if( ! LETO_SOCK_IS_EAGAIN( LETO_SOCK_GETERROR() ) && LETO_SOCK_GETERROR() )
-            break;
-#endif
-         else if( recv( hSocket, &c, 1, MSG_PEEK ) <= 0 )  /* test read fails in case of closed socket */
-         {
+         /* Timeout. Do not look at the socket error here: it is stale from an
+            earlier call when select() just timed out. The blocking peek waits
+            for the answer and fails only if the socket was closed. When the
+            answer comes after the timeout (slow WAN/VPN link) report it as
+            readable: a timeout here left the answer unread, and every later
+            request then read the previous answer. */
+         if( recv( hSocket, &c, 1, MSG_PEEK ) <= 0 )
             iChange = -1;
-            break;
-         }
          else
-         {
-            if( llMilliSec != 0 )
-            {
-               lTimeOut -= leto_MilliDiff( llMilliSec );
-               if( lTimeOut <= 0 )
-                  break;
-               else
-               {
-                  llMilliSec = leto_MilliSec();
-                  continue;
-               }
-            }
-            else
-               continue;
-         }
+            iChange = 1;
+         break;
       }
       else
          break;
