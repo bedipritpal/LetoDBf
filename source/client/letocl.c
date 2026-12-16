@@ -4162,7 +4162,6 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
       hb_xfree( pConnection->szBuffer );
       pConnection->szBuffer = NULL;
    }
-   leto_ExistsForget( pConnection );
 
    if( pConnection->pCdpTable )
    {
@@ -4663,8 +4662,6 @@ HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, c
    char     szData[ ( 2 * HB_PATH_MAX ) + 16 ];
    HB_ULONG ulLen = eprintf( szData, "%c;%s;%s;%s;", LETOCMD_drop, szTFileName, szIFileName, pConnection->szMemoExt );
 
-   leto_ExistsForget( pConnection );
-
 #ifdef LETO_SMBSERVER
    if( LetoSetExclConn( pConnection ) )
    {
@@ -4691,136 +4688,10 @@ HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, c
    return HB_FAILURE;
 }
 
-/* Cache of positive dbExists() answers.
-   Over a WAN each answer costs a round trip, and applications often ask for
-   the same table and index file again right before each open. A file found a
-   few seconds ago is taken as still there; a 'not found' is never cached.
-   Erase, rename, drop and directory remove through this connection empty it.
-   Lifetime in seconds from environment LETO_EXISTS_CACHE, default 10, 0 = off. */
-#define LETO_EXISTS_SLOTS  64
-
-typedef struct
-{
-   char * szKey;
-   HB_U64 llTime;
-} LETOEXISTSSLOT;
-
-static HB_CRITICAL_NEW( s_existsMtx );
-static int s_iExistsTTL = -1;
-
-static int leto_ExistsTTL( void )
-{
-   if( s_iExistsTTL < 0 )
-   {
-      char * szEnv = hb_getenv( "LETO_EXISTS_CACHE" );
-
-      if( szEnv && *szEnv )
-         s_iExistsTTL = HB_MAX( atoi( szEnv ), 0 ) * 1000;
-      else
-         s_iExistsTTL = 10000;
-      if( szEnv )
-         hb_xfree( szEnv );
-   }
-   return s_iExistsTTL;
-}
-
-static char * leto_ExistsKey( const char * szTFileName, const char * szIFileName )
-{
-   HB_SIZE nT = szTFileName ? strlen( szTFileName ) : 0;
-   HB_SIZE nI = szIFileName ? strlen( szIFileName ) : 0;
-   char *  szKey = ( char * ) hb_xgrab( nT + nI + 2 );
-
-   if( nT )
-      memcpy( szKey, szTFileName, nT );
-   szKey[ nT ] = '\x01';
-   if( nI )
-      memcpy( szKey + nT + 1, szIFileName, nI );
-   szKey[ nT + nI + 1 ] = '\0';
-   return szKey;
-}
-
-static HB_BOOL leto_ExistsCached( LETOCONNECTION * pConnection, const char * szKey )
-{
-   LETOEXISTSSLOT * pSlots;
-   HB_BOOL          fFound = HB_FALSE;
-   int              i, iTTL = leto_ExistsTTL();
-
-   if( ! iTTL )
-      return HB_FALSE;
-   hb_threadEnterCriticalSection( &s_existsMtx );
-   pSlots = ( LETOEXISTSSLOT * ) pConnection->pExistsCache;
-   if( pSlots )
-   {
-      HB_U64 llNow = leto_MilliSec();
-
-      for( i = 0; i < LETO_EXISTS_SLOTS; i++ )
-      {
-         if( pSlots[ i ].szKey && ! strcmp( pSlots[ i ].szKey, szKey ) )
-         {
-            fFound = llNow - pSlots[ i ].llTime < ( HB_U64 ) iTTL;
-            break;
-         }
-      }
-   }
-   hb_threadLeaveCriticalSection( &s_existsMtx );
-   return fFound;
-}
-
-static void leto_ExistsRemember( LETOCONNECTION * pConnection, char * szKey )
-{
-   LETOEXISTSSLOT * pSlots;
-   int              i, iUse = -1;
-
-   if( ! leto_ExistsTTL() )
-   {
-      hb_xfree( szKey );
-      return;
-   }
-   hb_threadEnterCriticalSection( &s_existsMtx );
-   if( ! pConnection->pExistsCache )
-      pConnection->pExistsCache = hb_xgrabz( sizeof( LETOEXISTSSLOT ) * LETO_EXISTS_SLOTS );
-   pSlots = ( LETOEXISTSSLOT * ) pConnection->pExistsCache;
-   for( i = 0; i < LETO_EXISTS_SLOTS; i++ )  /* same key, else free slot, else oldest */
-   {
-      if( pSlots[ i ].szKey && ! strcmp( pSlots[ i ].szKey, szKey ) )
-      {
-         iUse = i;
-         break;
-      }
-      if( iUse < 0 || ( pSlots[ iUse ].szKey && ( ! pSlots[ i ].szKey || pSlots[ i ].llTime < pSlots[ iUse ].llTime ) ) )
-         iUse = i;
-   }
-   if( pSlots[ iUse ].szKey )
-      hb_xfree( pSlots[ iUse ].szKey );
-   pSlots[ iUse ].szKey = szKey;
-   pSlots[ iUse ].llTime = leto_MilliSec();
-   hb_threadLeaveCriticalSection( &s_existsMtx );
-}
-
-void leto_ExistsForget( LETOCONNECTION * pConnection )
-{
-   hb_threadEnterCriticalSection( &s_existsMtx );
-   if( pConnection->pExistsCache )
-   {
-      LETOEXISTSSLOT * pSlots = ( LETOEXISTSSLOT * ) pConnection->pExistsCache;
-      int              i;
-
-      for( i = 0; i < LETO_EXISTS_SLOTS; i++ )
-      {
-         if( pSlots[ i ].szKey )
-            hb_xfree( pSlots[ i ].szKey );
-      }
-      hb_xfree( pSlots );
-      pConnection->pExistsCache = NULL;
-   }
-   hb_threadLeaveCriticalSection( &s_existsMtx );
-}
-
 HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName )
 {
    char     szData[ ( 2 * HB_PATH_MAX ) + 16 ];
    HB_ULONG ulLen = eprintf( szData, "%c;%s;%s;", LETOCMD_exists, szTFileName, szIFileName );
-   char *   szKey;
 
 #ifdef LETO_SMBSERVER
    if( LetoSetExclConn( pConnection ) )
@@ -4835,22 +4706,11 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
       return HB_FAILURE;
 #endif
 
-   szKey = leto_ExistsKey( szTFileName, szIFileName );
-   if( leto_ExistsCached( pConnection, szKey ) )
-   {
-      hb_xfree( szKey );
-      return HB_SUCCESS;
-   }
-
    if( leto_DataSendRecv( pConnection, szData, ulLen ) )
    {
       if( *( leto_firstchar( pConnection ) ) == 'T' )
-      {
-         leto_ExistsRemember( pConnection, szKey );
          return HB_SUCCESS;
-      }
    }
-   hb_xfree( szKey );
 
    return HB_FAILURE;
 }
@@ -7505,8 +7365,6 @@ HB_BYTE LetoFileErase( LETOCONNECTION * pConnection, const char * szFile )
    char *        pData;
    unsigned int  uiRes;
 
-   leto_ExistsForget( pConnection );
-
    pData = ( char * ) hb_xgrab( ulLen );
    ulLen = eprintf( pData, "%c;02;%s;", LETOCMD_file, szFile );
 
@@ -7532,8 +7390,6 @@ HB_BYTE LetoFileRename( LETOCONNECTION * pConnection, const char * szFile, const
    unsigned long ulLen = 24 + strlen( szFile ) + strlen( szFileNew );
    char *        pData;
    unsigned int  uiRes;
-
-   leto_ExistsForget( pConnection );
 
    pData = ( char * ) hb_xgrab( ulLen );
    ulLen = eprintf( pData, "%c;03;%s;%s;", LETOCMD_file, szFile, szFileNew );
@@ -7934,8 +7790,6 @@ HB_BYTE LetoDirRemove( LETOCONNECTION * pConnection, const char * szFile )
    unsigned long ulLen = 24 + strlen( szFile );
    char *        pData;
    unsigned int  uiRes;
-
-   leto_ExistsForget( pConnection );
 
    pData = ( char * ) hb_xgrab( ulLen );
    ulLen = eprintf( pData, "%c;07;%s;", LETOCMD_file, szFile );
