@@ -1317,7 +1317,7 @@ static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
    {
       do
       {
-         lRet = hb_socketRecv( hSocket, ptr, ulMsgLen, 0, 1000 );
+         lRet = hb_socketRecv( hSocket, ptr, ulMsgLen, 0, iTimeOut );
          if( lRet <= 0 )
          {
             pConnection->iConnectRes = LETO_ERR_RECV;
@@ -1389,6 +1389,29 @@ static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
    }
 }
 
+/* close a half-opened error socket and its pipe; no auxiliary thread is running */
+static void leto_ErrSocketRelease( LETOCONNECTION * pConnection )
+{
+   if( pConnection->hSocketErr != HB_NO_SOCKET )
+   {
+      hb_socketShutdown( pConnection->hSocketErr, HB_SOCKET_SHUT_RDWR );
+      hb_socketClose( pConnection->hSocketErr );
+      pConnection->hSocketErr = HB_NO_SOCKET;
+   }
+#if ! defined( HB_OS_WIN )
+   if( pConnection->hSockPipe[ 0 ] != FS_ERROR )
+   {
+      hb_fsClose( pConnection->hSockPipe[ 0 ] );
+      pConnection->hSockPipe[ 0 ] = FS_ERROR;
+   }
+   if( pConnection->hSockPipe[ 1 ] != FS_ERROR )
+   {
+      hb_fsClose( pConnection->hSockPipe[ 1 ] );
+      pConnection->hSockPipe[ 1 ] = FS_ERROR;
+   }
+#endif
+}
+
 /* will get a 4 bytes ACK or NIO */
 static HB_BOOL leto_RecvSecond( LETOCONNECTION * pConnection )
 {
@@ -1396,7 +1419,7 @@ static HB_BOOL leto_RecvSecond( LETOCONNECTION * pConnection )
    char sRet[ 5 ];
 
    /* '-' plus max. 4 digit error number or '++++' */
-   lRet = hb_socketRecv( pConnection->hSocketErr, sRet, 4, 0, 2000 );
+   lRet = hb_socketRecv( pConnection->hSocketErr, sRet, 4, 0, LETO_ERRSOCK_TIMEOUT );
 
    /* we may in future analyse error number ... */
    if( lRet < 4 || sRet[ 0 ] != '+' )
@@ -1426,10 +1449,7 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
    pPoll[ 0 ].fd = hSocket;
    pPoll[ 0 ].events = POLLIN | POLLRDNORM;
 
-   if( lTimeOut > 0 )
-      llMilliSec = leto_MilliSec();
-   else
-      llMilliSec = 0;
+   HB_SYMBOL_UNUSED( llMilliSec );
 
    do
    {
@@ -1439,33 +1459,22 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
          iChange = -1;  /* socket closed or else serious .. */
          break;
       }
-      else if( iChange <= 0 )
+      else if( iChange < 0 )
       {
          if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
             continue;
-#ifndef __SOCKET_EAGAIN__
-         else if( LETO_SOCK_GETERROR() )
-            break;
-#else
-         else if( ! LETO_SOCK_IS_EAGAIN( LETO_SOCK_GETERROR() ) && LETO_SOCK_GETERROR() )
-            break;
-#endif
+         break;
+      }
+      else if( iChange == 0 )
+      {
+         char c;
+
+         /* timeout: same as the select() variant below, a late answer is still read */
+         if( recv( hSocket, &c, 1, MSG_PEEK ) <= 0 )
+            iChange = -1;
          else
-         {
-            if( llMilliSec != 0 )
-            {
-               lTimeOut -= leto_MilliDiff( llMilliSec );
-               if( lTimeOut <= 0 )
-                  break;
-               else
-               {
-                  llMilliSec = leto_MilliSec();
-                  continue;
-               }
-            }
-            else
-               continue;
-         }
+            iChange = 1;
+         break;
       }
       else
          break;
@@ -1476,10 +1485,7 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
    fd_set readfds;
    struct timeval MicroWait;
 
-   if( lTimeOut > 0 )
-      llMilliSec = leto_MilliSec();
-   else
-      llMilliSec = 0;
+   HB_SYMBOL_UNUSED( llMilliSec );
 
    do
    {
@@ -1493,40 +1499,27 @@ static int leto_socketSelectRead( HB_SOCKET hSocket, HB_MAXINT lTimeOut )
       FD_SET( hSocket, &readfds );
 
       iChange = select( ( int ) hSocket + 1, &readfds, NULL, NULL, lTimeOut > 0 ? &MicroWait : NULL );
-      if( iChange <= 0 )
+      if( iChange < 0 )
+      {
+         if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
+            continue;
+         break;
+      }
+      else if( iChange == 0 )
       {
          char c;
 
-         if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
-            continue;
-#ifndef __SOCKET_EAGAIN__
-         else if( LETO_SOCK_GETERROR() )
-            break;
-#else
-         else if( ! LETO_SOCK_IS_EAGAIN( LETO_SOCK_GETERROR() ) && LETO_SOCK_GETERROR() )
-            break;
-#endif
-         else if( recv( hSocket, &c, 1, MSG_PEEK ) <= 0 )  /* test read fails in case of closed socket */
-         {
+         /* Timeout. Do not look at the socket error here: it is stale from an
+            earlier call when select() just timed out. The blocking peek waits
+            for the answer and fails only if the socket was closed. When the
+            answer comes after the timeout (slow WAN/VPN link) report it as
+            readable: a timeout here left the answer unread, and every later
+            request then read the previous answer. */
+         if( recv( hSocket, &c, 1, MSG_PEEK ) <= 0 )
             iChange = -1;
-            break;
-         }
          else
-         {
-            if( llMilliSec != 0 )
-            {
-               lTimeOut -= leto_MilliDiff( llMilliSec );
-               if( lTimeOut <= 0 )
-                  break;
-               else
-               {
-                  llMilliSec = leto_MilliSec();
-                  continue;
-               }
-            }
-            else
-               continue;
-         }
+            iChange = 1;
+         break;
       }
       else
          break;
@@ -1888,6 +1881,10 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    lRecv = leto_Send( pConnection, szData, ulLen );
 #ifndef LETO_NO_THREAD
    pConnection->iError = delayedError();
+#ifdef LETO_CLIENTLOG
+   if( pConnection->iError )
+      leto_clientlog( NULL, 0, "leto_DataSendRecv() delayed error %d, reply not read", pConnection->iError );
+#endif
    if( pConnection->iError )
       lRecv = 0;
    else if( ! lRecv )
@@ -1916,7 +1913,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
          hb_socketSetError( LETO_SOCK_GETERROR() );
 #endif
 #ifdef LETO_CLIENTLOG
-         leto_clientlog( NULL, 0, "leto_DataSendRecv() read error %ld", lRecv );
+         leto_clientlog( NULL, 0, "leto_DataSendRecv() read error %ld sockerr %d", lRecv, ( int ) LETO_SOCK_GETERROR() );
 #endif
          lRecv = 0;
          pConnection->fMustResync = HB_TRUE;
@@ -3701,8 +3698,9 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                iMod++;
          }
 
-         ptr += eprintf( ptr, "%c;%s;%s;%s;", LETOCMD_intro,
-                         LETO_VERSION_STRING, szNetName,
+         /* "3.00+kit:<id>": servers read only the leading major.minor */
+         ptr += eprintf( ptr, "%c;%s+kit:%s;%s;%s;", LETOCMD_intro,
+                         LETO_VERSION_STRING, LETO_KIT_ID, szNetName,
                          szModName ? szModName + iMod : "LetoClient" );
 #if ! defined( __HARBOUR30__ ) && ! defined( __LETO_C_API__ )
          if( szModName )
@@ -3835,7 +3833,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                      if( fZombieCheck )
                      {
                            pConnection->hSocketErr =
-                           leto_ipConnect( szAddr, iPort + 1, 2000, NULL );
+                           leto_ipConnect( szAddr, iPort + 1, LETO_ERRSOCK_TIMEOUT, NULL );
 
                            if( pConnection->hSocketErr == HB_NO_SOCKET )
                            {
@@ -3925,6 +3923,20 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
 #endif
                         }
                      }
+                           }
+
+                           /* The error socket is optional: over a VPN or WAN the
+                              server's port+1 is often firewalled or slow to answer.
+                              Continue on the main connection without it instead of
+                              failing the whole login. */
+                           if( pConnection->iConnectRes == LETO_ERR_SOCKET )
+                           {
+                                 leto_ErrSocketRelease( pConnection );
+                                 pConnection->iConnectRes = 0;
+#ifdef LETO_CLIENTLOG
+                                 leto_clientlog( NULL, 0, "%s",
+                                                 "WARN: error socket unavailable, continuing without it" );
+#endif
                            }
                      }
                      #else

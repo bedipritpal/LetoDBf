@@ -2,6 +2,16 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-16  Itamar Lins (itamarlins @ gmail.com)
+  * include/letocl.h
+  * source/client/letocl.c
+    ! Let the Windows auxiliary error thread observe an explicit stop signal
+      while waiting for socket activity, instead of waiting indefinitely in
+      Winsock select().
+  * utils/manager/console.prg
+    ! Disconnect the LetoDBf Monitor connection before the Harbour VM shuts
+      down, so the auxiliary connection thread can be cleaned up explicitly.
+
 2026-12-12 10:44 UTC-0300 Itamar Lins (itamarlins @ gmail.com)
   * source/client/letocl.c
     ! Invalidate the skip buffer when sending a record write outside a

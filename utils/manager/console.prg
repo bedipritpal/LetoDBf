@@ -625,6 +625,10 @@ FUNCTION Main( cAddress, cUser, cPasswd )
       ENDIF
    ENDDO
 
+   /* Close the management connection and auxiliary thread before the
+    * Harbour VM starts shutting down, especially on Windows. */
+   leto_Disconnect( cAddress )
+
 RETURN Nil
 
 STATIC FUNCTION BrowseFrames( aBrows, nBrow, nBrowTmp )

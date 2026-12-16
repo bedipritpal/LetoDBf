@@ -347,6 +347,8 @@ HB_BOOL leto_CheckPass( int iType )
       return HB_FALSE;
 }
 
+static HB_BOOL s_bLogStarted = HB_FALSE;  /* blank line before the first letodbf.log entry of a server start */
+
 void leto_writelog( const char * sFile, int n, const char * s, ... )
 {
    HB_FHANDLE handle;
@@ -385,7 +387,16 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
       hb_dateTimeStr( szTime );
       sprintf( szDateTime, "%02d.%02d.%04d %s ", iMonth, iDay, iYear, szTime );
 
-      hb_fsSeekLarge( handle, 0, SEEK_END );
+      if( hb_fsSeekLarge( handle, 0, SEEK_END ) > 0 && ! sFile && ! s_bLogStarted )
+      {
+#if defined( HB_OS_UNIX ) && ! defined( HB_EOL_CRLF )
+         hb_fsWrite( handle, "\n", 1 );
+#else
+         hb_fsWrite( handle, "\r\n", 2 );
+#endif
+      }
+      if( ! sFile )
+         s_bLogStarted = HB_TRUE;
       hb_fsWrite( handle, szDateTime, 20 );
       if( iMsgLen >= 0 )
          hb_fsWrite( handle, s, ( HB_USHORT ) iMsgLen );
@@ -1458,22 +1469,143 @@ static void leto_StrTran( char * szText, char cSearch, char cReplace, HB_SIZE nL
    }
 }
 
+/* Data jail: rewrites a client path in place to a clean path below DataPath.
+   - "mem:" names are left alone (HbMemIO, no disk access)
+   - a drive letter ("C:") and leading separators are dropped
+   - an absolute client path that already names DataPath ("C:\data\x.dbf",
+     "\data\x.dbf") loses that prefix, so it is not doubled
+   - "." and empty segments are dropped, ".." steps back one folder
+   - HB_FALSE when ".." would leave DataPath, or a segment holds ':'
+   On success the result keeps a leading separator only if the client path was
+   absolute, so callers can still tell "\x.cdx" from "x.cdx". */
+static HB_BOOL leto_PathJail( char * szPath )
+{
+   char         szOut[ HB_PATH_MAX ];
+   const char * src = szPath;
+   HB_SIZE      nOut = 0;
+   HB_BOOL      fAbs = HB_FALSE;
+
+   leto_StrTran( szPath, DEF_CH_SEP, DEF_SEP, strlen( szPath ) );
+   if( ! strncmp( src + ( *src == DEF_SEP ? 1 : 0 ), "mem:", 4 ) )
+      return HB_TRUE;
+
+   if( HB_ISALPHA( ( HB_UCHAR ) src[ 0 ] ) && src[ 1 ] == ':' )
+   {
+      src += 2;
+      fAbs = HB_TRUE;
+   }
+   if( *src == DEF_SEP )
+      fAbs = HB_TRUE;
+   while( *src == DEF_SEP )
+      src++;
+
+   /* absolute path naming the DataPath itself: strip that prefix */
+   if( fAbs && s_pDataPath )
+   {
+      const char * pRoot = s_pDataPath;
+      HB_SIZE      nRoot;
+
+      if( HB_ISALPHA( ( HB_UCHAR ) pRoot[ 0 ] ) && pRoot[ 1 ] == ':' )
+         pRoot += 2;
+      while( *pRoot == '/' || *pRoot == '\\' )
+         pRoot++;
+      nRoot = strlen( pRoot );
+      while( nRoot && ( pRoot[ nRoot - 1 ] == '/' || pRoot[ nRoot - 1 ] == '\\' ) )
+         nRoot--;
+      if( nRoot && ( src[ nRoot ] == DEF_SEP || src[ nRoot ] == '\0' ) )
+      {
+         HB_SIZE n;
+
+         for( n = 0; n < nRoot; n++ )
+         {
+            char c1 = pRoot[ n ] == DEF_CH_SEP ? DEF_SEP : pRoot[ n ];
+            char c2 = src[ n ];
+#if defined( HB_OS_WIN )
+            c1 = ( char ) HB_TOUPPER( c1 );
+            c2 = ( char ) HB_TOUPPER( c2 );
+#endif
+            if( c1 != c2 )
+               break;
+         }
+         if( n == nRoot )
+         {
+            src += nRoot;
+            while( *src == DEF_SEP )
+               src++;
+         }
+      }
+   }
+
+   while( *src )
+   {
+      const char * pEnd = strchr( src, DEF_SEP );
+      HB_SIZE      nSeg = pEnd ? ( HB_SIZE ) ( pEnd - src ) : strlen( src );
+
+      if( nSeg == 0 || ( nSeg == 1 && src[ 0 ] == '.' ) )
+         ;
+      else if( nSeg == 2 && src[ 0 ] == '.' && src[ 1 ] == '.' )
+      {
+         if( nOut == 0 )
+            return HB_FALSE;  /* would leave DataPath */
+         while( nOut && szOut[ nOut - 1 ] != DEF_SEP )
+            nOut--;
+         if( nOut )
+            nOut--;
+      }
+      else
+      {
+         if( memchr( src, ':', nSeg ) || nOut + nSeg + 2 >= HB_PATH_MAX )
+            return HB_FALSE;
+         if( nOut )
+            szOut[ nOut++ ] = DEF_SEP;
+         memcpy( szOut + nOut, src, nSeg );
+         nOut += nSeg;
+      }
+      src += nSeg;
+      while( *src == DEF_SEP )
+         src++;
+   }
+   szOut[ nOut ] = '\0';
+
+   if( fAbs )
+   {
+      szPath[ 0 ] = DEF_SEP;
+      memcpy( szPath + 1, szOut, nOut + 1 );
+   }
+   else
+      memcpy( szPath, szOut, nOut + 1 );
+
+   return HB_TRUE;
+}
+
+/* HB_TRUE when the first nLen chars of a client file name stay inside DataPath */
+static HB_BOOL leto_PathJailOk( const char * szName, HB_SIZE nLen )
+{
+   char szJail[ HB_PATH_MAX ];
+
+   if( nLen >= HB_PATH_MAX )
+      return HB_FALSE;
+   memcpy( szJail, szName, nLen );
+   szJail[ nLen ] = '\0';
+   return leto_PathJail( szJail );
+}
+
 static HB_USHORT leto_DataPath( const char * szFilename, char * szBuffer )
 {
-   const char * ptr = szFilename;
-   int          iLen = 0;
+   int iLen = 0;
 
    szBuffer[ 0 ] = '\0';
    if( szFilename && szFilename[ 0 ] )
    {
-      HB_BOOL bLeadSep = ( szFilename[ 0 ] == '/' || szFilename[ 0 ] == '\\' );
-      HB_BOOL bMemIO;
+      char         szJail[ HB_PATH_MAX ];
+      const char * ptr = szJail;
+      HB_BOOL      bMemIO;
 
-      if( ! strncmp( szFilename + ( bLeadSep ? 1 : 0 ), "mem:", 4 ) )  /* e.g. "/mem:"  */
-         bMemIO = HB_TRUE;
-      else
-         bMemIO = HB_FALSE;
+      hb_strncpy( szJail, szFilename, HB_PATH_MAX - 1 );
+      if( ! leto_PathJail( szJail ) )
+         return 0;  /* outside DataPath: empty name, any file access fails */
 
+      bMemIO = ! strncmp( szJail + ( szJail[ 0 ] == DEF_SEP ? 1 : 0 ), "mem:", 4 );
       if( ! bMemIO && s_pDataPath )
       {
          iLen = ( int ) s_uiDataPathLen;
@@ -1485,8 +1617,6 @@ static HB_USHORT leto_DataPath( const char * szFilename, char * szBuffer )
          }
       }
 
-      if( strlen( szFilename ) > 2 && ptr[ 1 ] == ':' && s_pDataPath ) // example: "c:\path"
-         ptr += 2;
       while( *ptr == '/' || *ptr == '\\' )
          ++ptr;
 
@@ -4478,8 +4608,8 @@ HB_FUNC( LETO_CREATEDATA )  /* during server startup */
 
       leto_SrvSetPort( iPort, szAddrSpace, bCryptTraf, szBackupInfo );
 
-      leto_writelog( NULL, -1, "INFO: %s %s (%s), will run at %s%s:%d ( internal also used :%d )",
-                     LETO_RELEASE_STRING, LETO_VERSION_STRING, szDate , strlen( szAddr ) ? "IP " : "port ", szAddr, iPort, iPort + 1 );
+      leto_writelog( NULL, -1, "INFO: %s %s kit %s (%s), will run at %s%s:%d ( internal also used :%d )",
+                     LETO_RELEASE_STRING, LETO_VERSION_STRING, LETO_KIT_ID, szDate , strlen( szAddr ) ? "IP " : "port ", szAddr, iPort, iPort + 1 );
       leto_writelog( NULL, -1, "INFO: DataPath=%s, ShareTables=%d, NoSaveWA=%d, Max Tables=%d",
                      ( s_pDataPath ? s_pDataPath : "" ), s_bShareTables, s_bNoSaveWA, s_uiTablesAlloc );
       leto_writelog( NULL, -1, "INFO: LoginPassword=%d, CacheRecords=%d, LockExtended=%d, Max Users=%d",
@@ -5575,15 +5705,10 @@ HB_FUNC( LETO_FRENAME )
 
 static HB_BOOL leto_FilePathChk( const char * szPath )
 {
-   const char * ptr;
+   char szJail[ HB_PATH_MAX ];
 
-   /* need the ':' for "mem:hb_memio file and want to allow *ONE* '..' for elch */
-   if( ( ptr = strchr( szPath, ':' ) ) != NULL && ( ptr - szPath < 3 || ptr - szPath > 5 ) )  /* 'C:\... */
-      return HB_FALSE;
-   else if( ( ptr = strstr( szPath, ".." ) ) != NULL && strstr( ptr + 1, ".." ) )
-      return HB_FALSE;
-
-   return HB_TRUE;
+   hb_strncpy( szJail, szPath, HB_PATH_MAX - 1 );
+   return leto_PathJail( szJail );
 }
 
 static void leto_FilePathClean( char * pFullPath )
@@ -5638,7 +5763,7 @@ static void leto_FileFunc( PUSERSTRU pUStru, char * szData )
 #else
                if( pp2 )
                   pBuffer = ( char * ) hb_xgrabz( HB_PATH_MAX + 3 );
-               if( hb_fileExists( pBuffer ? pSrcFile : szFile, pBuffer ? pBuffer + 3 : NULL ) )
+               if( *szFile && hb_fileExists( szFile, pBuffer ? pBuffer + 3 : NULL ) )
 #endif
                {
                   if( pBuffer )
@@ -12641,9 +12766,10 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
          letoSetUStru( pUStru );
 
          if( s_iDebugMode > 0 )
-            leto_writelog( NULL, -1, "INFO: connected  %s:%d %s CP: %s  DF: %s  conn-ID %d",
+            leto_writelog( NULL, -1, "INFO: connected  %s:%d %s client %s CP: %s  DF: %s  conn-ID %d",
                                      pUStru->szAddr, pUStru->iPort,
                                      ( *( pUStru->szExename ) ? ( char * ) pUStru->szExename : "?exe?" ),
+                                     pUStru->szVersion ? pUStru->szVersion : "?",
                                      hb_cdpID(), hb_setGetDateFormat(), pUStru->iUserStru - 1 );
          if( s_iDebugMode > 10 )
             leto_writelog( NULL, -1, "DEBUG leto_Intro() AUTO -open %d -order %d DEFAULT '%s' PATH '%s'",
@@ -15717,11 +15843,17 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
       strcpy( szReply, szErrLck );
    else if( nParam < 5 || nLen < 1 || ! pp3 || strlen( pp3 ) < 2 )
       strcpy( szReply, szErr2 );
+   else if( ! leto_PathJailOk( szRawData, nLen ) )
+   {
+      leto_wUsLog( pUStru, -1, "ERROR open: path outside DataPath refused: %s", szRawData );
+      strcpy( szReply, szErr2 );
+   }
    else
    {
       memcpy( szFileRaw, szRawData, nLen );
       szFileRaw[ nLen ] = '\0';
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, nLen );
+      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       pFilePath = hb_fsFNameSplit( szFileRaw );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
@@ -16385,6 +16517,11 @@ static void leto_CreateTable( PUSERSTRU pUStru, char * szRawData )
       strcpy( szReply, szErrLck );
    else if( nParam < 4 || ( nLen < 1 && ! s_bNoSaveWA ) || ! pp3 || strlen( pp3 ) < 2 )
       strcpy( szReply, szErr2 );
+   else if( nLen && ! leto_PathJailOk( szRawData, nLen ) )
+   {
+      leto_wUsLog( pUStru, -1, "ERROR create: path outside DataPath refused: %s", szRawData );
+      strcpy( szReply, szErr2 );
+   }
    else
    {
       if( nLen < 1 )  /* temporary table without name */
@@ -16399,6 +16536,7 @@ static void leto_CreateTable( PUSERSTRU pUStru, char * szRawData )
          szFileRaw[ nLen ] = '\0';
       }
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, nLen );
+      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       pFilePath = hb_fsFNameSplit( szFileRaw );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
@@ -17012,6 +17150,11 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
          pp1++;
       if( *pp1 != ';' || ( pp1 - szRawData ) < 1 )
          errcode = HB_FAILURE;
+      else if( ! leto_PathJailOk( szRawData, pp1 - szRawData ) )
+      {
+         leto_wUsLog( pUStru, -1, "ERROR open index: path outside DataPath refused" );
+         errcode = HB_FAILURE;
+      }
    }
 
    if( errcode == HB_FAILURE )
@@ -17027,6 +17170,7 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
       memcpy( szFileRaw, szRawData, ( pp1 - szRawData ) );
       szFileRaw[ pp1 - szRawData ] = '\0';
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, strlen( szFileRaw ) );
+      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
 
@@ -17321,6 +17465,11 @@ static void leto_CreateIndex( PUSERSTRU pUStru, char * szRawData )
       strcpy( szReply, szErr2 );
    else if( ( ( nLen = strlen( ptr ) ) < 1 && strlen( pp2 ) < 1 ) || strlen( pp3 ) < 1 )
       strcpy( szReply, szErr2 );  /* ptr = BagName; pp2 = TagName, pp3 = key expression */
+   else if( nLen && ! leto_PathJailOk( ptr, nLen ) )
+   {
+      leto_wUsLog( pUStru, -1, "ERROR create index: path outside DataPath refused: %s", ptr );
+      strcpy( szReply, szErr2 );
+   }
    else
    {
       PHB_FNAME pFilePath;
@@ -17343,6 +17492,7 @@ static void leto_CreateIndex( PUSERSTRU pUStru, char * szRawData )
       szFileRaw[ nLen ] = '\0';
 
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, nLen );
+      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       pFilePath = hb_fsFNameSplit( szFileRaw );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
