@@ -4597,8 +4597,8 @@ HB_FUNC( LETO_CREATEDATA )  /* during server startup */
 
       leto_SrvSetPort( iPort, szAddrSpace, bCryptTraf, szBackupInfo );
 
-      leto_writelog( NULL, -1, "INFO: %s %s (%s), will run at %s%s:%d ( internal also used :%d )",
-                     LETO_RELEASE_STRING, LETO_VERSION_STRING, szDate , strlen( szAddr ) ? "IP " : "port ", szAddr, iPort, iPort + 1 );
+      leto_writelog( NULL, -1, "INFO: %s %s kit %s (%s), will run at %s%s:%d ( internal also used :%d )",
+                     LETO_RELEASE_STRING, LETO_VERSION_STRING, LETO_KIT_ID, szDate , strlen( szAddr ) ? "IP " : "port ", szAddr, iPort, iPort + 1 );
       leto_writelog( NULL, -1, "INFO: DataPath=%s, ShareTables=%d, NoSaveWA=%d, Max Tables=%d",
                      ( s_pDataPath ? s_pDataPath : "" ), s_bShareTables, s_bNoSaveWA, s_uiTablesAlloc );
       leto_writelog( NULL, -1, "INFO: LoginPassword=%d, CacheRecords=%d, LockExtended=%d, Max Users=%d",
@@ -12755,9 +12755,10 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
          letoSetUStru( pUStru );
 
          if( s_iDebugMode > 0 )
-            leto_writelog( NULL, -1, "INFO: connected  %s:%d %s CP: %s  DF: %s  conn-ID %d",
+            leto_writelog( NULL, -1, "INFO: connected  %s:%d %s client %s CP: %s  DF: %s  conn-ID %d",
                                      pUStru->szAddr, pUStru->iPort,
                                      ( *( pUStru->szExename ) ? ( char * ) pUStru->szExename : "?exe?" ),
+                                     pUStru->szVersion ? pUStru->szVersion : "?",
                                      hb_cdpID(), hb_setGetDateFormat(), pUStru->iUserStru - 1 );
          if( s_iDebugMode > 10 )
             leto_writelog( NULL, -1, "DEBUG leto_Intro() AUTO -open %d -order %d DEFAULT '%s' PATH '%s'",

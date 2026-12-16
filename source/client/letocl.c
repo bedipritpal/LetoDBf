@@ -3724,8 +3724,9 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                iMod++;
          }
 
-         ptr += eprintf( ptr, "%c;%s;%s;%s;", LETOCMD_intro,
-                         LETO_VERSION_STRING, szNetName,
+         /* "3.00+kit:<id>": servers read only the leading major.minor */
+         ptr += eprintf( ptr, "%c;%s+kit:%s;%s;%s;", LETOCMD_intro,
+                         LETO_VERSION_STRING, LETO_KIT_ID, szNetName,
                          szModName ? szModName + iMod : "LetoClient" );
 #if ! defined( __HARBOUR30__ ) && ! defined( __LETO_C_API__ )
          if( szModName )

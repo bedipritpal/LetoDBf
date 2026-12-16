@@ -29,9 +29,10 @@ export PATH=$TC/bin:$PATH
 cd "$LETO"
 HBMK="$HB/bin/linux/gcc/hbmk2"
 REV=$(git rev-parse --short HEAD)
+KITDEF="-cflag=-DLETO_KIT=$REV"   # kit id shown in letodbf.log (server start + each client connect)
 rm -rf "$OUT" && mkdir -p "$OUT/LetoDbf/client" "$OUT/LetoDbf/server"
 srv() {  # ccprefix comp cpu hbp outname
-   HB_CCPREFIX=$1 $HBMK -plat=win -comp=$2 -cpu=$3 -rebuild $4 -o"$OUT/LetoDbf/server/$5"
+   HB_CCPREFIX=$1 $HBMK -plat=win -comp=$2 -cpu=$3 -rebuild "$KITDEF" $4 -o"$OUT/LetoDbf/server/$5"
 }
 srv i686-w64-mingw32-   mingw   x86    letodb.hbp    letodb_32.exe
 srv i686-w64-mingw32-   mingw   x86    letodbsvc.hbp letodb_svc_32.exe
@@ -39,7 +40,7 @@ srv x86_64-w64-mingw32- mingw64 x86_64 letodb.hbp    letodb_64.exe
 srv x86_64-w64-mingw32- mingw64 x86_64 letodbsvc.hbp letodb_svc_64.exe
 HBMSV=${HBMSV:-$HB}
 ( PATH=/usr/bin:$PATH HB_CCPREFIX=i686-w64-mingw32- "$HBMSV/bin/linux/gcc/hbmk2" \
-    -plat=win -comp=mingw -cpu=x86 -rebuild rddleto.hbp -o"$OUT/LetoDbf/client/rddleto_32" )
+    -plat=win -comp=mingw -cpu=x86 -rebuild "$KITDEF" rddleto.hbp -o"$OUT/LetoDbf/client/rddleto_32" )
 cp "$OUT/LetoDbf/client/librddleto_32.a" "$OUT/LetoDbf/client/letodb_32.a"
 cp include/*.ch include/*.h "$OUT/LetoDbf/client/"
 cp bin/letodb.ini "$OUT/LetoDbf/server/letodb.ini.sample"
