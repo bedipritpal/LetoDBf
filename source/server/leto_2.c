@@ -209,6 +209,7 @@ static void leto_CommandDescInit( void )
    s_szCmdSetDesc[ LETOCMD_udf_fun - LETOCMD_OFFSET ] = "udf_function";
    s_szCmdSetDesc[ LETOCMD_udf_rel - LETOCMD_OFFSET ] = "udf_reload";
    s_szCmdSetDesc[ LETOCMD_var     - LETOCMD_OFFSET ] = "variable";
+   s_szCmdSetDesc[ LETOCMD_mutex   - LETOCMD_OFFSET ] = "mutex";
    s_szCmdSetDesc[ LETOCMD_zip     - LETOCMD_OFFSET ] = "togglezip";
 
    /* a - z + more */
