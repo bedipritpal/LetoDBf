@@ -50,6 +50,8 @@ Contents
    7.9 Server variable management functions
    7.10 Calling udf-functions on the server
    7.11 Functions for bitmap filters
+   7.12 Miscellaneous Functions
+   7.13 Named mutex functions
 8. Utils
    8.1 Server Management utility
    8.2 Uhura
@@ -2552,6 +2554,46 @@ A. Internals
  algorithm is used. There may be rare collisions, means that it is possible that two <cText>
  resulting into same <nHashValue>. To be at safe side, ever compare the text char-by-char,
  after a valid hash-value is found.
+
+
+      7.13 Named mutex functions
+
+ Server-wide named mutexes, shared by all connections of a server: one connection at a time
+ owns a locked mutex, others wait for it ( with timeout ) or fail at once. Use them to guard a
+ critical section across applications, e.g. allocating the next invoice number.
+ They work on the current connection. A name is case sensitive, 1 to 255 chars, ';' is invalid.
+
+      LETO_MUTEXCREATE( cName )                                ==> lSuccess
+ Creates mutex <cName>. Returns .F. if it already exists.
+
+      LETO_MUTEXLOCK( cName [, nTimeoutMs ] )                  ==> lSuccess
+ Locks mutex <cName>, waiting up to <nTimeoutMs> milliseconds for another connection to unlock
+ it. 0 or omitted means: wait forever. Returns .F. after the timeout, or if <cName> does not
+ exist ( also if it gets destroyed while waiting ). Locking a mutex the connection already owns
+ succeeds at once; it is not counted, one unlock frees it.
+ The wait is done in short requests, so other threads of a multi-threaded application using
+ the same connection keep working meanwhile.
+
+      LETO_MUTEXTRYLOCK( cName )                               ==> lLocked
+ Like LETO_MUTEXLOCK(), but never waits.
+
+      LETO_MUTEXUNLOCK( cName )                                ==> lSuccess
+ Unlocks mutex <cName>. Only the connection which owns the lock can unlock it.
+
+      LETO_MUTEXDESTROY( cName )                               ==> lSuccess
+ Removes mutex <cName>. Returns .F. if it is locked by another connection.
+
+ Ownership belongs to the connection, not to a thread. When a connection ends ( logout,
+ broken network, killed application ), all locks it holds are released and all mutexes it
+ created are destroyed -- except a mutex locked at that moment by another connection: that one
+ passes to its holder and lives on until the holder ends or destroys it. So a crashed client
+ never leaves a mutex blocked until server restart.
+
+    leto_MutexCreate( "invoice_seq" )          // .F. if another application created it: fine
+    IF leto_MutexLock( "invoice_seq", 5000 )   // wait up to 5 s
+       // ... critical section ...
+       leto_MutexUnlock( "invoice_seq" )
+    ENDIF
 
 
 
