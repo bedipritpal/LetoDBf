@@ -7434,6 +7434,38 @@ int LetoVarDel( LETOCONNECTION * pConnection, const char * szGroup, const char *
    return 0;
 }
 
+/* server-wide named mutex request; cSub: LETOSUB_m*, ulWait: ms the server
+   may wait for LETOSUB_mlock ( server caps it ). Returns 1 = done, 0 = refused
+   ( not existing, not owner, already existing ), -1 = busy ( locked by
+   another connection, or no room ), -2 = no answer from server */
+int LetoMutex( LETOCONNECTION * pConnection, char cSub, const char * szName, unsigned long ulWait )
+{
+   unsigned long ulLen = 40 + strlen( szName );
+   char *        pData;
+   unsigned int  uiRes;
+
+   pData = ( char * ) hb_xgrab( ulLen );
+   if( cSub == LETOSUB_mlock )
+      ulLen = eprintf( pData, "%c;%c;%s;%lu;", LETOCMD_mutex, cSub, szName, ulWait );
+   else
+      ulLen = eprintf( pData, "%c;%c;%s;", LETOCMD_mutex, cSub, szName );
+
+   uiRes = leto_DataSendRecv( pConnection, pData, ulLen );
+   hb_xfree( pData );
+   if( uiRes >= 4 )
+   {
+      const char * ptr = pConnection->szBuffer;
+
+      if( *ptr == '+' )
+         return 1;
+      if( ! strncmp( ptr, "-003", 4 ) )
+         return -1;
+      return 0;
+   }
+
+   return -2;
+}
+
 const char * LetoVarGetList( LETOCONNECTION * pConnection, const char * szGroup, HB_LONG lMaxLen )
 {
    unsigned long ulLen = 32 + ( ( szGroup ) ? strlen( szGroup ) : 0 );

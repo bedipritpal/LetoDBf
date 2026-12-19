@@ -1,0 +1,12 @@
+# One-shot LetoDBf management query for the KDE Plasma widget
+-o../../bin/leto_monitor_query
+-n
+-w3
+-q0
+-es0
+-mt
+-strip
+-gtcgi
+
+../../letodb.hbc
+query.prg
