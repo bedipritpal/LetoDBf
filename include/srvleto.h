@@ -287,6 +287,8 @@ typedef struct
    HB_BOOL           bHaveUrgentTask;         /* flag is set by client when backup-mode was refused, cleared by server */
    HB_MAXINT *       pOpenHandles;            /* list of files opened by Leto_Fopen()/ Leto_FCreate() */
    HB_ULONG          ulOpenHandles;           /* number of open file handles */
+   void **           pVfFiles;                /* LETOCMD_vf: files opened by LETOF_VFOPEN(), index = id - 1 */
+   HB_ULONG          ulVfFiles;               /* allocated slots in pVfFiles */
 } USERSTRU, * PUSERSTRU;                      /* 544 */
 
 typedef struct

@@ -105,6 +105,7 @@ CLIENT_RDD_LIB_OBJS = \
    $(OBJ_DIR)\letocl.obj \
    $(OBJ_DIR)\leto1.obj \
    $(OBJ_DIR)\letomgmn.obj \
+   $(OBJ_DIR)\letovf.obj \
    $(OBJ_DIR)\common_c.obj \
    $(OBJ_DIR)\blowfish.obj \
    $(OBJ_DIR)\PMurHash.obj \

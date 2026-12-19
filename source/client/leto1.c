@@ -11579,6 +11579,9 @@ static void hb_letoRddInit( void * cargo )
 
    if( hb_rddRegister( "LETO", RDT_FULL ) > 1 )
       hb_errInternal( HB_EI_RDDINVALID, NULL, NULL, NULL );
+#if ! defined( __HARBOUR30__ )
+   letof_vfRegister();  /* "letof:" names for hb_vf*(), source/client/letovf.c */
+#endif
 }
 
 HB_INIT_SYMBOLS_BEGIN( leto1__InitSymbols )
