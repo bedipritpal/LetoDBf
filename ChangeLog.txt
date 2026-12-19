@@ -2,6 +2,32 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-18  Pritpal Bedi
+  + source/server/letomutex.c
+  * include/cmdleto.h
+  * source/server/letofunc.c
+  * source/server/leto_2.c
+  * letodb.hbp
+  * letodbsvc.hbp
+  * letodbaddon.hbp
+  * makefile.vc
+    + Server-wide named mutexes, new command 'G'. A connection owns a locked
+      mutex; on connection end its locks are released and the names it
+      created are destroyed, unless another live connection holds one, which
+      then takes it over. A waiting lock request waits at most 2 s on the
+      server, with the HVM unlocked.
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/letomgmn.c
+    + Leto_MutexCreate(), Leto_MutexLock(), Leto_MutexTryLock(),
+      Leto_MutexUnlock(), Leto_MutexDestroy(). Leto_MutexLock() waits in
+      200 ms server requests, releasing the client lib mutex in between, so
+      other threads sharing the connection are not blocked.
+  * Readme.txt
+    + section 7.13 Named mutex functions
+  + tests/test_mutex.prg
+    + multi-process test: semantics, timeouts, wake-up, dead creator/holder
+      cleanup, name hand-over, multi-threaded client
 2026-12-17  Itamar Lins (itamarlins @ gmail.com)
   * utils/monitor/monitor.prg
     ! Reserve enough bottom margin in the traffic graph to show the

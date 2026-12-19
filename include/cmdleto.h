@@ -60,7 +60,7 @@
 /* without ulAreaID    */
 /* reserved for @A - Z */
 /* 0x40-0x5A // 64-90  */
-/* FREE:   G H  @      */
+/* FREE:   H  @        */
 /* 'S' is PRESEVED !   */
 
 #define LETOCMD_admin      'A'
@@ -69,6 +69,7 @@
 #define LETOCMD_drop       'D'
 #define LETOCMD_exists     'E'
 #define LETOCMD_file       'F'
+#define LETOCMD_mutex      'G'
 #define LETOCMD_open_i     'I'
 #define LETOCMD_intro      'J'
 #define LETOCMD_udf_rel    'K'
@@ -136,4 +137,11 @@
 #define LETOSUB_dec        'd'
 #define LETOSUB_del        'r'
 #define LETOSUB_list       'l'
+
+/* named mutex             */
+#define LETOSUB_mcreat     'c'
+#define LETOSUB_mlock      'w'
+#define LETOSUB_mtry       't'
+#define LETOSUB_munlock    'u'
+#define LETOSUB_mdestroy   'x'
 
