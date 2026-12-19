@@ -4,6 +4,7 @@
 REQUEST LETO
 STATIC s_nOk := 0, s_nBad := 0
 PROCEDURE Main( cAddr )
+   /* LETOF_VF*() make every name a server name; a local side needs plain hb_vf*() */
    LOCAL h, h2, cBig, cBuf, n, aDir, tTime, nAttr, cTmp, cName, i
    hb_default( @cAddr, "//127.0.0.1:2812/" )
    IF leto_Connect( cAddr ) == -1
@@ -55,9 +56,9 @@ PROCEDURE Main( cAddr )
    chk( LETOF_VFRENAME( "letof:vft/s.txt", "letof:vft/r.txt" ) == 0 .AND. LETOF_VFEXISTS( "letof:vft/r.txt" ) .AND. ! LETOF_VFEXISTS( "letof:vft/s.txt" ), "rename" )
    chk( LETOF_VFCOPYFILE( "letof:vft/r.txt", "letof:vft/c.txt" ) == 0 .AND. LETOF_VFLOAD( "letof:vft/c.txt" ) == LETOF_VFLOAD( "letof:vft/r.txt" ), "copy at server" )
    FErase( hb_DirTemp() + "local.txt" )
-   chk( LETOF_VFCOPYFILE( "letof:vft/r.txt", hb_DirTemp() + "local.txt" ) == 0 .AND. hb_MemoRead( hb_DirTemp() + "local.txt" ) == LETOF_VFLOAD( "letof:vft/r.txt" ), "copy server -> local" )
+   chk( hb_vfCopyFile( "letof:vft/r.txt", hb_DirTemp() + "local.txt" ) == 0 .AND. hb_MemoRead( hb_DirTemp() + "local.txt" ) == LETOF_VFLOAD( "letof:vft/r.txt" ), "copy server -> local" )
    hb_MemoWrit( hb_DirTemp() + "up.txt", "uploaded" )
-   chk( LETOF_VFCOPYFILE( hb_DirTemp() + "up.txt", "letof:vft/up.txt" ) == 0 .AND. LETOF_VFLOAD( "letof:vft/up.txt" ) == "uploaded", "copy local -> server" )
+   chk( hb_vfCopyFile( hb_DirTemp() + "up.txt", "letof:vft/up.txt" ) == 0 .AND. LETOF_VFLOAD( "letof:vft/up.txt" ) == "uploaded", "copy local -> server" )
    chk( LETOF_VFMOVEFILE( "letof:vft/up.txt", "letof:vft/up2.txt" ) == 0 .AND. ! LETOF_VFEXISTS( "letof:vft/up.txt" ), "move" )
    chk( LETOF_VFTIMESET( "letof:vft/r.txt", hb_SToT( "20200102030405" ) ), "timeset" )
    chk( LETOF_VFTIMEGET( "letof:vft/r.txt", @tTime ) .AND. tTime == hb_SToT( "20200102030405" ), "timeget " + hb_TToS( tTime ) )

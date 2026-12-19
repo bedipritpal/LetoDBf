@@ -6,6 +6,7 @@
  * Harbour file API work with such a name on the server files:
  *
  *    letof:path/name.ext                    at the current connection
+ *    letof<n>:path/name.ext                 at connection n ( as leto_Connect() returned it )
  *    letof://host:port/path/name.ext        at that, already open, connection
  *
  * Paths are relative to the server DataPath and cannot leave it. The server
@@ -14,10 +15,14 @@
  * The driver is registered when the LETO RDD starts ( REQUEST LETO ), so plain
  * hb_vf*() calls work on "letof:" names as well.
  *
- * The LETOF_VF*() functions are the hb_vf*() functions themselves: they make
- * sure the driver is registered and then run Harbour's HB_VF*(), so arguments,
- * return values and FError() are exactly those of Harbour. They are named
- * LETOF_VF* to keep them apart from LetoDBf's own LETO_F*() functions.
+ * The LETOF_VF*() functions run Harbour's own HB_VF*(), so arguments, return
+ * values and FError() are those of Harbour, with two additions ( as OADS_F*() ):
+ *  - an optional first argument: the connection, as leto_Connect() returned it;
+ *    left out, the current connection ( Leto_SetCurrentConnection() ) is used
+ *  - names need no prefix: a plain name, e.g. "C:\app\data\x.dbf", is a server
+ *    name at that connection ( "letof<n>:" is added ), jailed into DataPath
+ * LETOF_VFTEMPFILE() creates the file at the server. Local files: plain hb_vf*().
+ * They are named LETOF_VF* to keep them apart from LetoDBf's own LETO_F*().
  *
  * Open files belong to the connection, and the connection to its thread:
  * use a file in the thread that opened it. FXO_DEFAULTS ( SET DEFAULT/ PATH )
@@ -42,6 +47,7 @@
 #include "hbapifs.h"
 #include "hbapierr.h"
 #include "hbvm.h"
+#include "hbstack.h"
 
 #if ! defined( __HARBOUR30__ )
 
@@ -93,10 +99,39 @@ static HB_MAXINT letoVf_num( const char ** pptr )
    return fNeg ? -nVal : nVal;
 }
 
+/* length of a "letof:" or "letof<n>:" prefix, 0 if none; *piConn = n or -1 */
+static int letoVf_prefix( const char * pszName, int * piConn )
+{
+   int iLen, iConn = -1;
+
+   if( ! pszName )
+      return 0;
+   for( iLen = 0; iLen < LETOF_PREFIX_LEN - 1; iLen++ )  /* "letof" */
+   {
+      if( HB_TOLOWER( ( HB_UCHAR ) pszName[ iLen ] ) != LETOF_PREFIX[ iLen ] )
+         return 0;
+   }
+   if( pszName[ iLen ] >= '0' && pszName[ iLen ] <= '9' )
+   {
+      iConn = 0;
+      while( pszName[ iLen ] >= '0' && pszName[ iLen ] <= '9' )
+      {
+         if( iConn > 99999 )
+            return 0;
+         iConn = iConn * 10 + ( pszName[ iLen++ ] - '0' );
+      }
+   }
+   if( pszName[ iLen ] != ':' )
+      return 0;
+   if( piConn )
+      *piConn = iConn;
+   return iLen + 1;
+}
+
 static HB_BOOL letoVf_accept( PHB_FILE_FUNCS pFuncs, const char * pszName )
 {
    HB_SYMBOL_UNUSED( pFuncs );
-   return pszName && hb_strnicmp( pszName, LETOF_PREFIX, LETOF_PREFIX_LEN ) == 0;
+   return letoVf_prefix( pszName, NULL ) > 0;
 }
 
 /* as leto_ConnectionFind(), but without making it the current connection */
@@ -122,12 +157,18 @@ static LETOCONNECTION * letoVf_resolve( const char * pszName, char * szPath )
    LETOCONNECTION * pConnection;
    char szAddr[ 96 ];
    int  iPort = 0;
+   int  iConn = -1, iPrefix = letoVf_prefix( pszName, &iConn );
 
-   if( ! pszName || hb_strnicmp( pszName, LETOF_PREFIX, LETOF_PREFIX_LEN ) != 0 )
+   if( ! iPrefix )
       return NULL;
-   pszName += LETOF_PREFIX_LEN;
+   pszName += iPrefix;
 
-   if( pszName[ 0 ] == '/' && pszName[ 1 ] == '/' )
+   if( iConn >= 0 )  /* "letof<n>:" connection number, as leto_Connect() returned it */
+   {
+      pConnection = ( unsigned int ) iConn < letoGetConnCount() ? letoGetConnPool( ( unsigned int ) iConn ) : NULL;
+      hb_strncpy( szPath, pszName, HB_PATH_MAX - 1 );
+   }
+   else if( pszName[ 0 ] == '/' && pszName[ 1 ] == '/' )
    {
       if( ! leto_getIpFromPath( pszName, szAddr, &iPort, szPath ) )
          return NULL;
@@ -787,6 +828,78 @@ void letof_vfRegister( void )
    hb_threadLeaveCriticalSection( &s_letoVfMtx );
 }
 
+/* "letof<n>:" or "letof:" + name, as a new string */
+static char * letoVf_name( int iConn, const char * szName )
+{
+   HB_SIZE nLen = strlen( szName ) + 24;
+   char *  szFull = ( char * ) hb_xgrab( nLen );
+
+   if( letoVf_prefix( szName, NULL ) )
+      hb_strncpy( szFull, szName, nLen - 1 );
+   else if( iConn >= 0 )
+      hb_snprintf( szFull, nLen, "letof%d:%s", iConn, szName );
+   else
+      hb_snprintf( szFull, nLen, "%s%s", LETOF_PREFIX, szName );
+   return szFull;
+}
+
+static void letoVf_pushName( int iConn, const char * szName )
+{
+   char * szFull = letoVf_name( iConn, szName );
+
+   hb_vmPushString( szFull, strlen( szFull ) );
+   hb_xfree( szFull );
+}
+
+/* optional first parameter: connection number ( as leto_Connect() returned it ),
+   else the current connection ( Leto_SetCurrentConnection() ) */
+static int letoVf_connParam( int * piFirst )
+{
+   LETOCONNECTION * pConnection;
+
+   if( HB_ISNUM( 1 ) )
+   {
+      *piFirst = 2;
+      return hb_parni( 1 );
+   }
+   *piFirst = 1;
+   pConnection = letoGetCurrConn();
+   return pConnection ? ( int ) pConnection->iConnection : -1;
+}
+
+#define LETOVF_N1   1   /* first argument is a name */
+#define LETOVF_N2   2   /* second argument is a name */
+#define LETOVF_OPT  4   /* first argument may be left out: DataPath */
+
+/* call Harbour's HB_VF*() with the connection argument removed and plain names
+   made "letof<n>:" names, by-reference arguments stay by reference */
+static void letoVf_exec( PHB_SYMB pSym, int iFlags )
+{
+   int iFirst, iConn = letoVf_connParam( &iFirst ), iPCount = hb_pcount(), i;
+   HB_USHORT uiArgs = 0;
+
+   letof_vfRegister();
+   hb_vmPushSymbol( pSym );
+   hb_vmPushNil();
+   for( i = iFirst; i <= iPCount; i++, uiArgs++ )
+   {
+      int iPos = i - iFirst + 1;
+
+      if( ( ( iPos == 1 && ( iFlags & LETOVF_N1 ) ) || ( iPos == 2 && ( iFlags & LETOVF_N2 ) ) ) && HB_ISCHAR( i ) )
+         letoVf_pushName( iConn, hb_parc( i ) );
+      else if( iPos == 1 && ( iFlags & LETOVF_OPT ) && HB_ISNIL( i ) )
+         letoVf_pushName( iConn, "" );
+      else
+         hb_vmPush( hb_stackItemFromBase( i ) );
+   }
+   if( uiArgs == 0 && ( iFlags & LETOVF_OPT ) )
+   {
+      letoVf_pushName( iConn, "" );
+      uiArgs++;
+   }
+   hb_vmDo( uiArgs );
+}
+
 /* LETOF_VFREGISTER() --> lRegistered : plain hb_vf*() calls then work on "letof:" names too */
 HB_FUNC( LETOF_VFREGISTER )
 {
@@ -794,7 +907,8 @@ HB_FUNC( LETOF_VFREGISTER )
    hb_retl( s_fLetoVfRegistered );
 }
 
-/* LETOF_VFPATH( cPath [, nConnection ] ) --> "letof:" name of a server path */
+/* LETOF_VFPATH( cPath [, nConnection ] ) --> "letof<n>:" name, without nConnection
+   "letof:", which is the current connection at the time it is used */
 HB_FUNC( LETOF_VFPATH )
 {
    const char * szPath = hb_parc( 1 );
@@ -802,54 +916,28 @@ HB_FUNC( LETOF_VFPATH )
    letof_vfRegister();
    if( ! szPath )
       hb_errRT_BASE_SubstR( EG_ARG, 2021, NULL, HB_ERR_FUNCNAME, HB_ERR_ARGS_BASEPARAMS );
-   else if( HB_ISNUM( 2 ) )
-   {
-      LETOCONNECTION * pConnection = NULL;
-      int              iConn = hb_parni( 2 );
-
-      if( iConn >= 0 && ( unsigned int ) iConn < letoGetConnCount() )
-         pConnection = letoGetConnPool( ( unsigned int ) iConn );
-      if( pConnection && pConnection->pAddr )
-      {
-         char * szName = ( char * ) hb_xgrab( strlen( szPath ) + strlen( pConnection->pAddr ) + 32 );
-
-         hb_snprintf( szName, strlen( szPath ) + strlen( pConnection->pAddr ) + 32, "%s//%s:%d/%s", LETOF_PREFIX,
-                      pConnection->pAddr, pConnection->iPort, ( *szPath == '/' || *szPath == '\\' ) ? szPath + 1 : szPath );
-         hb_retc_buffer( szName );
-      }
-      else
-         hb_retc_null();
-   }
    else
-   {
-      char * szName = ( char * ) hb_xgrab( strlen( szPath ) + LETOF_PREFIX_LEN + 1 );
-
-      memcpy( szName, LETOF_PREFIX, LETOF_PREFIX_LEN );
-      strcpy( szName + LETOF_PREFIX_LEN, szPath );
-      hb_retc_buffer( szName );
-   }
+      hb_retc_buffer( letoVf_name( HB_ISNUM( 2 ) ? hb_parni( 2 ) : -1, szPath ) );
 }
 
-/* LETOF_VFTEMPFILESERVER( @cFileName, cDir, [ cPrefix ], [ cExt ], [ nAttr ] ) --> pHandle | NIL
-   a temporary file created at the server ( hb_vfTempFile() creates a local one ) */
-HB_FUNC( LETOF_VFTEMPFILESERVER )
+/* [ nConnection, ] @cFileName, [ cDir ], [ cPrefix ], [ cExt ], [ nAttr ] --> pHandle | NIL */
+static void letoVf_tempFile( void )
 {
-   const char *     szDir = hb_parc( 2 );
-   const char *     szPrefix = hb_parc( 3 );
-   const char *     szExt = hb_parc( 4 );
+   int              iFirst, iConn = letoVf_connParam( &iFirst );
+   char *           szDir = letoVf_name( iConn, hb_parc( iFirst + 1 ) ? hb_parc( iFirst + 1 ) : "" );
+   const char *     szPrefix = hb_parc( iFirst + 2 );
+   const char *     szExt = hb_parc( iFirst + 3 );
    char             szPath[ HB_PATH_MAX ];
    LETOCONNECTION * pConnection;
    LETOVF_REPLY     r;
 
    letof_vfRegister();
-   hb_storc( NULL, 1 );
+   hb_storc( NULL, iFirst );
+   hb_ret();
    if( ( pConnection = letoVf_resolve( szDir, szPath ) ) == NULL )
-   {
-      hb_fsSetFError( 3 );
-      return;
-   }
-   if( letoVf_call( pConnection, LETOVF_TEMPFILE, 0, 0, 0, ( HB_FATTR ) hb_parnldef( 5, FC_NORMAL ), szPath,
-                    szPrefix ? szPrefix : "", szExt, szExt ? strlen( szExt ) : 0, &r ) )
+      hb_fsSetError( 3 );
+   else if( letoVf_call( pConnection, LETOVF_TEMPFILE, 0, 0, 0, ( HB_FATTR ) hb_parnldef( iFirst + 4, FC_NORMAL ),
+                         szPath, szPrefix ? szPrefix : "", szExt, szExt ? strlen( szExt ) : 0, &r ) )
    {
       if( ! r.uiError && r.nA > 0 && r.pData )
       {
@@ -863,60 +951,73 @@ HB_FUNC( LETOF_VFTEMPFILESERVER )
          memcpy( szName + nDir, r.pData, r.nSize );
          szName[ nDir + r.nSize ] = '\0';
          hb_fileItemPut( hb_stackReturnItem(), letoVf_new( pConnection, ( HB_ULONG ) r.nA ) );
-         hb_storc( szName, 1 );
+         hb_storc( szName, iFirst );
          hb_xfree( szName );
       }
       letoVf_release( &r );
    }
+   hb_xfree( szDir );
    hb_fsSetFError( hb_fsError() );
 }
 
-/* the hb_vf*() family with prefix LETOF_ */
-#define LETOF_VF( name )  HB_FUNC_EXTERN( HB_##name ); \
-                          HB_FUNC( LETOF_##name ) { letof_vfRegister(); HB_FUNC_EXEC( HB_##name ); }
+/* LETOF_VFTEMPFILE(): unlike hb_vfTempFile() the file is created at the server */
+HB_FUNC( LETOF_VFTEMPFILE )
+{
+   letoVf_tempFile();
+}
 
-LETOF_VF( VFISLOCAL )
-LETOF_VF( VFEXISTS )
-LETOF_VF( VFERASE )
-LETOF_VF( VFRENAME )
-LETOF_VF( VFCOPYFILE )
-LETOF_VF( VFCOPYFILEEX )
-LETOF_VF( VFMOVEFILE )
-LETOF_VF( VFDIREXISTS )
-LETOF_VF( VFDIRMAKE )
-LETOF_VF( VFDIRREMOVE )
-LETOF_VF( VFDIRECTORY )
-LETOF_VF( VFDIRSPACE )
-LETOF_VF( VFATTRGET )
-LETOF_VF( VFATTRSET )
-LETOF_VF( VFTIMEGET )
-LETOF_VF( VFTIMESET )
-LETOF_VF( VFLINK )
-LETOF_VF( VFLINKSYM )
-LETOF_VF( VFLINKREAD )
-LETOF_VF( VFOPEN )
-LETOF_VF( VFCLOSE )
-LETOF_VF( VFLOCK )
-LETOF_VF( VFUNLOCK )
-LETOF_VF( VFLOCKTEST )
-LETOF_VF( VFREAD )
-LETOF_VF( VFREADLEN )
-LETOF_VF( VFWRITE )
-LETOF_VF( VFREADAT )
-LETOF_VF( VFWRITEAT )
-LETOF_VF( VFSEEK )
-LETOF_VF( VFTRUNC )
-LETOF_VF( VFSIZE )
-LETOF_VF( VFEOF )
-LETOF_VF( VFFLUSH )
-LETOF_VF( VFCOMMIT )
-LETOF_VF( VFCONFIG )
-LETOF_VF( VFHANDLE )
-LETOF_VF( VFTEMPFILE )
-LETOF_VF( VFLOAD )
-LETOF_VF( VFSAVE )
-LETOF_VF( VFDIRBUILD )
-LETOF_VF( VFDIRUNBUILD )
-LETOF_VF( VFNAMEEXISTS )
+HB_FUNC( LETOF_VFTEMPFILESERVER )  /* former name */
+{
+   letoVf_tempFile();
+}
+
+/* the hb_vf*() family with prefix LETOF_ and an optional connection as first argument */
+#define LETOF_VF( name, flags ) \
+   HB_FUNC_EXTERN( HB_##name ); \
+   static HB_SYMB s_sym_##name = { "HB_" #name, { HB_FS_PUBLIC }, { HB_FUNCNAME( HB_##name ) }, NULL }; \
+   HB_FUNC( LETOF_##name ) { letoVf_exec( &s_sym_##name, flags ); }
+
+LETOF_VF( VFISLOCAL,    LETOVF_N1 )
+LETOF_VF( VFEXISTS,     LETOVF_N1 )
+LETOF_VF( VFERASE,      LETOVF_N1 )
+LETOF_VF( VFRENAME,     LETOVF_N1 | LETOVF_N2 )
+LETOF_VF( VFCOPYFILE,   LETOVF_N1 | LETOVF_N2 )
+LETOF_VF( VFCOPYFILEEX, LETOVF_N1 | LETOVF_N2 )
+LETOF_VF( VFMOVEFILE,   LETOVF_N1 | LETOVF_N2 )
+LETOF_VF( VFDIREXISTS,  LETOVF_N1 )
+LETOF_VF( VFDIRMAKE,    LETOVF_N1 )
+LETOF_VF( VFDIRREMOVE,  LETOVF_N1 )
+LETOF_VF( VFDIRECTORY,  LETOVF_N1 | LETOVF_OPT )
+LETOF_VF( VFDIRSPACE,   LETOVF_N1 | LETOVF_OPT )
+LETOF_VF( VFATTRGET,    LETOVF_N1 )
+LETOF_VF( VFATTRSET,    LETOVF_N1 )
+LETOF_VF( VFTIMEGET,    LETOVF_N1 )
+LETOF_VF( VFTIMESET,    LETOVF_N1 )
+LETOF_VF( VFLINK,       LETOVF_N1 | LETOVF_N2 )
+LETOF_VF( VFLINKSYM,    LETOVF_N1 | LETOVF_N2 )
+LETOF_VF( VFLINKREAD,   LETOVF_N1 )
+LETOF_VF( VFOPEN,       LETOVF_N1 )
+LETOF_VF( VFCLOSE,      0 )
+LETOF_VF( VFLOCK,       0 )
+LETOF_VF( VFUNLOCK,     0 )
+LETOF_VF( VFLOCKTEST,   0 )
+LETOF_VF( VFREAD,       0 )
+LETOF_VF( VFREADLEN,    0 )
+LETOF_VF( VFWRITE,      0 )
+LETOF_VF( VFREADAT,     0 )
+LETOF_VF( VFWRITEAT,    0 )
+LETOF_VF( VFSEEK,       0 )
+LETOF_VF( VFTRUNC,      0 )
+LETOF_VF( VFSIZE,       0 )
+LETOF_VF( VFEOF,        0 )
+LETOF_VF( VFFLUSH,      0 )
+LETOF_VF( VFCOMMIT,     0 )
+LETOF_VF( VFCONFIG,     0 )
+LETOF_VF( VFHANDLE,     0 )
+LETOF_VF( VFLOAD,       LETOVF_N1 )
+LETOF_VF( VFSAVE,       LETOVF_N1 )
+LETOF_VF( VFDIRBUILD,   LETOVF_N1 )
+LETOF_VF( VFDIRUNBUILD, LETOVF_N1 )
+LETOF_VF( VFNAMEEXISTS, LETOVF_N1 )
 
 #endif /* ! __HARBOUR30__ */

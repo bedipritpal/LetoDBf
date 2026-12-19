@@ -24,9 +24,14 @@
       hb_vf*() work on server files: letof:path or letof://host:port/path
     + LETOF_VF*(): the whole hb_vf*() family, run through Harbour's own HB_VF*()
       plus LETOF_VFREGISTER(), LETOF_VFPATH(), LETOF_VFTEMPFILESERVER()
+    + LETOF_VF*( [ nConnection, ] ... ) as OADS_F*(): optional connection first,
+      else the current one ( Leto_SetCurrentConnection() ); plain names, also
+      legacy "C:\app\data\x.dbf", are server names there, jailed into DataPath
+    + "letof<n>:" names for connection n; LETOF_VFTEMPFILE() creates at server
   + tests/test_vf.prg
   + tests/test_fhandle.prg
-    ; Linux: test_vf 73/73, test_fhandle 12/12, tests/test_file.prg unchanged
+  + tests/test_vfconn.prg
+    ; Linux: test_vf 73/73, test_vfconn 21/21, test_fhandle 12/12, tests/test_file.prg unchanged
 
 2026-12-16  Itamar Lins (itamarlins @ gmail.com)
   * include/letocl.h
