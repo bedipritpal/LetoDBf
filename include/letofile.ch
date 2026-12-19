@@ -117,10 +117,10 @@
    #xtranslate FOPEN( [<x,...>] )            => leto_Udf( "Leto_FOpen", <x> )
    #xtranslate FCREATE( [<x,...>] )          => leto_Udf( "Leto_FCreate", <x> )
    #xtranslate FCLOSE(  [<x,...>] )          => leto_Udf( "Leto_FClose", <x> )
-   #xtranslate FSEEK( [<x,...>] )            => leto_Udf( "FSeek", <x> )
+   #xtranslate FSEEK( [<x,...>] )            => leto_Udf( "Leto_FSeek", <x> )
    #xtranslate FREAD( [<x,...>] )            => leto_Fread( <x> )
-   #xtranslate FREADSTR( [<x,...>] )         => leto_Udf( "FReadStr", <x> )
-   #xtranslate FWRITE( [<x,...>] )           => leto_Udf( "FWrite", <x> )
+   #xtranslate FREADSTR( [<x,...>] )         => leto_Udf( "Leto_FReadStr", <x> )
+   #xtranslate FWRITE( [<x,...>] )           => leto_Udf( "Leto_FWrite", <x> )
 
    #xtranslate HB_FCREATE( <x,...> )         => leto_Udf( "Leto_FCreate", <x> )
 #endif

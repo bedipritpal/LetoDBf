@@ -2,6 +2,37 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-19  Pritpal Bedi
+  * include/srvleto.h
+  * source/server/letofunc.c
+    ! leto_DelHandle(): memmove() length was sizeof() * n - ( pos - 1 ) bytes,
+      read past the handle list when not the last handle was closed
+    ! leto_CryptText(): LZ4 branch left the answer prefix out of the buffer size
+    + Leto_FSeek(), Leto_FWrite(), Leto_FReadStr(), Leto_FReadLen(), Leto_FEof()
+      for leto_Udf(): they accept only a handle the connection got from
+      Leto_FOpen()/ Leto_FCreate(), the client and letofile.ch now call these
+      instead of plain FSeek(), FWrite(), FReadStr(), HB_FReadLen(), HB_FEof()
+    + LETOCMD_vf ( 'G' ): server half of the LETOF_VF*() file driver; names stay
+      inside DataPath, ids belong to the connection, own position and lock list
+      per id, all closed and unlocked at disconnect, gated by EnableFileFunc
+  * include/cmdleto.h
+  * include/letocl.h
+  * source/client/leto1.c
+  + source/client/letovf.c
+  * rddleto.hbp, rddletoaddon.hbp, makefile.bc, makefile.gc, makefile.vc
+    + Harbour file driver for "letof:" names, registered with the LETO RDD, so
+      hb_vf*() work on server files: letof:path or letof://host:port/path
+    + LETOF_VF*(): the whole hb_vf*() family, run through Harbour's own HB_VF*()
+      plus LETOF_VFREGISTER(), LETOF_VFPATH(), LETOF_VFTEMPFILESERVER()
+    + LETOF_VF*( [ nConnection, ] ... ) as OADS_F*(): optional connection first,
+      else the current one ( Leto_SetCurrentConnection() ); plain names, also
+      legacy "C:\app\data\x.dbf", are server names there, jailed into DataPath
+    + "letof<n>:" names for connection n; LETOF_VFTEMPFILE() creates at server
+  + tests/test_vf.prg
+  + tests/test_fhandle.prg
+  + tests/test_vfconn.prg
+    ; Linux: test_vf 73/73, test_vfconn 21/21, test_fhandle 12/12, tests/test_file.prg unchanged
+
 2026-12-16  Itamar Lins (itamarlins @ gmail.com)
   * include/letocl.h
   * source/client/letocl.c

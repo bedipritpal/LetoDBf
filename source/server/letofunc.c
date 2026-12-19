@@ -4070,6 +4070,8 @@ static void leto_ServerUnlock( PUSERSTRU pUStru, int iMilliSecs )
 }
 
 /* elch ToDo ? -- not in the very initial 3 s phase, when thread3 try to establish error socket */
+static void leto_VfCloseAll( PUSERSTRU pUStru );
+
 void leto_CloseUS( PUSERSTRU pUStru )
 {
    hb_threadEnterCriticalSection( &pUStru->pMutex );
@@ -4182,6 +4184,7 @@ void leto_CloseUS( PUSERSTRU pUStru )
       pUStru->pOpenHandles = NULL;
       pUStru->ulOpenHandles = 0;
    }
+   leto_VfCloseAll( pUStru );
 
    leto_varsown_release( pUStru );
 
@@ -4812,7 +4815,7 @@ static HB_ULONG leto_CryptText( PUSERSTRU pUStru, const char * pData, HB_ULONG u
          ulLen = 0;
       }
       else
-         ulBufLen = nDest + 21;  /* encrypt +8, zip-lengths +8, length +4, termination + 1  */
+         ulBufLen = nDest + 21 + ulPrelead;  /* encrypt +8, zip-lengths +8, length +4, termination + 1  */
    }
 #else
    fCompress = ( pUStru->iZipRecord < 1 && ulLen > LETO_ZIP_MINLENGTH ) ? HB_TRUE : HB_FALSE;
@@ -5575,7 +5578,7 @@ static HB_BOOL leto_DelHandle( PUSERSTRU pUStru, HB_MAXINT nHandle )
             if( ulPos + 1 < pUStru->ulOpenHandles )
             {
                memmove( pUStru->pOpenHandles + ulPos, pUStru->pOpenHandles + ulPos + 1,
-                        sizeof( HB_MAXINT ) * pUStru->ulOpenHandles - ( ulPos - 1 ) );
+                        sizeof( HB_MAXINT ) * ( pUStru->ulOpenHandles - ulPos - 1 ) );
             }
             if( --pUStru->ulOpenHandles )
                pUStru->pOpenHandles = ( HB_MAXINT * ) hb_xrealloc( pUStru->pOpenHandles, sizeof( HB_MAXINT ) * pUStru->ulOpenHandles );
@@ -5591,6 +5594,83 @@ static HB_BOOL leto_DelHandle( PUSERSTRU pUStru, HB_MAXINT nHandle )
    }
 
    return HB_FALSE;
+}
+
+static HB_BOOL leto_HasHandle( PUSERSTRU pUStru, HB_MAXINT nHandle )
+{
+   HB_ULONG ulPos;
+
+   if( pUStru && nHandle >= 0 )
+   {
+      for( ulPos = 0; ulPos < pUStru->ulOpenHandles; ulPos++ )
+      {
+         if( pUStru->pOpenHandles[ ulPos ] == nHandle )
+            return HB_TRUE;
+      }
+   }
+   return HB_FALSE;
+}
+
+/* Handle-checked forms of the Harbour low-level file functions for leto_udf().
+   The client sends these names, so a handle is used only when this connection
+   got it from Leto_FOpen()/ Leto_FCreate(), never another user's or the server's own. */
+static HB_BOOL leto_UdfHandleOk( void )
+{
+   if( s_bFileFunc && HB_ISNUM( 1 ) && leto_HasHandle( letoGetUStru(), hb_parnint( 1 ) ) )
+      return HB_TRUE;
+   hb_fsSetFError( 6 );  /* invalid handle */
+   return HB_FALSE;
+}
+
+HB_FUNC_EXTERN( FSEEK );
+HB_FUNC_EXTERN( FWRITE );
+HB_FUNC_EXTERN( FREADSTR );
+HB_FUNC_EXTERN( HB_FREADLEN );
+HB_FUNC_EXTERN( HB_FEOF );
+
+/* leto_udf() */
+HB_FUNC( LETO_FSEEK )
+{
+   if( leto_UdfHandleOk() )
+      HB_FUNC_EXEC( FSEEK );
+   else
+      hb_retni( -1 );
+}
+
+/* leto_udf() */
+HB_FUNC( LETO_FWRITE )
+{
+   if( leto_UdfHandleOk() )
+      HB_FUNC_EXEC( FWRITE );
+   else
+      hb_retni( 0 );
+}
+
+/* leto_udf() */
+HB_FUNC( LETO_FREADSTR )
+{
+   if( leto_UdfHandleOk() )
+      HB_FUNC_EXEC( FREADSTR );
+   else
+      hb_retc_null();
+}
+
+/* leto_udf() */
+HB_FUNC( LETO_FREADLEN )
+{
+   if( leto_UdfHandleOk() )
+      HB_FUNC_EXEC( HB_FREADLEN );
+   else
+      hb_retc_null();
+}
+
+/* leto_udf() */
+HB_FUNC( LETO_FEOF )
+{
+   if( leto_UdfHandleOk() )
+      HB_FUNC_EXEC( HB_FEOF );
+   else
+      hb_retl( HB_TRUE );
 }
 
 /* leto_udf() */
@@ -5735,6 +5815,518 @@ static void leto_FilePathClean( char * pFullPath )
    if( nS3 || ( nS2 == 2 && pFullPath[ 1 ] == ':' ) )
       memmove( pFullPath, pFullPath + nS2 + nS3, strlen( pFullPath ) - ( nS2 + nS3 ) + 1 );
 }
+
+/* LETOCMD_vf: server half of the LETOF_VF*() file driver ( client source/client/letovf.c ).
+ * Every name goes through leto_DataPath(), so it stays inside DataPath. Open files are
+ * owned by the connection: an id is only valid for the user that opened it, and all its
+ * files are closed when the user leaves. Harbour shares one PHB_FILE among all opens of
+ * the same file in this process, so the file position and the byte-range locks of each
+ * open are kept here per id, not in the shared PHB_FILE.
+ */
+#if ! defined( __HARBOUR30__ )
+
+typedef struct
+{
+   PHB_FILE     pFile;
+   HB_FOFFSET   nPos;          /* own position, the OS handle position is shared */
+   HB_FOFFSET * pLocks;        /* pairs of start, len held by this id */
+   HB_ULONG     ulLocks;
+} LETO_VFH;
+
+static LETO_VFH * leto_VfGet( PUSERSTRU pUStru, HB_ULONG ulId )
+{
+   if( ulId && ulId <= pUStru->ulVfFiles )
+      return ( LETO_VFH * ) pUStru->pVfFiles[ ulId - 1 ];
+   return NULL;
+}
+
+static HB_ULONG leto_VfAdd( PUSERSTRU pUStru, PHB_FILE pFile )
+{
+   HB_ULONG   ulPos;
+   LETO_VFH * pVf = ( LETO_VFH * ) hb_xgrabz( sizeof( LETO_VFH ) );
+
+   pVf->pFile = pFile;
+   for( ulPos = 0; ulPos < pUStru->ulVfFiles; ulPos++ )
+   {
+      if( ! pUStru->pVfFiles[ ulPos ] )
+         break;
+   }
+   if( ulPos == pUStru->ulVfFiles )
+   {
+      HB_ULONG ulNew = pUStru->ulVfFiles + 8;
+
+      if( pUStru->pVfFiles )
+         pUStru->pVfFiles = ( void ** ) hb_xrealloc( pUStru->pVfFiles, sizeof( void * ) * ulNew );
+      else
+         pUStru->pVfFiles = ( void ** ) hb_xgrab( sizeof( void * ) * ulNew );
+      memset( pUStru->pVfFiles + pUStru->ulVfFiles, 0, sizeof( void * ) * 8 );
+      pUStru->ulVfFiles = ulNew;
+   }
+   pUStru->pVfFiles[ ulPos ] = pVf;
+
+   return ulPos + 1;
+}
+
+static HB_ULONG leto_VfLockFind( LETO_VFH * pVf, HB_FOFFSET nStart, HB_FOFFSET nLen )
+{
+   HB_ULONG ul;
+
+   for( ul = 0; ul < pVf->ulLocks; ul++ )
+   {
+      HB_FOFFSET nS = pVf->pLocks[ ul * 2 ], nL = pVf->pLocks[ ul * 2 + 1 ];
+
+      if( nS == nStart && nL == nLen )
+         return ul + 1;
+   }
+   return 0;
+}
+
+static void leto_VfLockAdd( LETO_VFH * pVf, HB_FOFFSET nStart, HB_FOFFSET nLen )
+{
+   if( pVf->pLocks )
+      pVf->pLocks = ( HB_FOFFSET * ) hb_xrealloc( pVf->pLocks, sizeof( HB_FOFFSET ) * 2 * ( pVf->ulLocks + 1 ) );
+   else
+      pVf->pLocks = ( HB_FOFFSET * ) hb_xgrab( sizeof( HB_FOFFSET ) * 2 );
+   pVf->pLocks[ pVf->ulLocks * 2 ] = nStart;
+   pVf->pLocks[ pVf->ulLocks * 2 + 1 ] = nLen;
+   pVf->ulLocks++;
+}
+
+static void leto_VfLockDel( LETO_VFH * pVf, HB_ULONG ulPos )  /* ulPos 1-based */
+{
+   if( ulPos < pVf->ulLocks )
+      memmove( pVf->pLocks + ( ulPos - 1 ) * 2, pVf->pLocks + ulPos * 2,
+               sizeof( HB_FOFFSET ) * 2 * ( pVf->ulLocks - ulPos ) );
+   if( --pVf->ulLocks == 0 )
+   {
+      hb_xfree( pVf->pLocks );
+      pVf->pLocks = NULL;
+   }
+}
+
+static void leto_VfRelease( PUSERSTRU pUStru, HB_ULONG ulId )
+{
+   LETO_VFH * pVf = leto_VfGet( pUStru, ulId );
+
+   if( pVf )
+   {
+      while( pVf->ulLocks )
+      {
+         hb_fileLock( pVf->pFile, pVf->pLocks[ ( pVf->ulLocks - 1 ) * 2 ],
+                      pVf->pLocks[ ( pVf->ulLocks - 1 ) * 2 + 1 ], FL_UNLOCK );
+         leto_VfLockDel( pVf, pVf->ulLocks );
+      }
+      hb_fileClose( pVf->pFile );
+      hb_xfree( pVf );
+      pUStru->pVfFiles[ ulId - 1 ] = NULL;
+   }
+}
+
+static void leto_VfCloseAll( PUSERSTRU pUStru )
+{
+   if( pUStru->pVfFiles )
+   {
+      HB_ULONG ul;
+
+      for( ul = 1; ul <= pUStru->ulVfFiles; ul++ )
+         leto_VfRelease( pUStru, ul );
+      hb_xfree( pUStru->pVfFiles );
+      pUStru->pVfFiles = NULL;
+      pUStru->ulVfFiles = 0;
+   }
+}
+
+static HB_MAXINT leto_VfNum( const char * ptr )
+{
+   HB_MAXINT nVal = 0;
+   HB_BOOL   fNeg = ( *ptr == '-' );
+
+   if( fNeg )
+      ptr++;
+   while( *ptr >= '0' && *ptr <= '9' )
+      nVal = nVal * 10 + ( *ptr++ - '0' );
+
+   return fNeg ? -nVal : nVal;
+}
+
+static void leto_VfAnswer( PUSERSTRU pUStru, HB_ERRCODE uiErr, HB_MAXINT nA, HB_MAXINT nB, const char * pData, HB_ULONG ulLen )
+{
+   char     szHead[ 72 ];
+   HB_ULONG ulHead = ( HB_ULONG ) hb_snprintf( szHead, sizeof( szHead ), "+%u;%" PFHL "d;%" PFHL "d;", ( unsigned int ) uiErr, nA, nB );
+   HB_ULONG ulData = leto_CryptText( pUStru, pData, ulLen, ulHead );
+
+   memcpy( pUStru->pBufCrypt, szHead, ulHead );
+   leto_SendAnswer( pUStru, ( const char * ) pUStru->pBufCrypt, ulHead + ulData );
+   if( pUStru->ulBufCryptLen > LETO_SENDRECV_BUFFSIZE * 3 )
+   {
+      hb_xfree( pUStru->pBufCrypt );
+      pUStru->pBufCrypt = NULL;
+      pUStru->ulBufCryptLen = 0;
+   }
+}
+
+static void leto_VfFunc( PUSERSTRU pUStru, char * szData )
+{
+   char *       pField[ 7 ];
+   char *       ptr = szData;
+   char         szPath1[ HB_PATH_MAX ];
+   char         szPath2[ HB_PATH_MAX ];
+   const char * pPay = NULL;
+   HB_ULONG     ulPay = 0;
+   HB_MAXINT    nA, nB, nRes = 0, nRes2 = 0;
+   HB_ULONG     ulId;
+   HB_FATTR     nFlags;
+   HB_ERRCODE   uiErr = 0;
+   LETO_VFH *   pVf = NULL;
+   int          i, iOp;
+
+   for( i = 0; i < 7; i++ )
+   {
+      pField[ i ] = ptr;
+      if( ( ptr = strchr( ptr, ';' ) ) == NULL )
+      {
+         leto_VfAnswer( pUStru, 1, 0, 0, NULL, 0 );
+         return;
+      }
+      *ptr++ = '\0';
+   }
+   iOp = ( int ) leto_VfNum( pField[ 0 ] );
+   ulId = ( HB_ULONG ) leto_VfNum( pField[ 1 ] );
+   nA = leto_VfNum( pField[ 2 ] );
+   nB = leto_VfNum( pField[ 3 ] );
+   nFlags = ( HB_FATTR ) leto_VfNum( pField[ 4 ] );
+
+   if( ! s_bFileFunc )
+   {
+      leto_VfAnswer( pUStru, 100, 0, 0, NULL, 0 );
+      return;
+   }
+   if( iOp == LETOVF_WRITE || iOp == LETOVF_WRITEAT || iOp == LETOVF_TEMPFILE )
+      pPay = leto_DecryptText( pUStru, &ulPay, ptr );
+
+   szPath1[ 0 ] = szPath2[ 0 ] = '\0';
+   if( iOp < LETOVF_OPEN || iOp == LETOVF_OPEN || iOp == LETOVF_TEMPFILE )
+   {
+      /* names: empty or outside DataPath gives an empty path, which fails */
+      if( *pField[ 5 ] && ! leto_DataPath( pField[ 5 ], szPath1 ) )
+         uiErr = 5;
+      if( *pField[ 6 ] && iOp != LETOVF_DIRECTORY && iOp != LETOVF_TEMPFILE && ! leto_DataPath( pField[ 6 ], szPath2 ) )
+         uiErr = 5;
+      if( ! uiErr && ! szPath1[ 0 ] && iOp != LETOVF_DIRECTORY && iOp != LETOVF_TEMPFILE && iOp != LETOVF_DIRSPACE )
+         uiErr = 2;
+      if( ! uiErr && ! szPath2[ 0 ] && ( iOp == LETOVF_RENAME || iOp == LETOVF_COPY || iOp == LETOVF_LINK || iOp == LETOVF_LINKSYM ) )
+         uiErr = 2;
+      if( uiErr )
+      {
+         leto_VfAnswer( pUStru, uiErr, 0, 0, NULL, 0 );
+         return;
+      }
+   }
+   else if( ( pVf = leto_VfGet( pUStru, ulId ) ) == NULL )
+   {
+      leto_VfAnswer( pUStru, 6, -1, 0, NULL, 0 );  /* invalid handle */
+      return;
+   }
+
+   hb_fsSetError( 0 );
+   switch( iOp )
+   {
+      case LETOVF_EXISTS:
+         nRes = hb_fileExists( szPath1, NULL );
+         break;
+
+      case LETOVF_ERASE:
+         nRes = hb_fileDelete( szPath1 );
+         break;
+
+      case LETOVF_RENAME:
+         nRes = hb_fileRename( szPath1, szPath2 );
+         break;
+
+      case LETOVF_COPY:
+         nRes = hb_fileCopy( szPath1, szPath2 );
+         break;
+
+      case LETOVF_DIREXISTS:
+         nRes = hb_fileDirExists( szPath1 );
+         break;
+
+      case LETOVF_DIRMAKE:
+         nRes = hb_fileDirMake( szPath1 );
+         break;
+
+      case LETOVF_DIRREMOVE:
+         nRes = hb_fileDirRemove( szPath1 );
+         break;
+
+      case LETOVF_DIRSPACE:
+         nRes = ( HB_MAXINT ) hb_fileDirSpace( szPath1[ 0 ] ? szPath1 : s_pDataPath, ( HB_USHORT ) nFlags );
+         break;
+
+      case LETOVF_DIRECTORY:
+      {
+         PHB_ITEM pDir;
+         char *   pSer = NULL;
+         HB_SIZE  nSize = 0;
+
+         if( ! szPath1[ 0 ] )  /* whole DataPath */
+         {
+            hb_strncpy( szPath2, s_pDataPath ? s_pDataPath : "", HB_PATH_MAX - 3 );
+            i = ( int ) strlen( szPath2 );
+            if( i && szPath2[ i - 1 ] != '/' && szPath2[ i - 1 ] != '\\' )
+               szPath2[ i++ ] = DEF_SEP;
+            szPath2[ i++ ] = '*';
+            szPath2[ i ] = '\0';
+            hb_strncpy( szPath1, szPath2, HB_PATH_MAX - 1 );
+         }
+         pDir = hb_fileDirectory( szPath1, pField[ 6 ] );
+         uiErr = hb_fsError();
+         if( pDir )
+         {
+            pSer = hb_itemSerialize( pDir, 0, &nSize );
+            hb_itemRelease( pDir );
+         }
+         leto_VfAnswer( pUStru, uiErr, ( HB_MAXINT ) nSize, 0, pSer, ( HB_ULONG ) nSize );
+         if( pSer )
+            hb_xfree( pSer );
+         return;
+      }
+
+      case LETOVF_TIMEGET:
+      {
+         long lJulian = 0, lMillis = 0;
+
+         nRes = hb_fileTimeGet( szPath1, &lJulian, &lMillis );
+         uiErr = hb_fsError();
+         leto_VfAnswer( pUStru, uiErr, nRes ? lJulian : 0, nRes ? lMillis : 0, nRes ? "1" : "0", 1 );
+         return;
+      }
+
+      case LETOVF_TIMESET:
+         nRes = hb_fileTimeSet( szPath1, ( long ) nA, ( long ) nB );
+         break;
+
+      case LETOVF_ATTRGET:
+      {
+         HB_FATTR nAttr = 0;
+
+         nRes = hb_fileAttrGet( szPath1, &nAttr );
+         nRes2 = ( HB_MAXINT ) nAttr;
+         break;
+      }
+
+      case LETOVF_ATTRSET:
+         nRes = hb_fileAttrSet( szPath1, nFlags );
+         break;
+
+      case LETOVF_LINK:  /* existing, new */
+         nRes = hb_fileLink( szPath1, szPath2 );
+         break;
+
+      case LETOVF_LINKSYM:  /* target, new: the target is the jailed full path */
+         nRes = hb_fileLinkSym( szPath1, szPath2 );
+         break;
+
+      case LETOVF_LINKREAD:
+      {
+         char * szLink = hb_fileLinkRead( szPath1 );
+
+         uiErr = hb_fsError();
+         if( szLink )
+         {
+            if( s_pDataPath )
+               leto_FilePathClean( szLink );
+            leto_VfAnswer( pUStru, uiErr, 1, 0, szLink, ( HB_ULONG ) strlen( szLink ) );
+            hb_xfree( szLink );
+         }
+         else
+            leto_VfAnswer( pUStru, uiErr ? uiErr : 2, 0, 0, NULL, 0 );
+         return;
+      }
+
+      case LETOVF_OPEN:
+      {
+         PHB_FILE pFile = hb_fileExtOpen( szPath1, NULL, nFlags & ~( FXO_DEFAULTS | FXO_COPYNAME ), NULL, NULL );
+
+         uiErr = hb_fsError();
+         if( pFile )
+         {
+            nRes = ( HB_MAXINT ) leto_VfAdd( pUStru, pFile );
+            uiErr = 0;
+         }
+         else if( ! uiErr )
+            uiErr = 2;
+         leto_VfAnswer( pUStru, uiErr, nRes, 0, NULL, 0 );
+         return;
+      }
+
+      case LETOVF_TEMPFILE:  /* dir, prefix, payload ext, flags attr */
+      {
+         char     szName[ HB_PATH_MAX ];
+         char     szExt[ HB_MAX_FILE_EXT + 2 ];
+         PHB_FILE pFile;
+
+         if( ! szPath1[ 0 ] && s_pDataPath )
+            hb_strncpy( szPath1, s_pDataPath, HB_PATH_MAX - 1 );
+         if( ulPay >= sizeof( szExt ) || strchr( pField[ 6 ], '/' ) || strchr( pField[ 6 ], '\\' ) )
+         {
+            leto_VfAnswer( pUStru, 87, 0, 0, NULL, 0 );
+            return;
+         }
+         memcpy( szExt, pPay, ulPay );
+         szExt[ ulPay ] = '\0';
+         szName[ 0 ] = '\0';
+         pFile = hb_fileCreateTempEx( szName, szPath1[ 0 ] ? szPath1 : NULL, pField[ 6 ], ulPay ? szExt : NULL, nFlags );
+         uiErr = hb_fsError();
+         if( pFile )
+         {
+            PHB_FNAME pName = hb_fsFNameSplit( szName );
+
+            pName->szPath = NULL;
+            hb_fsFNameMerge( szPath2, pName );
+            hb_xfree( pName );
+            nRes = ( HB_MAXINT ) leto_VfAdd( pUStru, pFile );
+            leto_VfAnswer( pUStru, 0, nRes, 0, szPath2, ( HB_ULONG ) strlen( szPath2 ) );
+         }
+         else
+            leto_VfAnswer( pUStru, uiErr ? uiErr : 5, 0, 0, NULL, 0 );
+         return;
+      }
+
+      case LETOVF_CLOSE:
+         leto_VfRelease( pUStru, ulId );
+         nRes = 1;
+         break;
+
+      case LETOVF_LOCK:
+         if( ( ( int ) nFlags & FL_MASK ) == FL_UNLOCK )
+         {
+            HB_ULONG ulPos = leto_VfLockFind( pVf, nA, nB );
+
+            if( ulPos && hb_fileLock( pVf->pFile, nA, nB, FL_UNLOCK ) )
+            {
+               leto_VfLockDel( pVf, ulPos );
+               nRes = 1;
+            }
+            else if( ! ulPos )
+               uiErr = 33;
+         }
+         else
+         {
+            /* never block a server thread: the client repeats for FLX_WAIT */
+            nRes = hb_fileLock( pVf->pFile, nA, nB, ( int ) nFlags & ~FLX_WAIT );
+            if( nRes )
+               leto_VfLockAdd( pVf, nA, nB );
+         }
+         break;
+
+      case LETOVF_LOCKTEST:  /* as local: a lock of this server process gives its PID */
+         nRes = hb_fileLockTest( pVf->pFile, nA, nB, ( int ) nFlags );
+         break;
+
+      case LETOVF_READ:
+      case LETOVF_READAT:
+      {
+         HB_SIZE    nLen = nA < 0 ? 0 : ( nA > LETOVF_CHUNK_MAX ? LETOVF_CHUNK_MAX : ( HB_SIZE ) nA );
+         HB_FOFFSET nOff = iOp == LETOVF_READ ? pVf->nPos : ( HB_FOFFSET ) nB;
+         char *     pBuf = ( char * ) hb_xgrab( nLen + 1 );
+         HB_SIZE    nRead = nLen ? hb_fileReadAt( pVf->pFile, pBuf, nLen, nOff ) : 0;
+
+         uiErr = hb_fsError();
+         if( nRead == ( HB_SIZE ) FS_ERROR )
+            leto_VfAnswer( pUStru, uiErr, -1, 0, NULL, 0 );
+         else
+         {
+            if( iOp == LETOVF_READ )
+               pVf->nPos += nRead;
+            leto_VfAnswer( pUStru, uiErr, ( HB_MAXINT ) nRead, 0, pBuf, ( HB_ULONG ) nRead );
+         }
+         hb_xfree( pBuf );
+         return;
+      }
+
+      case LETOVF_WRITE:
+      case LETOVF_WRITEAT:
+      {
+         HB_FOFFSET nOff = iOp == LETOVF_WRITE ? pVf->nPos : ( HB_FOFFSET ) nB;
+         HB_SIZE    nDone;
+
+         if( ! pPay || ulPay > LETOVF_CHUNK_MAX )
+         {
+            leto_VfAnswer( pUStru, 87, -1, 0, NULL, 0 );
+            return;
+         }
+         if( ulPay == 0 && iOp == LETOVF_WRITE )  /* as FWrite( h, "" ): truncate here */
+            nDone = hb_fileTruncAt( pVf->pFile, nOff ) ? 0 : ( HB_SIZE ) FS_ERROR;
+         else
+            nDone = hb_fileWriteAt( pVf->pFile, pPay, ulPay, nOff );
+         if( nDone == ( HB_SIZE ) FS_ERROR )
+            nRes = -1;
+         else
+         {
+            nRes = ( HB_MAXINT ) nDone;
+            if( iOp == LETOVF_WRITE )
+               pVf->nPos += nDone;
+         }
+         break;
+      }
+
+      case LETOVF_SEEK:
+      {
+         HB_FOFFSET nBase = 0;
+
+         if( ( nFlags & 0x03 ) == FS_RELATIVE )
+            nBase = pVf->nPos;
+         else if( ( nFlags & 0x03 ) == FS_END )
+            nBase = hb_fileSize( pVf->pFile );
+         if( nBase + nA < 0 )
+            uiErr = 25;
+         else
+            pVf->nPos = nBase + nA;
+         nRes = pVf->nPos;
+         leto_VfAnswer( pUStru, uiErr, nRes, 0, NULL, 0 );
+         return;
+      }
+
+      case LETOVF_TRUNC:
+         nRes = hb_fileTruncAt( pVf->pFile, nA );
+         break;
+
+      case LETOVF_SIZE:
+         nRes = hb_fileSize( pVf->pFile );
+         break;
+
+      case LETOVF_EOF:
+         nRes = pVf->nPos >= hb_fileSize( pVf->pFile );
+         break;
+
+      case LETOVF_COMMIT:
+         hb_fileCommit( pVf->pFile );
+         nRes = 1;
+         break;
+
+      default:
+         leto_VfAnswer( pUStru, 1, 0, 0, NULL, 0 );
+         return;
+   }
+
+   leto_VfAnswer( pUStru, uiErr ? uiErr : hb_fsError(), nRes, nRes2, NULL, 0 );
+}
+
+#else
+
+static void leto_VfCloseAll( PUSERSTRU pUStru )
+{
+   HB_SYMBOL_UNUSED( pUStru );
+}
+
+static void leto_VfFunc( PUSERSTRU pUStru, char * szData )
+{
+   HB_SYMBOL_UNUSED( szData );
+   leto_SendAnswer( pUStru, "+1;0;0;\0\0\0\0", 11 );  /* not with Harbour 3.0 */
+}
+
+#endif
 
 static void leto_FileFunc( PUSERSTRU pUStru, char * szData )
 {
@@ -6056,7 +6648,7 @@ static void leto_FileFunc( PUSERSTRU pUStru, char * szData )
                   if( ! pDir )
                      pDir = hb_itemArrayNew( 0 );
 
-                  pParam = hb_itemSerialize( pDir, HB_SERIALIZE_NUMSIZE, &nSize );
+                  pParam = hb_itemSerialize( pDir, 0, &nSize );
                   ulLen = leto_CryptText( pUStru, pParam, nSize, 3 ) + 3;
                   pBuffer = ( char * ) pUStru->pBufCrypt;
                   memcpy( pBuffer, "+T;", 3 );
@@ -19132,6 +19724,7 @@ void leto_CommandSetInit( void )
    s_cmdSet[ LETOCMD_creat_i - LETOCMD_OFFSET ] = leto_CreateIndex;    /* leto_FreeArea() */
    s_cmdSet[ LETOCMD_drop    - LETOCMD_OFFSET ] = leto_Drop;           /* HB_GC_LOCKT() */
    s_cmdSet[ LETOCMD_exists  - LETOCMD_OFFSET ] = leto_Exists;
+   s_cmdSet[ LETOCMD_vf      - LETOCMD_OFFSET ] = leto_VfFunc;          /* LETOF_VF*() file driver */
    s_cmdSet[ LETOCMD_file    - LETOCMD_OFFSET ] = leto_FileFunc;       /* ToDo: verify if a HB_GC_LOCKO() is needed */
    s_cmdSet[ LETOCMD_intro   - LETOCMD_OFFSET ] = leto_Intro;
    s_cmdSet[ LETOCMD_mgmt    - LETOCMD_OFFSET ] = leto_Mgmt;

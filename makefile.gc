@@ -51,6 +51,7 @@ $(LETO_LIB_DIR)/librddleto.a : \
    $(OBJ_DIR)/leto1.o \
    $(OBJ_DIR)/letocl.o \
    $(OBJ_DIR)/letomgmn.o \
+   $(OBJ_DIR)/letovf.o \
    $(OBJ_DIR)/common_c.o \
    $(OBJ_DIR)/blowfish.o \
    $(OBJ_DIR)/PMurHash.o \
