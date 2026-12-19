@@ -1,0 +1,28 @@
+# LetoDBf Monitor (HwGUI)
+# Set HWGUI_DIR to the HwGUI checkout/install before building.
+
+-o../../bin/leto_monitor
+-n
+-w3
+-q0
+-es0
+-mt
+-strip
+-gui
+
+{!win}-static
+{win}-fullstatic
+{win}-lgdiplus
+{win}-DUNICODE
+
+-i${HWGUI_DIR}/include
+-L${HWGUI_DIR}/lib
+{win}${HWGUI_DIR}/hwgui.hbc
+{unix}${HWGUI_DIR}/hwguiGTK4.hbc
+
+-lhbxml
+-lprocmisc
+../../letodb.hbc
+
+monitor.prg
+{win}tray_win.c

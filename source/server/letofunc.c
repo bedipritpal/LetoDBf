@@ -115,7 +115,9 @@ static HB_USHORT s_uiLockExtended = HB_FALSE;  /* default versus extended mode (
 static HB_BOOL   s_bUdfEnabled = HB_FALSE;
 static HB_USHORT s_uiCacheRecords = 10;
 static HB_BOOL   s_bOptimize = HB_TRUE;
+#ifdef __BM
 static HB_BOOL   s_bForceOpt = HB_FALSE;
+#endif
 static int       s_iAutOrder = 0;
 static HB_USHORT s_uiMemoType = 0;
 static HB_USHORT s_uiMemoBlocksize = 0;
@@ -1802,8 +1804,10 @@ HB_FUNC( LETO_SETAPPOPTIONS )  /* during server startup */
          s_uiMemoType = DB_MEMO_FPT;
    }
 
+#ifdef __BM
    if( HB_ISLOG( 21 ) )
       s_bForceOpt = hb_parl( 21 );
+#endif
    if( HB_ISNUM( 22 ) )
       s_uiLockExtended = ( HB_USHORT ) hb_parni( 22 );
    if( HB_ISLOG( 23 ) )

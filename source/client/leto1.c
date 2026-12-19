@@ -11581,10 +11581,19 @@ static void hb_letoRddInit( void * cargo )
       hb_errInternal( HB_EI_RDDINVALID, NULL, NULL, NULL );
 }
 
+#if defined( __clang__ )
+/* hbinit.h's GNU startup macro assigns its local symbols pointer from the
+ * returned symbol table, but does not otherwise read it. */
+   #pragma clang diagnostic push
+   #pragma clang diagnostic ignored "-Wunused-but-set-variable"
+#endif
 HB_INIT_SYMBOLS_BEGIN( leto1__InitSymbols )
 { "LETORDD",           { HB_FS_PUBLIC | HB_FS_LOCAL }, { HB_FUNCNAME( LETORDD ) }, NULL },
 { "LETO_GETFUNCTABLE", { HB_FS_PUBLIC | HB_FS_LOCAL }, { HB_FUNCNAME( LETO_GETFUNCTABLE ) }, NULL },
 HB_INIT_SYMBOLS_END( leto1__InitSymbols )
+#if defined( __clang__ )
+   #pragma clang diagnostic pop
+#endif
 
 HB_CALL_ON_STARTUP_BEGIN( _hb_leto_rdd_init_ )
    hb_vmAtInit( hb_letoRddInit, NULL );

@@ -1,0 +1,26 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "LetoDBf" }],
+        "Category": "System Information",
+        "Description": "Taxas de download e upload do servidor LetoDBf",
+        "Description[en]": "Download and upload traffic for a LetoDBf server",
+        "Description[fr]": "Trafic entrant et sortant d’un serveur LetoDBf",
+        "Description[es]": "Tráfico de descarga y subida de un servidor LetoDBf",
+        "Description[it]": "Traffico in entrata e in uscita da un server LetoDBf",
+        "Description[hi]": "LetoDBf सर्वर का डाउनलोड और अपलोड ट्रैफ़िक",
+        "Description[ru]": "Входящий и исходящий трафик сервера LetoDBf",
+        "Description[zh_CN]": "LetoDBf 服务器的下载和上传流量",
+        "Icon": "network-transmit-receive",
+        "Id": "org.letodb.monitor",
+        "Name": "Monitor LetoDBf",
+        "Name[en]": "LetoDBf Monitor",
+        "Name[fr]": "Moniteur LetoDBf",
+        "Name[es]": "Monitor LetoDBf",
+        "Name[it]": "Monitor LetoDBf",
+        "Name[hi]": "LetoDBf मॉनिटर",
+        "Name[ru]": "Монитор LetoDBf",
+        "Name[zh_CN]": "LetoDBf 流量监视器"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
