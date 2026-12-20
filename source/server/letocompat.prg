@@ -280,18 +280,18 @@ STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPat
          RETURN s_ZipNil( "zip: bad file name" )
       ENDIF
       IF "?" $ cFN .OR. "*" $ cFN
-         IF Empty( cFull := s_Full( cDir, hb_FNameDir( cFN ) ) )
+         IF Empty( cFull := s_Src( cDir, hb_FNameDir( cFN ) ) )
             RETURN s_ZipNil( "zip: path outside data directory: " + cFN )
          ENDIF
          FOR EACH aFile IN hb_vfDirectory( cFull + hb_FNameNameExt( cFN ) )
-            s_ZipAdd( aList, aFull, hb_FNameDir( cFN ) + aFile[ 1 ], cFull + aFile[ 1 ], acExclude, lWithPath, cOut )
+            s_ZipAdd( aList, aFull, cDir, cFull + aFile[ 1 ], acExclude, lWithPath, cOut )
          NEXT
-      ELSEIF Empty( cFull := s_Full( cDir, cFN ) )
+      ELSEIF Empty( cFull := s_Src( cDir, cFN ) )
          RETURN s_ZipNil( "zip: path outside data directory: " + cFN )
       ELSEIF ! hb_vfExists( cFull )
          RETURN s_ZipNil( "zip: source not found: " + cFN )
       ELSE
-         s_ZipAdd( aList, aFull, cFN, cFull, acExclude, lWithPath, cOut )
+         s_ZipAdd( aList, aFull, cDir, cFull, acExclude, lWithPath, cOut )
       ENDIF
    NEXT
    IF Empty( aList )
@@ -430,14 +430,15 @@ STATIC FUNCTION s_ZipCrc( nH, nSize, nCRC, cBuf, nStart )
 
    RETURN iif( FError() != 0, -1, nRead )
 
-STATIC PROCEDURE s_ZipAdd( aList, aFull, cName, cFull, acExclude, lWithPath, cSkip )
+/* entry name: bare name, or with lWithPath the path below cDir ( bare name for a file outside cDir ) */
+STATIC PROCEDURE s_ZipAdd( aList, aFull, cDir, cFull, acExclude, lWithPath, cSkip )
 
-   LOCAL cEntry := iif( lWithPath, StrTran( cName, "\", "/" ), hb_FNameNameExt( cName ) )
+   LOCAL cName := hb_FNameNameExt( cFull ), cEntry := cName
 
-   DO WHILE Left( cEntry, 1 ) == "/"
-      cEntry := SubStr( cEntry, 2 )
-   ENDDO
-   IF AScan( acExclude, {| x | HB_ISSTRING( x ) .AND. hb_FileMatch( hb_FNameNameExt( cName ), x ) } ) == 0 .AND. ;
+   IF lWithPath .AND. hb_FileMatch( Left( cFull, Len( cDir ) ), cDir )
+      cEntry := StrTran( SubStr( cFull, Len( cDir ) + 1 ), "\", "/" )
+   ENDIF
+   IF AScan( acExclude, {| x | HB_ISSTRING( x ) .AND. hb_FileMatch( cName, x ) } ) == 0 .AND. ;
       AScan( aFull, {| x | hb_FileMatch( x, cFull ) } ) == 0 .AND. ;
       ( cSkip == NIL .OR. ! ( hb_FileMatch( cFull, cSkip ) .OR. hb_FileMatch( cFull, cSkip + ".letotmp" ) ) )
       AAdd( aList, cEntry )
@@ -623,6 +624,21 @@ STATIC FUNCTION s_Full( cDir, cName )
    ENDIF
 
    RETURN iif( hb_FileMatch( Left( cFull, Len( cDir ) ), cDir ) .AND. Len( cFull ) >= Len( cDir ), cFull, "" )
+
+/* source name for zip: relative to cDir, or a full name ( "C:\data\x.dbf", "\data\x.dbf" ) mapped
+   into DataPath like table names, as OAds_Zip() accepts; "" when outside */
+STATIC FUNCTION s_Src( cDir, cName )
+
+   LOCAL cFull
+
+   IF ! Empty( cName ) .AND. ( SubStr( cName, 2, 1 ) == ":" .OR. Left( cName, 1 ) $ "/\" )
+      IF Empty( cFull := leto_ZipPath( cName ) )
+         RETURN ""
+      ENDIF
+      RETURN iif( Right( cName, 1 ) $ "/\", hb_DirSepAdd( cFull ), cFull )
+   ENDIF
+
+   RETURN s_Full( cDir, cName )
 
 /* no drive, no .. segment */
 STATIC FUNCTION s_NameOk( c )

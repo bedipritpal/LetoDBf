@@ -108,6 +108,12 @@ PROCEDURE Main( cAddr )
    Check( "LETOF_ZIPFILELIST verbose row", HB_ISARRAY( xRet ) .AND. Len( xRet ) == 1 .AND. Len( xRet[ 1 ] ) == 11 .AND. ;
           xRet[ 1, 1 ] == "note.txt" .AND. xRet[ 1, 2 ] >= 3000 .AND. xRet[ 1, 6 ] == Date() .AND. Len( xRet[ 1, 8 ] ) == 8, xRet )
    Check( "LETOF_ZIPFILECOUNT missing archive is 0", LETOF_ZIPFILECOUNT( "nothere.zip" ) == 0 )
+   /* Vouch's call shape: full source names, cZipDir from hb_FNameSplit() with drive and trailing slash, NIL password */
+   xRet := LETO_ZIP( "C:\zsrc", { "C:\zsrc\cust.dbf", "\zsrc\note.txt", "c:\zsrc\sub\deep.txt" }, "c:\creative.bkp\", "full.zip", -1, .F., NIL, , .T. )
+   Check( "LETO_ZIP with full names, drive zip dir", HB_ISARRAY( xRet ) .AND. xRet[ 1 ] == 3 .AND. xRet[ 4 ] == "creative.bkp/full.zip", ;
+          iif( HB_ISARRAY( xRet ), xRet, LETO_ZIPERROR() ) )
+   xRet := LETO_ZIPFILELIST( "creative.bkp/full.zip" )
+   Check( "  entries relative to the source dir", HB_ISARRAY( xRet ) .AND. AScan( xRet, "sub/deep.txt" ) > 0 .AND. AScan( xRet, "cust.dbf" ) > 0, xRet )
    Check( "archive folder outside DataPath fails", LETOF_ZIP( "zsrc", { "note.txt" }, "../..", "x.zip" ) == NIL )
    xRet := LETOF_UNZIP( "zun", "nightly_" + cDay + ".zip" )
    Check( "LETOF_UNZIP bare name from backup/", HB_ISARRAY( xRet ) .AND. xRet[ 1 ] == 3, iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )
