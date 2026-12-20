@@ -12,7 +12,7 @@
       for leto_Udf(): they accept only a handle the connection got from
       Leto_FOpen()/ Leto_FCreate(), the client and letofile.ch now call these
       instead of plain FSeek(), FWrite(), FReadStr(), HB_FReadLen(), HB_FEof()
-    + LETOCMD_vf ( 'G' ): server half of the LETOF_VF*() file driver; names stay
+    + LETOCMD_vf ( 'H' ): server half of the LETOF_VF*() file driver; names stay
       inside DataPath, ids belong to the connection, own position and lock list
       per id, all closed and unlocked at disconnect, gated by EnableFileFunc
   * include/cmdleto.h

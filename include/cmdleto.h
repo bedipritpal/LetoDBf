@@ -60,7 +60,7 @@
 /* without ulAreaID    */
 /* reserved for @A - Z */
 /* 0x40-0x5A // 64-90  */
-/* FREE:   H  @        */
+/* FREE:   G  @        */
 /* 'S' is PRESEVED !   */
 
 #define LETOCMD_admin      'A'
@@ -69,7 +69,7 @@
 #define LETOCMD_drop       'D'
 #define LETOCMD_exists     'E'
 #define LETOCMD_file       'F'
-#define LETOCMD_vf         'G' // hb_vf* file driver for LETOF_VF*()
+#define LETOCMD_vf         'H' // hb_vf* file driver for LETOF_VF*()
 #define LETOCMD_open_i     'I'
 #define LETOCMD_intro      'J'
 #define LETOCMD_udf_rel    'K'
@@ -138,7 +138,7 @@
 #define LETOSUB_del        'r'
 #define LETOSUB_list       'l'
 
-/* LETOCMD_vf operations, request: G;op;id;a;b;flags;path1;path2;<crypted payload> */
+/* LETOCMD_vf operations, request: H;op;id;a;b;flags;path1;path2;<crypted payload> */
 /* answer: +error;a;b;<crypted payload>                                            */
 #define LETOVF_EXISTS      1
 #define LETOVF_ERASE       2
