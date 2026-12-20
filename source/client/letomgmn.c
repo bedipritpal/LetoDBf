@@ -3582,7 +3582,8 @@ static void LETO_PROCESSRUN_impl( void )
  * LETOF_ZIPERROR( [ nConnection ] ) --> why the last call failed, "" after success
  * nConnection is the number leto_Connect() returned; left out, the current connection is used.
  * The archive stays at the server: empty cZipDir puts it into <DataPath>/backup/ as <name>_YYYYMMDD.zip.
- * LETO_ZIP(), LETO_UNZIP() and LETO_ZIPERROR() are the same functions.
+ * LETOF_ZIPFILECOUNT( [ nConnection, ] cZip ) and LETOF_ZIPFILELIST( [ nConnection, ] cZip [, lVerbose ] ) list an archive.
+ * LETO_ZIP(), LETO_UNZIP(), LETO_ZIPERROR(), LETO_ZIPFILECOUNT() and LETO_ZIPFILELIST() are the same functions.
  */
 static LETOCONNECTION * letoZip_conn( int * piFirst )
 {
@@ -3700,6 +3701,62 @@ static void LETOF_ZIPERROR_impl( void )
    hb_itemRelease( pParams );
 }
 
+/* LETOF_ZIPFILELIST( [ nConnection, ] cZip [, lVerbose ] ) --> aFiles, {} on error, as OAds_ZipFileList():
+   names as stored, or with lVerbose rows of
+   { cName, nSize, nMethod, nCompSize, nRatio, dDate, cTime, cCRC, nInternalAttr, lCrypted, cComment } */
+static void letoZip_list( HB_BOOL fCount )
+{
+   int              iFirst;
+   LETOCONNECTION * pConnection = letoZip_conn( &iFirst );
+   PHB_ITEM         pParams;
+
+   if( ! HB_ISCHAR( iFirst ) || ! pConnection )
+   {
+      if( fCount )
+         hb_retni( 0 );
+      else
+         hb_reta( 0 );
+      return;
+   }
+   pParams = hb_itemArrayNew( 2 );
+   hb_arraySetC( pParams, 1, hb_parc( iFirst ) );
+   hb_arraySetL( pParams, 2, fCount ? HB_FALSE : hb_parl( iFirst + 1 ) );
+   if( ! LetoUdf( pConnection, NULL, HB_FALSE, "LETO_ZIPLIST", &pParams ) || ! HB_IS_ARRAY( pParams ) )
+      hb_arrayNew( pParams, 0 );
+   if( fCount )
+      hb_retns( hb_arrayLen( pParams ) );
+   else
+      hb_itemReturn( pParams );
+   hb_itemRelease( pParams );
+}
+
+static void LETOF_ZIPFILELIST_impl( void );
+HB_FUNC( LETOF_ZIPFILELIST )
+{
+   leto_mtxLock();
+   LETOF_ZIPFILELIST_impl();
+   leto_TraceFn( "letof_zipfilelist" );
+   leto_mtxUnlock();
+}
+static void LETOF_ZIPFILELIST_impl( void )
+{
+   letoZip_list( HB_FALSE );
+}
+
+/* LETOF_ZIPFILECOUNT( [ nConnection, ] cZip ) --> nFiles, 0 on error, as OAds_ZipFileCount() */
+static void LETOF_ZIPFILECOUNT_impl( void );
+HB_FUNC( LETOF_ZIPFILECOUNT )
+{
+   leto_mtxLock();
+   LETOF_ZIPFILECOUNT_impl();
+   leto_TraceFn( "letof_zipfilecount" );
+   leto_mtxUnlock();
+}
+static void LETOF_ZIPFILECOUNT_impl( void )
+{
+   letoZip_list( HB_TRUE );
+}
+
 /* the same functions under LETO_ names: LETO_ZIP(), LETO_UNZIP(), LETO_ZIPERROR() at the client
    ( the server's own leto_Zip()/ leto_UnZip(), reached with leto_UDF(), are LetoDB's string form ) */
 HB_FUNC( LETO_ZIP )
@@ -3715,6 +3772,16 @@ HB_FUNC( LETO_UNZIP )
 HB_FUNC( LETO_ZIPERROR )
 {
    HB_FUNC_EXEC( LETOF_ZIPERROR );
+}
+
+HB_FUNC( LETO_ZIPFILELIST )
+{
+   HB_FUNC_EXEC( LETOF_ZIPFILELIST );
+}
+
+HB_FUNC( LETO_ZIPFILECOUNT )
+{
+   HB_FUNC_EXEC( LETOF_ZIPFILECOUNT );
 }
 
 /* Leto_FTS( [ cSearch[, lCaseInsensitive, [ lNoMemos ] ] ] ) */

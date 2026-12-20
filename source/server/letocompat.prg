@@ -152,22 +152,14 @@ FUNCTION leto_ZipFiles( cSrcDir, acFiles, cZipDir, cZipName, nLevel, lOverwrite,
 
 FUNCTION leto_UnZipFiles( cDir, cZip, cPassword, lOverwrite, lWithPath )
 
-   LOCAL cRoot := hb_DirSepAdd( leto_GetAppOptions( 1 ) ), cArchive, cDest := "", aRet
+   LOCAL cArchive, cDest := "", aRet
 
    s_ZipSetError( "" )
-   IF ! HB_ISSTRING( cZip ) .OR. Empty( cZip )
-      RETURN s_ZipNil( "unzip: bad archive name" )
-   ENDIF
    IF HB_ISSTRING( cDir ) .AND. ! Empty( cDir ) .AND. Empty( cDest := s_Dir( cDir ) )
       RETURN s_ZipNil( "unzip: path outside data directory: " + cDir )
    ENDIF
-   IF ! ( "/" $ cZip .OR. "\" $ cZip .OR. ":" $ cZip ) .AND. hb_vfExists( cRoot + "backup" + hb_ps() + cZip )
-      cArchive := cRoot + "backup" + hb_ps() + cZip
-   ELSEIF Empty( cArchive := leto_ZipPath( cZip ) )
-      RETURN s_ZipNil( "unzip: path outside data directory: " + cZip )
-   ENDIF
-   IF ! hb_vfExists( cArchive )
-      RETURN s_ZipNil( "unzip: archive not found: " + cZip )
+   IF Empty( cArchive := s_ZipArchive( cZip, "unzip" ) )
+      RETURN NIL
    ENDIF
    IF Empty( cDest )
       cDest := hb_FNameDir( cArchive )
@@ -177,6 +169,63 @@ FUNCTION leto_UnZipFiles( cDir, cZip, cPassword, lOverwrite, lWithPath )
    ENDIF
 
    RETURN { aRet[ 1 ], aRet[ 2 ], hb_vfSize( cArchive ) }
+
+/*
+ * leto_ZipList( cZip [, lVerbose ] ) --> aFiles, {} on error; called by LETOF_ZIPFILELIST()/ LETOF_ZIPFILECOUNT()
+ * as OpenADS OAds_ZipFileList(): names as stored, or with lVerbose rows of
+ * { cName, nSize, nMethod, nCompSize, nRatio, dDate, cTime, cCRC, nInternalAttr, lCrypted, cComment }.
+ * cZip resolves like leto_UnZipFiles(); needs no password.
+ */
+FUNCTION leto_ZipList( cZip, lVerbose )
+
+   LOCAL aRet := {}, cArchive, hUnzip, nErr, cName, tDate, cTime, nIntAttr, nMethod, nSize, nComp, lCrypted, cComment, nCRC
+
+   s_ZipSetError( "" )
+   hb_default( @lVerbose, .F. )
+   IF ! Empty( cArchive := s_ZipArchive( cZip, "ziplist" ) )
+      IF Empty( hUnzip := hb_unzipOpen( cArchive ) )
+         s_ZipFail( "ziplist: not a zip archive: " + cZip )
+      ELSE
+         nErr := hb_unzipFileFirst( hUnzip )
+         DO WHILE nErr == 0 .AND. Len( aRet ) < ZIP_MAXENTRIES
+            cName := ""
+            cComment := ""
+            hb_unzipFileInfo( hUnzip, @cName, @tDate, @cTime, @nIntAttr,, @nMethod, @nSize, @nComp, @lCrypted, @cComment, @nCRC )
+            IF lVerbose
+               AAdd( aRet, { cName, nSize, nMethod, nComp, iif( nSize > 0, Round( nComp * 100 / nSize, 0 ), 0 ), ;
+                             hb_TToD( tDate ), cTime, hb_NumToHex( nCRC, 8 ), nIntAttr, lCrypted, hb_defaultValue( cComment, "" ) } )
+            ELSE
+               AAdd( aRet, cName )
+            ENDIF
+            nErr := hb_unzipFileNext( hUnzip )
+         ENDDO
+         hb_unzipClose( hUnzip )
+      ENDIF
+   ENDIF
+
+   RETURN aRet
+
+/* archive name --> full name: a bare name is looked up in <DataPath>/backup/ first; "" on failure */
+STATIC FUNCTION s_ZipArchive( cZip, cWhat )
+
+   LOCAL cRoot := hb_DirSepAdd( leto_GetAppOptions( 1 ) ), cArchive
+
+   IF ! HB_ISSTRING( cZip ) .OR. Empty( cZip )
+      s_ZipFail( cWhat + ": bad archive name" )
+      RETURN ""
+   ENDIF
+   IF ! ( "/" $ cZip .OR. "\" $ cZip .OR. ":" $ cZip ) .AND. hb_vfExists( cRoot + "backup" + hb_ps() + cZip )
+      cArchive := cRoot + "backup" + hb_ps() + cZip
+   ELSEIF Empty( cArchive := leto_ZipPath( cZip ) )
+      s_ZipFail( cWhat + ": path outside data directory: " + cZip )
+      RETURN ""
+   ENDIF
+   IF ! hb_vfExists( cArchive )
+      s_ZipFail( cWhat + ": archive not found: " + cZip )
+      RETURN ""
+   ENDIF
+
+   RETURN cArchive
 
 /* full name --> relative to DataPath, "/" separated */
 STATIC FUNCTION s_Rel( cFull )
