@@ -73,6 +73,8 @@ FUNCTION leto_Zip( ... )
    ENDIF
    ASize( aParams, 7 )
 
+   s_ZipSetError( "" )
+
    RETURN s_Zip( aParams[ 1 ], aParams[ 2 ], aParams[ 3 ], aParams[ 5 ], aParams[ 6 ], aParams[ 7 ] )
 
 FUNCTION leto_UnZip( ... )
@@ -96,6 +98,97 @@ FUNCTION leto_ZipError()
 
    RETURN iif( aErr[ 1 ] == hb_threadID(), aErr[ 2 ], "" )
 
+/*
+ * Server-side archives, called by the client functions LETOF_ZIP() and LETOF_UNZIP(),
+ * same arguments and results as OpenADS OAds_Zip()/ OAds_UnZip():
+ * leto_ZipFiles( cSrcDir, acFiles, cZipDir, cZipName, nLevel, lOverwrite, cPassword, acExclude, lWithPath )
+ *    --> { nFiles, nBytes, nArchiveBytes, cArchive } | NIL
+ *    empty cZipDir (and no folder in cZipName): <DataPath>/backup/<name>_YYYYMMDD.zip,
+ *    else <DataPath>/<cZipDir>/<cZipName> as given; cArchive is relative to DataPath.
+ *    An existing archive fails unless lOverwrite.
+ * leto_UnZipFiles( cDir, cZip, cPassword, lOverwrite, lWithPath ) --> { nFiles, nBytes, nArchiveBytes } | NIL
+ *    a bare cZip is looked up in <DataPath>/backup/ first; empty cDir extracts next to the archive.
+ */
+FUNCTION leto_ZipFiles( cSrcDir, acFiles, cZipDir, cZipName, nLevel, lOverwrite, cPassword, acExclude, lWithPath )
+
+   LOCAL cRoot := hb_DirSepAdd( leto_GetAppOptions( 1 ) ), cDir, cBase, nPos, cArchive, aRet
+
+   s_ZipSetError( "" )
+   hb_default( @lOverwrite, .F. )
+   IF ! HB_ISSTRING( cSrcDir ) .OR. ! HB_ISSTRING( cZipDir ) .OR. ! HB_ISSTRING( cZipName )
+      RETURN s_ZipNil( "zip: bad arguments" )
+   ENDIF
+   cZipName := StrTran( cZipName, "\", "/" )
+   cBase := cZipName
+   IF ( nPos := RAt( "/", cZipName ) ) > 0
+      cZipDir := hb_DirSepAdd( cZipDir ) + Left( cZipName, nPos - 1 )
+      cBase := SubStr( cZipName, nPos + 1 )
+   ENDIF
+   IF Empty( cBase ) .OR. cBase == "." .OR. cBase == ".." .OR. ":" $ cBase
+      RETURN s_ZipNil( "zip: bad archive name" )
+   ENDIF
+   IF Empty( cZipDir )
+      /* dated backup repository, name minted here */
+      IF Lower( Right( cBase, 4 ) ) == ".zip" .AND. Len( cBase ) > 4
+         cBase := hb_StrShrink( cBase, 4 )
+      ENDIF
+      cDir := cRoot + "backup" + hb_ps()
+      cBase += "_" + DToS( Date() ) + ".zip"
+   ELSEIF Empty( cDir := s_Dir( cZipDir ) )
+      RETURN s_ZipNil( "zip: path outside data directory: " + cZipDir )
+   ENDIF
+   IF ! hb_DirExists( cDir ) .AND. ! hb_DirBuild( cDir )
+      RETURN s_ZipNil( "zip: cannot create archive dir: " + cDir )
+   ENDIF
+   cArchive := cDir + cBase
+   IF ! lOverwrite .AND. hb_vfExists( cArchive )
+      RETURN s_ZipNil( "zip: archive exists (overwrite off): " + s_Rel( cArchive ) )
+   ENDIF
+   IF ( aRet := s_Zip( cSrcDir, acFiles, nLevel, cPassword, acExclude, lWithPath, cArchive ) ) == NIL
+      RETURN NIL
+   ENDIF
+
+   RETURN { aRet[ 1 ], aRet[ 2 ], hb_vfSize( cArchive ), s_Rel( cArchive ) }
+
+FUNCTION leto_UnZipFiles( cDir, cZip, cPassword, lOverwrite, lWithPath )
+
+   LOCAL cRoot := hb_DirSepAdd( leto_GetAppOptions( 1 ) ), cArchive, cDest := "", aRet
+
+   s_ZipSetError( "" )
+   IF ! HB_ISSTRING( cZip ) .OR. Empty( cZip )
+      RETURN s_ZipNil( "unzip: bad archive name" )
+   ENDIF
+   IF HB_ISSTRING( cDir ) .AND. ! Empty( cDir ) .AND. Empty( cDest := s_Dir( cDir ) )
+      RETURN s_ZipNil( "unzip: path outside data directory: " + cDir )
+   ENDIF
+   IF ! ( "/" $ cZip .OR. "\" $ cZip .OR. ":" $ cZip ) .AND. hb_vfExists( cRoot + "backup" + hb_ps() + cZip )
+      cArchive := cRoot + "backup" + hb_ps() + cZip
+   ELSEIF Empty( cArchive := leto_ZipPath( cZip ) )
+      RETURN s_ZipNil( "unzip: path outside data directory: " + cZip )
+   ENDIF
+   IF ! hb_vfExists( cArchive )
+      RETURN s_ZipNil( "unzip: archive not found: " + cZip )
+   ENDIF
+   IF Empty( cDest )
+      cDest := hb_FNameDir( cArchive )
+   ENDIF
+   IF ( aRet := s_UnZipFile( cDest, cArchive, cPassword, lOverwrite, lWithPath ) ) == NIL
+      RETURN NIL
+   ENDIF
+
+   RETURN { aRet[ 1 ], aRet[ 2 ], hb_vfSize( cArchive ) }
+
+/* full name --> relative to DataPath, "/" separated */
+STATIC FUNCTION s_Rel( cFull )
+
+   LOCAL cRoot := hb_DirSepAdd( leto_GetAppOptions( 1 ) )
+
+   IF hb_FileMatch( Left( cFull, Len( cRoot ) ), cRoot )
+      cFull := SubStr( cFull, Len( cRoot ) + 1 )
+   ENDIF
+
+   RETURN StrTran( cFull, "\", "/" )
+
 STATIC PROCEDURE s_ZipSetError( cMessage )
 
    hb_mutexLock( s_mtxZip )
@@ -104,12 +197,13 @@ STATIC PROCEDURE s_ZipSetError( cMessage )
 
    RETURN
 
-STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPath )
+/* cOut NIL: archive in a temporary file, returned as string;
+   cOut a full name: archive written there, { nFiles, nBytes } returned */
+STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPath, cOut )
 
    LOCAL cDir, cFN, aFile, aList := {}, aFull := {}, cFull, cZip, cTmp, hZip, nH
    LOCAL nBytes := 0, nStart := hb_MilliSeconds(), lOk, cEntry, tDate, nAttr, nCRC, nSize, nRead, nLen, cBuf
 
-   s_ZipSetError( "" )
    hb_default( @nLevel, 6 )
    hb_default( @lWithPath, .F. )
    IF HB_ISSTRING( acFiles )
@@ -141,14 +235,14 @@ STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPat
             RETURN s_ZipNil( "zip: path outside data directory: " + cFN )
          ENDIF
          FOR EACH aFile IN hb_vfDirectory( cFull + hb_FNameNameExt( cFN ) )
-            s_ZipAdd( aList, aFull, hb_FNameDir( cFN ) + aFile[ 1 ], cFull + aFile[ 1 ], acExclude, lWithPath )
+            s_ZipAdd( aList, aFull, hb_FNameDir( cFN ) + aFile[ 1 ], cFull + aFile[ 1 ], acExclude, lWithPath, cOut )
          NEXT
       ELSEIF Empty( cFull := s_Full( cDir, cFN ) )
          RETURN s_ZipNil( "zip: path outside data directory: " + cFN )
       ELSEIF ! hb_vfExists( cFull )
          RETURN s_ZipNil( "zip: source not found: " + cFN )
       ELSE
-         s_ZipAdd( aList, aFull, cFN, cFull, acExclude, lWithPath )
+         s_ZipAdd( aList, aFull, cFN, cFull, acExclude, lWithPath, cOut )
       ENDIF
    NEXT
    IF Empty( aList )
@@ -171,7 +265,11 @@ STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPat
       RETURN s_ZipNil( "zip: flush of an open table failed" )
    ENDIF
 
-   nH := hb_FTempCreateEx( @cTmp, hb_DirTemp(), "letozip", ".zip" )
+   IF cOut == NIL
+      nH := hb_FTempCreateEx( @cTmp, hb_DirTemp(), "letozip", ".zip" )
+   ELSE
+      nH := FCreate( cTmp := cOut + ".letotmp" )
+   ENDIF
    IF nH == F_ERROR
       RETURN s_ZipNil( "zip: cannot create temporary archive" )
    ENDIF
@@ -245,7 +343,16 @@ STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPat
    IF hb_zipClose( hZip ) != 0 .AND. lOk
       lOk := s_ZipFail( "zip: cannot finalize archive" )
    ENDIF
-   IF lOk
+   IF lOk .AND. cOut != NIL
+      /* publish the complete archive under its name */
+      IF hb_vfExists( cOut ) .AND. FErase( cOut ) == F_ERROR
+         s_ZipFail( "zip: cannot replace archive: " + cOut )
+      ELSEIF FRename( cTmp, cOut ) == F_ERROR
+         s_ZipFail( "zip: cannot write archive: " + cOut )
+      ELSE
+         cZip := { Len( aList ), nBytes }
+      ENDIF
+   ELSEIF lOk
       cZip := hb_MemoRead( cTmp )
       IF Empty( cZip )
          cZip := NIL
@@ -274,7 +381,7 @@ STATIC FUNCTION s_ZipCrc( nH, nSize, nCRC, cBuf, nStart )
 
    RETURN iif( FError() != 0, -1, nRead )
 
-STATIC PROCEDURE s_ZipAdd( aList, aFull, cName, cFull, acExclude, lWithPath )
+STATIC PROCEDURE s_ZipAdd( aList, aFull, cName, cFull, acExclude, lWithPath, cSkip )
 
    LOCAL cEntry := iif( lWithPath, StrTran( cName, "\", "/" ), hb_FNameNameExt( cName ) )
 
@@ -282,7 +389,8 @@ STATIC PROCEDURE s_ZipAdd( aList, aFull, cName, cFull, acExclude, lWithPath )
       cEntry := SubStr( cEntry, 2 )
    ENDDO
    IF AScan( acExclude, {| x | HB_ISSTRING( x ) .AND. hb_FileMatch( hb_FNameNameExt( cName ), x ) } ) == 0 .AND. ;
-      AScan( aFull, {| x | hb_FileMatch( x, cFull ) } ) == 0
+      AScan( aFull, {| x | hb_FileMatch( x, cFull ) } ) == 0 .AND. ;
+      ( cSkip == NIL .OR. ! ( hb_FileMatch( cFull, cSkip ) .OR. hb_FileMatch( cFull, cSkip + ".letotmp" ) ) )
       AAdd( aList, cEntry )
       AAdd( aFull, cFull )
    ENDIF
@@ -291,13 +399,9 @@ STATIC PROCEDURE s_ZipAdd( aList, aFull, cName, cFull, acExclude, lWithPath )
 
 STATIC FUNCTION s_UnZip( cDirName, cZip, cPassword, lOverwrite, lWithPath )
 
-   LOCAL cDir, cTmp, nH, hUnzip, nErr, cName, tDate, nSize, lCrypted, nEntries := 0, nBytes := 0
-   LOCAL aName := {}, aTarget := {}, aDate := {}, cTarget, cInUse, lOk, cBuf, nRead, nWritten, cPart
-   LOCAL nStart := hb_MilliSeconds()
+   LOCAL cDir, cTmp, nH, lOk
 
    s_ZipSetError( "" )
-   hb_default( @lOverwrite, .F. )
-   hb_default( @lWithPath, .F. )
    IF ! HB_ISSTRING( cZip ) .OR. Empty( cZip )
       RETURN s_ZipFail( "unzip: empty archive" )
    ELSEIF Empty( cDir := s_Dir( cDirName ) )
@@ -313,9 +417,22 @@ STATIC FUNCTION s_UnZip( cDirName, cZip, cPassword, lOverwrite, lWithPath )
       RETURN s_ZipFail( "unzip: cannot create temporary archive" )
    ENDIF
    FClose( nH )
-   IF Empty( hUnzip := hb_unzipOpen( cTmp ) )
-      FErase( cTmp )
-      RETURN s_ZipFail( "unzip: not a zip archive" )
+   lOk := s_UnZipFile( cDir, cTmp, cPassword, lOverwrite, lWithPath ) != NIL
+   FErase( cTmp )
+
+   RETURN lOk
+
+/* extract archive file cArchive into folder cDir (full names): { nFiles, nBytes } | NIL */
+STATIC FUNCTION s_UnZipFile( cDir, cArchive, cPassword, lOverwrite, lWithPath )
+
+   LOCAL hUnzip, nH, nErr, cName, tDate, nSize, lCrypted, nEntries := 0, nBytes := 0
+   LOCAL aName := {}, aTarget := {}, aDate := {}, cTarget, cInUse, lOk, cBuf, nRead, nWritten, cPart
+   LOCAL nStart := hb_MilliSeconds()
+
+   hb_default( @lOverwrite, .F. )
+   hb_default( @lWithPath, .F. )
+   IF Empty( hUnzip := hb_unzipOpen( cArchive ) )
+      RETURN s_ZipNil( "unzip: not a zip archive" )
    ENDIF
 
    /* check every entry before anything is written */
@@ -411,9 +528,8 @@ STATIC FUNCTION s_UnZip( cDirName, cZip, cPassword, lOverwrite, lWithPath )
       ENDDO
    ENDIF
    hb_unzipClose( hUnzip )
-   FErase( cTmp )
 
-   RETURN lOk
+   RETURN iif( lOk, { Len( aTarget ), nBytes }, NIL )
 
 STATIC FUNCTION s_ZipFail( cMessage )
 

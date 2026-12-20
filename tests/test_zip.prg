@@ -12,10 +12,10 @@ STATIC s_nFail := 0, s_nPass := 0
 
 PROCEDURE Main( cAddr )
 
-   LOCAL cPath, cZip, cZip2, xRet, n
+   LOCAL cPath, cZip, cZip2, xRet, n, nConn, cDay
 
    cPath := "//" + iif( Empty( cAddr ), "127.0.0.1:2812", cAddr + iif( ":" $ cAddr, "", ":2812" ) ) + "/"
-   IF leto_Connect( cPath ) == -1
+   IF ( nConn := leto_Connect( cPath ) ) == -1
       ? "no connection to", cPath
       ErrorLevel( 2 )
       RETURN
@@ -88,6 +88,30 @@ PROCEDURE Main( cAddr )
    Check( "zip-slip entry refused", leto_UDF( "leto_UnZip", "zevil", hb_StrReplace( cZip2, { "deep.txt" => "../x.txt" } ), , , .T. ) == .F. )
    Check( "  message", "refusing" $ leto_UDF( "leto_ZipError" ) .OR. "not a zip" $ leto_UDF( "leto_ZipError" ), leto_UDF( "leto_ZipError" ) )
    Check( "garbage archive fails", leto_UDF( "leto_UnZip", "zbad", "not a zip at all" ) == .F. )
+
+   /* server-side archives: LETOF_ZIP()/ LETOF_UNZIP(), same as OAds_Zip()/ OAds_UnZip() */
+   cDay := DToS( Date() )
+   xRet := LETOF_ZIP( "zsrc", { "*.*" }, "", "nightly.zip", 6, , , { "*.tmp" } )
+   Check( "LETOF_ZIP to backup/", HB_ISARRAY( xRet ) .AND. xRet[ 4 ] == "backup/nightly_" + cDay + ".zip" .AND. xRet[ 1 ] == 3, ;
+          iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )
+   Check( "  archive at the server", leto_File( "backup/nightly_" + cDay + ".zip" ) )
+   Check( "  sizes reported", HB_ISARRAY( xRet ) .AND. xRet[ 2 ] > 0 .AND. xRet[ 3 ] > 0 )
+   Check( "existing archive fails without lOverwrite", LETOF_ZIP( "zsrc", { "*.*" }, "", "nightly" ) == NIL )
+   Check( "  message", "exists" $ LETOF_ZIPERROR(), LETOF_ZIPERROR() )
+   Check( "existing archive replaced with lOverwrite", HB_ISARRAY( LETOF_ZIP( "zsrc", { "*.*" }, "", "nightly", 6, .T., , { "*.tmp" } ) ) )
+   xRet := LETO_ZIP( nConn, "zsrc", { "note.txt" }, "bkp", "my.zip" )
+   Check( "LETO_ZIP with connection to explicit folder", HB_ISARRAY( xRet ) .AND. xRet[ 4 ] == "bkp/my.zip" .AND. xRet[ 1 ] == 1, xRet )
+   Check( "archive folder outside DataPath fails", LETOF_ZIP( "zsrc", { "note.txt" }, "../..", "x.zip" ) == NIL )
+   xRet := LETOF_UNZIP( "zun", "nightly_" + cDay + ".zip" )
+   Check( "LETOF_UNZIP bare name from backup/", HB_ISARRAY( xRet ) .AND. xRet[ 1 ] == 3, iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )
+   USE ( cPath + "zun/cust" ) NEW SHARED ALIAS un
+   Check( "  table has 200 records", un->( LastRec() ) == 200 )
+   un->( dbCloseArea() )
+   Check( "LETOF_UNZIP again fails without lOverwrite", LETOF_UNZIP( "zun", "nightly_" + cDay + ".zip" ) == NIL )
+   xRet := LETOF_UNZIP( "bkp/my.zip" )
+   Check( "LETOF_UNZIP next to the archive", HB_ISARRAY( xRet ) .AND. leto_MemoRead( "bkp/note.txt" ) == Replicate( "abc", 1000 ), ;
+          iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )
+   Check( "LETO_UNZIP missing archive fails", LETO_UNZIP( "zun", "nothere.zip" ) == NIL .AND. "not found" $ LETO_ZIPERROR() )
 
    dbCloseAll()
    ? hb_ntos( s_nPass ) + " passed, " + hb_ntos( s_nFail ) + " failed"
