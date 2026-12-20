@@ -42,22 +42,23 @@ FUNCTION Revers( cString )
 
 /*
  * leto_Zip( [nUserStru,] cDirName, acFiles, nLevel, lOverwrite, cPassword, acExclude, lWithPath ) --> cZip | NIL
- * leto_UnZip( [nUserStru,] cDirName, cZip, cPassword, lOverwrite, lWithPath ) --> lSuccess
+ * leto_UnZip( [nUserStru,] cDirName, cZip, cPassword, lWithPath, lOverwrite ) --> lSuccess
  * leto_ZipError() --> cMessage of the last failed leto_Zip()/ leto_UnZip() of this connection, "" after success
  *
- * LetoDB passes nUserStru first; it is accepted and ignored. The archive travels as a string:
- * leto_Zip() returns it to the client, leto_UnZip() receives it from the client.
- * Rules follow OpenADS OAds_Zip()/ OAds_UnZip():
+ * Call form and defaults as LetoDB 2.19 letozip.prg: nUserStru first is accepted and ignored,
+ * lWithPath defaults to .T., leto_UnZip() overwrites existing files by default ( lOverwrite .T. ).
+ * The archive travels as a string: leto_Zip() returns it to the client, leto_UnZip() receives it.
+ * Safety rules as OpenADS OAds_Zip()/ OAds_UnZip():
  * - cDirName and file names are mapped into DataPath like table names (data jail);
  *   a name outside DataPath fails, it does not fall back to DataPath
  * - nLevel 0..9 (0 = store), default 6; acFiles may hold wildcards; acExclude are file masks
- * - lWithPath .F. (default) stores/ extracts bare file names, .T. keeps the sub folders
+ * - lWithPath .T. (default) keeps the sub folders, .F. stores/ extracts bare file names
  * - zip flushes the tables of this connection that cover a source file before reading it
  * - every failure is loud: a missing source, nothing to zip, a bad level, a read or write error,
  *   a source that grows while read, a bad password or CRC, an entry name with "..", a drive or a
  *   leading slash, a flat-mode name collision
- * - unzip checks all entries before it writes anything: a target that exists fails unless
- *   lOverwrite, a target whose table is open by any user fails always
+ * - unzip checks all entries before it writes anything: a target that exists is replaced
+ *   (lOverwrite .F.: fails), a target whose table is open by any user fails always
  * - each file is extracted to a temporary name and renamed when complete; timestamps are restored
  * - limits: 100000 entries, 1 GiB of file data, 30 seconds
  * lOverwrite of leto_Zip() is accepted and ignored: no archive file is left on the server.
@@ -75,7 +76,7 @@ FUNCTION leto_Zip( ... )
 
    s_ZipSetError( "" )
 
-   RETURN s_Zip( aParams[ 1 ], aParams[ 2 ], aParams[ 3 ], aParams[ 5 ], aParams[ 6 ], aParams[ 7 ] )
+   RETURN s_Zip( aParams[ 1 ], aParams[ 2 ], aParams[ 3 ], aParams[ 5 ], aParams[ 6 ], hb_defaultValue( aParams[ 7 ], .T. ) )
 
 FUNCTION leto_UnZip( ... )
 
@@ -86,7 +87,8 @@ FUNCTION leto_UnZip( ... )
    ENDIF
    ASize( aParams, 5 )
 
-   RETURN s_UnZip( aParams[ 1 ], aParams[ 2 ], aParams[ 3 ], aParams[ 4 ], aParams[ 5 ] )
+   /* LetoDB order: cPassword, lWithPath, then lOverwrite */
+   RETURN s_UnZip( aParams[ 1 ], aParams[ 2 ], aParams[ 3 ], hb_defaultValue( aParams[ 5 ], .T. ), hb_defaultValue( aParams[ 4 ], .T. ) )
 
 FUNCTION leto_ZipError()
 

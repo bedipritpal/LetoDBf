@@ -2809,6 +2809,26 @@ A. Internals
 
 
 
+      LETO_ZIP( [nUserStru,] cDirName, acFiles, nLevel, lOverwrite, cPassword, acExclude, lWithPath )
+                                                               ==> cZip | NIL
+      LETO_UNZIP( [nUserStru,] cDirName, cZip, cPassword, lWithPath, lOverwrite ) ==> lSuccess
+      LETO_ZIPERROR()                                          ==> cMessage
+ LetoDB compatible archive functions, called with Leto_UDF(): leto_Zip() returns the archive of
+ <acFiles> ( wildcards allowed ) in <cDirName> as string, leto_UnZip() extracts such a string into
+ <cDirName>. Names are relative to DataPath like table names and cannot leave it.
+ <nLevel> 0..9, default 6; <lWithPath> default .T.; <lOverwrite> of leto_UnZip() default .T.
+ ( an existing file is replaced ), <lOverwrite> of leto_Zip() is ignored.
+ Every failure fails the whole call ( NIL / .F. ); leto_ZipError() tells why. Unzip checks the
+ whole archive first, never replaces a table open by any user, and writes each file under a
+ temporary name renamed when complete. Limits: 100000 files, 1 GiB, 30 seconds.
+ Note: a NIL result of leto_Zip() arrives at the client as .T., so test with HB_ISSTRING().
+
+ For archives kept at the server see the client functions LETOF_ZIP() / LETOF_UNZIP() /
+ LETOF_ZIPFILECOUNT() / LETOF_ZIPFILELIST() / LETOF_ZIPERROR() in source/client/letomgmn.c,
+ same arguments as OpenADS OAds_Zip() family; they fail on an existing file unless lOverwrite.
+
+
+
       10. Abbreviations and remarks
 
  Maybe in this text used abbreviations:
