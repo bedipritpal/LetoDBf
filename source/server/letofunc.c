@@ -10518,6 +10518,58 @@ HB_FUNC( LETO_DBJOIN )  /* ( cSlaveAlias, cDestAlias, aFields(*) , cFor ) - (*) 
    hb_itemRelease( pFields );
 }
 
+/* Bottom record prefetch: a client may ask, with "B0;" or "B1;" (its SET
+   DELETED) at the end of a USE or ordListAdd request, for the bottom record of
+   the active order to be added to the answer, marked with 'B', so that a
+   dbGoBottom() which follows needs no round trip. Taken the same way as
+   leto_Goto() does for -2; the area is then put back on the record it was on.
+   Returns the new used length of *pszReply, unchanged if nothing was added. */
+static HB_ULONG leto_BottomAppend( PUSERSTRU pUStru, AREAP pArea, char ** pszReply, unsigned int * puiBufLen,
+                                   HB_ULONG ulLenLen, HB_BOOL bDeleted )
+{
+   PAREASTRU  pAStru = pUStru->pCurAStru;
+   HB_ULONG   ulRecNo = 0, ulRecLen, ulRealLen;
+   HB_ERRCODE errCode;
+   char *     szTmp;
+
+   if( ! pAStru || SELF_RECNO( pArea, &ulRecNo ) != HB_SUCCESS )
+      return ulLenLen;
+
+   if( pUStru->bDeleted != bDeleted )
+   {
+      pUStru->bDeleted = bDeleted;
+      leto_setSetDeleted( pUStru->bDeleted );
+   }
+   if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
+      leto_SetAreaEnv( pAStru, pArea, pUStru );
+   errCode = SELF_GOBOTTOM( pArea );
+   if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
+      leto_ClearAreaEnv( pArea, pAStru->pTagCurrent );
+
+   if( errCode == HB_SUCCESS )
+   {
+      ulRecLen = leto_recLen( pAStru->pTStru );
+      szTmp = ( char * ) hb_xgrab( ulRecLen );
+      ulRealLen = leto_rec( pUStru, pAStru, pArea, szTmp, NULL );
+      if( ulRealLen )
+      {
+         if( ulLenLen + ulRealLen + 1 > *puiBufLen )
+         {
+            *puiBufLen = ulLenLen + ulRealLen + 1;
+            *pszReply = ( char * ) hb_xrealloc( *pszReply, *puiBufLen + 1 );
+         }
+         ( *pszReply )[ ulLenLen++ ] = 'B';
+         memcpy( *pszReply + ulLenLen, szTmp, ulRealLen );
+         ulLenLen += ulRealLen;
+         ( *pszReply )[ ulLenLen ] = '\0';
+      }
+      hb_xfree( szTmp );
+   }
+   SELF_GOTO( pArea, ulRecNo );
+
+   return ulLenLen;
+}
+
 static void leto_Goto( PUSERSTRU pUStru, char * szData )
 {
    AREAP        pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
@@ -15830,6 +15882,7 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
    HB_ULONG     ulLenLen = 4;
    HB_ULONG     ulSelectID = 0;
    HB_ULONG     ulAreaID = 0;
+   int          iBottom = -1;  /* -1 = not asked, else client SET DELETED */
 
    szReply[ 0 ] = '\0';
    szDriver[ 0 ] = '\0';
@@ -15957,7 +16010,10 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
       if( ptr2 )
       {
          pp5 = ptr2 + 1;
-         if( ( ptr2 = strchr( pp5, ';' ) ) != NULL && ptr2 - pp5 > 1 )
+         if( ( ptr2 = strchr( pp5, ';' ) ) != NULL &&
+             ptr2[ 1 ] == 'B' && ( ptr2[ 2 ] == '0' || ptr2[ 2 ] == '1' ) && ptr2[ 3 ] == ';' )
+            iBottom = ptr2[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
+         if( ptr2 && ptr2 - pp5 > 1 )
          {
             if( ! pUStru->szDateFormat || strncmp( pUStru->szDateFormat, pp5, ptr2 - pp5 ) ||
                 strlen( pUStru->szDateFormat ) != ( unsigned int ) ( ptr2 - pp5 ) )
@@ -16342,6 +16398,8 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
                ptr += ulRealLen;
                *ptr = '\0';
                ulLenLen += ulRealLen;
+               if( iBottom >= 0 )
+                  ulLenLen = leto_BottomAppend( pUStru, pArea, &szReply, &uiReplyBufLen, ulLenLen, iBottom == 1 );
             }
             else  /* should not happen */
             {
@@ -17135,6 +17193,7 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
    HB_BOOL      bMemIO;
    HB_ULONG     ulAreaID;
    HB_ULONG     ulLenLen;
+   int          iBottom = -1;  /* -1 = not asked, else client SET DELETED */
 
    pUStru->bLastAct = HB_FALSE;
    ulAreaID = strtoul( szRawData, &ptr, 10 );
@@ -17157,6 +17216,9 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
          leto_wUsLog( pUStru, -1, "ERROR open index: path outside DataPath refused" );
          errcode = HB_FAILURE;
       }
+      else if( ( HB_ULONG ) ( pp1 - szRawData ) + 3 < ulRawLen && pp1[ 1 ] == 'B' &&
+               ( pp1[ 2 ] == '0' || pp1[ 2 ] == '1' ) && pp1[ 3 ] == ';' )
+         iBottom = pp1[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
    }
 
    if( errcode == HB_FAILURE )
@@ -17374,6 +17436,8 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
                ptr += ulRealLen;
                *ptr = '\0';
                ulLenLen += ulRealLen;
+               if( iBottom >= 0 )
+                  ulLenLen = leto_BottomAppend( pUStru, pArea, &szReply, &uiReplyBufLen, ulLenLen, iBottom == 1 );
             }
             else  /* should never happen */
             {
