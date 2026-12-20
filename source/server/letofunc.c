@@ -6233,6 +6233,8 @@ static void leto_VfFunc( PUSERSTRU pUStru, char * szData )
          HB_SIZE    nRead = nLen ? hb_fileReadAt( pVf->pFile, pBuf, nLen, nOff ) : 0;
 
          uiErr = hb_fsError();
+         if( iOp == LETOVF_READ && uiErr == 38 && nRead != ( HB_SIZE ) FS_ERROR )
+            uiErr = 0;  /* Windows ERROR_HANDLE_EOF: a sequential read at the end is no error, as hb_fileRead() */
          if( nRead == ( HB_SIZE ) FS_ERROR )
             leto_VfAnswer( pUStru, uiErr, -1, 0, NULL, 0 );
          else
