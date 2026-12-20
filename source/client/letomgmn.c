@@ -3583,7 +3583,7 @@ static void LETO_PROCESSRUN_impl( void )
  * nConnection is the number leto_Connect() returned; left out, the current connection is used.
  * The archive stays at the server: empty cZipDir puts it into <DataPath>/backup/ as <name>_YYYYMMDD.zip.
  * LETOF_ZIPFILECOUNT( [ nConnection, ] cZip ) and LETOF_ZIPFILELIST( [ nConnection, ] cZip [, lVerbose ] ) list an archive.
- * LETO_ZIP(), LETO_UNZIP(), LETO_ZIPERROR(), LETO_ZIPFILECOUNT() and LETO_ZIPFILELIST() are the same functions.
+ * The LETO_ZIP()/ LETO_UNZIP() names are left to LetoDB's server functions ( leto_UDF( "leto_Zip", ... ) ).
  */
 static LETOCONNECTION * letoZip_conn( int * piFirst )
 {
@@ -3757,32 +3757,6 @@ static void LETOF_ZIPFILECOUNT_impl( void )
    letoZip_list( HB_TRUE );
 }
 
-/* the same functions under LETO_ names: LETO_ZIP(), LETO_UNZIP(), LETO_ZIPERROR() at the client
-   ( the server's own leto_Zip()/ leto_UnZip(), reached with leto_UDF(), are LetoDB's string form ) */
-HB_FUNC( LETO_ZIP )
-{
-   HB_FUNC_EXEC( LETOF_ZIP );
-}
-
-HB_FUNC( LETO_UNZIP )
-{
-   HB_FUNC_EXEC( LETOF_UNZIP );
-}
-
-HB_FUNC( LETO_ZIPERROR )
-{
-   HB_FUNC_EXEC( LETOF_ZIPERROR );
-}
-
-HB_FUNC( LETO_ZIPFILELIST )
-{
-   HB_FUNC_EXEC( LETOF_ZIPFILELIST );
-}
-
-HB_FUNC( LETO_ZIPFILECOUNT )
-{
-   HB_FUNC_EXEC( LETOF_ZIPFILECOUNT );
-}
 
 /* Leto_FTS( [ cSearch[, lCaseInsensitive, [ lNoMemos ] ] ] ) */
 static void LETO_FTS_impl( void );

@@ -99,20 +99,20 @@ PROCEDURE Main( cAddr )
    Check( "existing archive fails without lOverwrite", LETOF_ZIP( "zsrc", { "*.*" }, "", "nightly" ) == NIL )
    Check( "  message", "exists" $ LETOF_ZIPERROR(), LETOF_ZIPERROR() )
    Check( "existing archive replaced with lOverwrite", HB_ISARRAY( LETOF_ZIP( "zsrc", { "*.*" }, "", "nightly", 6, .T., , { "*.tmp" } ) ) )
-   xRet := LETO_ZIP( nConn, "zsrc", { "note.txt" }, "bkp", "my.zip" )
-   Check( "LETO_ZIP with connection to explicit folder", HB_ISARRAY( xRet ) .AND. xRet[ 4 ] == "bkp/my.zip" .AND. xRet[ 1 ] == 1, xRet )
+   xRet := LETOF_ZIP( nConn, "zsrc", { "note.txt" }, "bkp", "my.zip" )
+   Check( "LETOF_ZIP with connection to explicit folder", HB_ISARRAY( xRet ) .AND. xRet[ 4 ] == "bkp/my.zip" .AND. xRet[ 1 ] == 1, xRet )
    Check( "LETOF_ZIPFILECOUNT bare name from backup/", LETOF_ZIPFILECOUNT( "nightly_" + cDay + ".zip" ) == 3 )
-   xRet := LETO_ZIPFILELIST( nConn, "backup/nightly_" + cDay + ".zip" )
-   Check( "LETO_ZIPFILELIST names", HB_ISARRAY( xRet ) .AND. Len( xRet ) == 3 .AND. AScan( xRet, "note.txt" ) > 0, xRet )
+   xRet := LETOF_ZIPFILELIST( nConn, "backup/nightly_" + cDay + ".zip" )
+   Check( "LETOF_ZIPFILELIST names", HB_ISARRAY( xRet ) .AND. Len( xRet ) == 3 .AND. AScan( xRet, "note.txt" ) > 0, xRet )
    xRet := LETOF_ZIPFILELIST( "bkp/my.zip", .T. )
    Check( "LETOF_ZIPFILELIST verbose row", HB_ISARRAY( xRet ) .AND. Len( xRet ) == 1 .AND. Len( xRet[ 1 ] ) == 11 .AND. ;
           xRet[ 1, 1 ] == "note.txt" .AND. xRet[ 1, 2 ] >= 3000 .AND. xRet[ 1, 6 ] == Date() .AND. Len( xRet[ 1, 8 ] ) == 8, xRet )
    Check( "LETOF_ZIPFILECOUNT missing archive is 0", LETOF_ZIPFILECOUNT( "nothere.zip" ) == 0 )
    /* Vouch's call shape: full source names, cZipDir from hb_FNameSplit() with drive and trailing slash, NIL password */
-   xRet := LETO_ZIP( "C:\zsrc", { "C:\zsrc\cust.dbf", "\zsrc\note.txt", "c:\zsrc\sub\deep.txt" }, "c:\creative.bkp\", "full.zip", -1, .F., NIL, , .T. )
-   Check( "LETO_ZIP with full names, drive zip dir", HB_ISARRAY( xRet ) .AND. xRet[ 1 ] == 3 .AND. xRet[ 4 ] == "creative.bkp/full.zip", ;
-          iif( HB_ISARRAY( xRet ), xRet, LETO_ZIPERROR() ) )
-   xRet := LETO_ZIPFILELIST( "creative.bkp/full.zip" )
+   xRet := LETOF_ZIP( "C:\zsrc", { "C:\zsrc\cust.dbf", "\zsrc\note.txt", "c:\zsrc\sub\deep.txt" }, "c:\creative.bkp\", "full.zip", -1, .F., NIL, , .T. )
+   Check( "LETOF_ZIP with full names, drive zip dir", HB_ISARRAY( xRet ) .AND. xRet[ 1 ] == 3 .AND. xRet[ 4 ] == "creative.bkp/full.zip", ;
+          iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )
+   xRet := LETOF_ZIPFILELIST( "creative.bkp/full.zip" )
    Check( "  entries relative to the source dir", HB_ISARRAY( xRet ) .AND. AScan( xRet, "sub/deep.txt" ) > 0 .AND. AScan( xRet, "cust.dbf" ) > 0, xRet )
    Check( "archive folder outside DataPath fails", LETOF_ZIP( "zsrc", { "note.txt" }, "../..", "x.zip" ) == NIL )
    xRet := LETOF_UNZIP( "zun", "nightly_" + cDay + ".zip" )
@@ -124,7 +124,7 @@ PROCEDURE Main( cAddr )
    xRet := LETOF_UNZIP( "bkp/my.zip" )
    Check( "LETOF_UNZIP next to the archive", HB_ISARRAY( xRet ) .AND. leto_MemoRead( "bkp/note.txt" ) == Replicate( "abc", 1000 ), ;
           iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )
-   Check( "LETO_UNZIP missing archive fails", LETO_UNZIP( "zun", "nothere.zip" ) == NIL .AND. "not found" $ LETO_ZIPERROR() )
+   Check( "LETOF_UNZIP missing archive fails", LETOF_UNZIP( "zun", "nothere.zip" ) == NIL .AND. "not found" $ LETOF_ZIPERROR() )
 
    dbCloseAll()
    ? hb_ntos( s_nPass ) + " passed, " + hb_ntos( s_nFail ) + " failed"
