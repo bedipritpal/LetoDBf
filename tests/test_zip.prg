@@ -1,0 +1,108 @@
+/*
+ * leto_Zip()/ leto_UnZip() test: run against a LetoDBf server with Allow_UDF = 1,
+ * started with an empty DataPath folder used only for this test.
+ * A failed leto_Zip() returns NIL on the server, which leto_UDF() hands to the
+ * client as .T., so a failure is "not a string".
+ * test_zip [ host[:port] ]
+ */
+REQUEST LETO
+REQUEST DBFCDX
+
+STATIC s_nFail := 0, s_nPass := 0
+
+PROCEDURE Main( cAddr )
+
+   LOCAL cPath, cZip, cZip2, xRet, n
+
+   cPath := "//" + iif( Empty( cAddr ), "127.0.0.1:2812", cAddr + iif( ":" $ cAddr, "", ":2812" ) ) + "/"
+   IF leto_Connect( cPath ) == -1
+      ? "no connection to", cPath
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
+   rddSetDefault( "LETO" )
+
+   leto_DirMake( "zsrc" )
+   leto_DirMake( "zsrc/sub" )
+   /* source data: an open table with appends, plus a text file */
+   dbCreate( cPath + "zsrc/cust", { { "NAME", "C", 20, 0 }, { "N", "N", 6, 0 } } )
+   USE ( cPath + "zsrc/cust" ) NEW SHARED
+   INDEX ON field->NAME TAG name
+   FOR n := 1 TO 200
+      dbAppend()
+      field->NAME := "name" + hb_ntos( n )
+      field->N := n
+   NEXT
+   leto_MemoWrite( "zsrc/note.txt", Replicate( "abc", 1000 ) )
+   leto_MemoWrite( "zsrc/skip.tmp", "x" )
+
+   /* zip while the table is open: flush-and-go must capture all 200 records */
+   cZip := leto_UDF( "leto_Zip", "zsrc", { "*.*" }, 9, , , { "*.tmp" } )
+   Check( "zip returns a string", HB_ISSTRING( cZip ) .AND. ! Empty( cZip ), leto_UDF( "leto_ZipError" ) )
+   cZip2 := leto_UDF( "leto_Zip", "zsrc", { "*.*" }, 0, , , { "*.tmp" } )
+   Check( "level 0 stores, larger than level 9", HB_ISSTRING( cZip2 ) .AND. hb_BLen( cZip2 ) > hb_BLen( cZip ) )
+   Check( "exclude mask honoured", HB_ISSTRING( cZip ) .AND. ! "skip.tmp" $ cZip )
+
+   /* failures are loud */
+   Check( "missing source fails", ! HB_ISSTRING( leto_UDF( "leto_Zip", "zsrc", { "nothere.dbf" } ) ) )
+   Check( "  message", "source not found" $ leto_UDF( "leto_ZipError" ), leto_UDF( "leto_ZipError" ) )
+   Check( "bad level fails", ! HB_ISSTRING( leto_UDF( "leto_Zip", "zsrc", { "note.txt" }, 12 ) ) )
+   Check( "dir outside DataPath fails", ! HB_ISSTRING( leto_UDF( "leto_Zip", "../..", { "*.*" } ) ) )
+   Check( "nothing to zip fails", ! HB_ISSTRING( leto_UDF( "leto_Zip", "zsrc", { "*.tmp" }, , , , { "*.tmp" } ) ) )
+   Check( "LetoDB form with nUserStru", HB_ISSTRING( leto_UDF( "leto_Zip", 0, "zsrc", { "note.txt" } ) ) )
+
+   /* unzip into a new folder */
+   xRet := leto_UDF( "leto_UnZip", "zdst", cZip )
+   Check( "unzip to new folder", xRet == .T., leto_UDF( "leto_ZipError" ) )
+   Check( "  text file equal", leto_MemoRead( "zdst/note.txt" ) == Replicate( "abc", 1000 ) )
+   Check( "  excluded file absent", ! leto_File( "zdst/skip.tmp" ) )
+   USE ( cPath + "zdst/cust" ) NEW SHARED ALIAS dst
+   Check( "  table has 200 records", dst->( LastRec() ) == 200, dst->( LastRec() ) )
+   dst->( ordSetFocus( "name" ) )
+   Check( "  index usable", dst->( dbSeek( "name150" ) ) .AND. dst->N == 150 )
+
+   /* overwrite rules */
+   Check( "existing target fails without lOverwrite", leto_UDF( "leto_UnZip", "zdst", cZip ) == .F. )
+   Check( "  message", "target" $ leto_UDF( "leto_ZipError" ), leto_UDF( "leto_ZipError" ) )
+   Check( "open target fails even with lOverwrite", leto_UDF( "leto_UnZip", "zdst", cZip, , .T. ) == .F. )
+   Check( "  message", "target open" $ leto_UDF( "leto_ZipError" ), leto_UDF( "leto_ZipError" ) )
+   dst->( dbCloseArea() )
+   Check( "closed target overwritten with lOverwrite", leto_UDF( "leto_UnZip", "zdst", cZip, , .T. ) == .T., leto_UDF( "leto_ZipError" ) )
+
+   /* passwords */
+   cZip2 := leto_UDF( "leto_Zip", "zsrc", { "note.txt" }, 6, , "secret" )
+   Check( "zip with password", HB_ISSTRING( cZip2 ) )
+   Check( "unzip without password fails", leto_UDF( "leto_UnZip", "zpw", cZip2 ) == .F. )
+   Check( "unzip with wrong password fails", leto_UDF( "leto_UnZip", "zpw", cZip2, "wrong" ) == .F. )
+   Check( "  no partial file left", ! leto_File( "zpw/note.txt" ) .AND. ! leto_File( "zpw/note.txt.letotmp" ) )
+   Check( "unzip with password", leto_UDF( "leto_UnZip", "zpw", cZip2, "secret" ) == .T., leto_UDF( "leto_ZipError" ) )
+   Check( "  content equal", leto_MemoRead( "zpw/note.txt" ) == Replicate( "abc", 1000 ) )
+
+   /* paths */
+   leto_MemoWrite( "zsrc/sub/deep.txt", "deep" )
+   cZip2 := leto_UDF( "leto_Zip", "zsrc", { "note.txt", "sub/deep.txt" }, , , , , .T. )
+   Check( "zip with path", HB_ISSTRING( cZip2 ) .AND. "sub/deep.txt" $ cZip2 )
+   Check( "unzip with path", leto_UDF( "leto_UnZip", "zwp", cZip2, , , .T. ) == .T. .AND. leto_MemoRead( "zwp/sub/deep.txt" ) == "deep" )
+   Check( "unzip flat", leto_UDF( "leto_UnZip", "zflat", cZip2 ) == .T. .AND. leto_MemoRead( "zflat/deep.txt" ) == "deep" )
+   Check( "zip without path stores bare names", HB_ISSTRING( cZip2 := leto_UDF( "leto_Zip", "zsrc", { "sub/deep.txt" } ) ) .AND. ! "sub/" $ cZip2 )
+   Check( "zip-slip entry refused", leto_UDF( "leto_UnZip", "zevil", hb_StrReplace( cZip2, { "deep.txt" => "../x.txt" } ), , , .T. ) == .F. )
+   Check( "  message", "refusing" $ leto_UDF( "leto_ZipError" ) .OR. "not a zip" $ leto_UDF( "leto_ZipError" ), leto_UDF( "leto_ZipError" ) )
+   Check( "garbage archive fails", leto_UDF( "leto_UnZip", "zbad", "not a zip at all" ) == .F. )
+
+   dbCloseAll()
+   ? hb_ntos( s_nPass ) + " passed, " + hb_ntos( s_nFail ) + " failed"
+   ErrorLevel( iif( s_nFail == 0, 0, 1 ) )
+
+   RETURN
+
+STATIC PROCEDURE Check( cWhat, lOk, xInfo )
+
+   IF HB_ISLOGICAL( lOk ) .AND. lOk
+      s_nPass++
+      ? "PASS", cWhat
+   ELSE
+      s_nFail++
+      ? "FAIL", cWhat, iif( xInfo == NIL, "", hb_ValToExp( xInfo ) )
+   ENDIF
+
+   RETURN
