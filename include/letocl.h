@@ -307,6 +307,8 @@ typedef struct _LETOCONNECTION_
    void *            pExistsCache;         /* recent positive dbExists() answers, see LetoDbExists() */
    HB_BOOL           fBottomPrefetch;      /* ask for the bottom record with USE and ordListAdd */
    HB_ULONG          ulSendCount;          /* requests sent, to tell if anything was asked since */
+   HB_BOOL           fHoldsOpen;           /* server: a file it holds open cannot be deleted or renamed, see letoExists() */
+   HB_ULONG          ulLoginSerial;        /* process-wide number of this login, tells a new connection in a reused slot */
 } LETOCONNECTION;                          /* 408 */
 
 

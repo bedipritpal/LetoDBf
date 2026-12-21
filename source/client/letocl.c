@@ -307,6 +307,7 @@ void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_
 #endif
 
 static int      s_iSessions = 0;   /* a counter to control hb_socketInit() */
+static HB_ULONG s_ulLoginSerial = 0;  /* numbers each login, see LETOCONNECTION.ulLoginSerial */
 
 #ifdef LETO_SMBSERVER
    static LETOCONNECTION * s_pExclusiveConn = NULL;
@@ -3823,6 +3824,18 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                      pConnection->iServerPort = uiServerPort;  /* port at server side, after accept() */
                      pConnection->uiServerMode = ( HB_USHORT ) uiSrvMode;
                      pConnection->fLowerCase = uiLowerCase ? HB_TRUE : HB_FALSE;
+                     {  /* 8th field, newer servers only: '1' if a file it holds open cannot be deleted or renamed */
+                        const char * ptr3 = ptr2;
+                        int          iField = 0;
+
+                        while( *ptr3 && iField < 7 )
+                        {
+                           if( *ptr3++ == ';' )
+                              iField++;
+                        }
+                        pConnection->fHoldsOpen = ( iField == 7 && ptr3[ 0 ] == '1' && ptr3[ 1 ] == ';' );
+                        pConnection->ulLoginSerial = ++s_ulLoginSerial;
+                     }
 
                      /* now the second socket for errors if MT is supported */
 #ifndef LETO_NO_THREAD
