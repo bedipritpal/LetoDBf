@@ -3573,6 +3573,191 @@ static void LETO_PROCESSRUN_impl( void )
    }
 }
 
+/*
+ * Server-side archives, as OpenADS OAds_Zip()/ OAds_UnZip() ( needs Allow_UDF = 1 ):
+ * LETOF_ZIP( [ nConnection, ] cSrcDir, acFiles, cZipDir, cZipName [, nLevel [, lOverwrite
+ *            [, cPassword [, acExclude [, lWithPath ] ] ] ] ] ) --> { nFiles, nBytes, nArchiveBytes, cArchive } | NIL
+ * LETOF_UNZIP( [ nConnection, ] cDir, cZip [, cPassword [, lOverwrite [, lWithPath ] ] ] ) --> { nFiles, nBytes, nArchiveBytes } | NIL
+ * LETOF_UNZIP( [ nConnection, ] cZip )   extracts next to the archive
+ * LETOF_ZIPERROR( [ nConnection ] ) --> why the last call failed, "" after success
+ * nConnection is the number leto_Connect() returned; left out, the current connection is used.
+ * The archive stays at the server: empty cZipDir puts it into <DataPath>/backup/ as <name>_YYYYMMDD.zip.
+ * LETOF_ZIPFILECOUNT( [ nConnection, ] cZip ) and LETOF_ZIPFILELIST( [ nConnection, ] cZip [, lVerbose ] ) list an archive.
+ * The LETO_ZIP()/ LETO_UNZIP() names are left to LetoDB's server functions ( leto_UDF( "leto_Zip", ... ) ).
+ */
+static LETOCONNECTION * letoZip_conn( int * piFirst )
+{
+   if( HB_ISNUM( 1 ) )
+   {
+      int iConn = hb_parni( 1 );
+
+      *piFirst = 2;
+      return iConn >= 0 && ( unsigned int ) iConn < letoGetConnCount() ? letoGetConnPool( ( unsigned int ) iConn ) : NULL;
+   }
+   *piFirst = 1;
+   return letoGetCurrConn();
+}
+
+static void letoZip_call( LETOCONNECTION * pConnection, const char * szFunc, PHB_ITEM pParams )
+{
+   if( pConnection && LetoUdf( pConnection, NULL, HB_FALSE, szFunc, &pParams ) && HB_IS_ARRAY( pParams ) )
+      hb_itemReturn( pParams );
+   else
+      hb_ret();
+   hb_itemRelease( pParams );
+}
+
+static void LETOF_ZIP_impl( void );
+HB_FUNC( LETOF_ZIP )
+{
+   leto_mtxLock();
+   LETOF_ZIP_impl();
+   leto_TraceFn( "letof_zip" );
+   leto_mtxUnlock();
+}
+static void LETOF_ZIP_impl( void )
+{
+   int              iFirst, i;
+   LETOCONNECTION * pConnection = letoZip_conn( &iFirst );
+   PHB_ITEM         pParams;
+   int              iLevel = hb_parnidef( iFirst + 4, 6 );
+
+   if( ! HB_ISCHAR( iFirst ) || ! HB_ISARRAY( iFirst + 1 ) || ! HB_ISCHAR( iFirst + 2 ) || ! HB_ISCHAR( iFirst + 3 ) )
+   {
+      hb_ret();
+      return;
+   }
+   if( iLevel < 0 || iLevel > 9 )  /* as OAds_Zip() */
+      iLevel = 6;
+   pParams = hb_itemArrayNew( 9 );
+   for( i = 0; i < 4; i++ )
+      hb_arraySet( pParams, i + 1, hb_param( iFirst + i, HB_IT_ANY ) );
+   hb_arraySetNI( pParams, 5, iLevel );
+   hb_arraySetL( pParams, 6, hb_parl( iFirst + 5 ) );
+   hb_arraySetC( pParams, 7, hb_parc( iFirst + 6 ) );
+   if( HB_ISARRAY( iFirst + 7 ) )
+      hb_arraySet( pParams, 8, hb_param( iFirst + 7, HB_IT_ARRAY ) );
+   else
+      hb_arrayNew( hb_arrayGetItemPtr( pParams, 8 ), 0 );
+   hb_arraySetL( pParams, 9, hb_parl( iFirst + 8 ) );
+   letoZip_call( pConnection, "LETO_ZIPFILES", pParams );
+}
+
+static void LETOF_UNZIP_impl( void );
+HB_FUNC( LETOF_UNZIP )
+{
+   leto_mtxLock();
+   LETOF_UNZIP_impl();
+   leto_TraceFn( "letof_unzip" );
+   leto_mtxUnlock();
+}
+static void LETOF_UNZIP_impl( void )
+{
+   int              iFirst;
+   LETOCONNECTION * pConnection = letoZip_conn( &iFirst );
+   PHB_ITEM         pParams;
+
+   pParams = hb_itemArrayNew( 5 );
+   if( hb_pcount() < iFirst + 1 )  /* only the archive: extract next to it */
+   {
+      hb_arraySetC( pParams, 1, "" );
+      hb_arraySetC( pParams, 2, hb_parc( iFirst ) );
+   }
+   else
+   {
+      hb_arraySetC( pParams, 1, hb_parc( iFirst ) ? hb_parc( iFirst ) : "" );
+      hb_arraySetC( pParams, 2, hb_parc( iFirst + 1 ) );
+   }
+   if( ! hb_arrayGetCLen( pParams, 2 ) )
+   {
+      hb_itemRelease( pParams );
+      hb_ret();
+      return;
+   }
+   hb_arraySetC( pParams, 3, hb_parc( iFirst + 2 ) );
+   hb_arraySetL( pParams, 4, hb_parl( iFirst + 3 ) );
+   hb_arraySetL( pParams, 5, hb_parl( iFirst + 4 ) );
+   letoZip_call( pConnection, "LETO_UNZIPFILES", pParams );
+}
+
+static void LETOF_ZIPERROR_impl( void );
+HB_FUNC( LETOF_ZIPERROR )
+{
+   leto_mtxLock();
+   LETOF_ZIPERROR_impl();
+   leto_TraceFn( "letof_ziperror" );
+   leto_mtxUnlock();
+}
+static void LETOF_ZIPERROR_impl( void )
+{
+   int              iFirst;
+   LETOCONNECTION * pConnection = letoZip_conn( &iFirst );
+   PHB_ITEM         pParams = hb_itemArrayNew( 0 );
+
+   if( pConnection && LetoUdf( pConnection, NULL, HB_FALSE, "LETO_ZIPERROR", &pParams ) && HB_IS_STRING( pParams ) )
+      hb_itemReturn( pParams );
+   else
+      hb_retc_null();
+   hb_itemRelease( pParams );
+}
+
+/* LETOF_ZIPFILELIST( [ nConnection, ] cZip [, lVerbose ] ) --> aFiles, {} on error, as OAds_ZipFileList():
+   names as stored, or with lVerbose rows of
+   { cName, nSize, nMethod, nCompSize, nRatio, dDate, cTime, cCRC, nInternalAttr, lCrypted, cComment } */
+static void letoZip_list( HB_BOOL fCount )
+{
+   int              iFirst;
+   LETOCONNECTION * pConnection = letoZip_conn( &iFirst );
+   PHB_ITEM         pParams;
+
+   if( ! HB_ISCHAR( iFirst ) || ! pConnection )
+   {
+      if( fCount )
+         hb_retni( 0 );
+      else
+         hb_reta( 0 );
+      return;
+   }
+   pParams = hb_itemArrayNew( 2 );
+   hb_arraySetC( pParams, 1, hb_parc( iFirst ) );
+   hb_arraySetL( pParams, 2, fCount ? HB_FALSE : hb_parl( iFirst + 1 ) );
+   if( ! LetoUdf( pConnection, NULL, HB_FALSE, "LETO_ZIPLIST", &pParams ) || ! HB_IS_ARRAY( pParams ) )
+      hb_arrayNew( pParams, 0 );
+   if( fCount )
+      hb_retns( hb_arrayLen( pParams ) );
+   else
+      hb_itemReturn( pParams );
+   hb_itemRelease( pParams );
+}
+
+static void LETOF_ZIPFILELIST_impl( void );
+HB_FUNC( LETOF_ZIPFILELIST )
+{
+   leto_mtxLock();
+   LETOF_ZIPFILELIST_impl();
+   leto_TraceFn( "letof_zipfilelist" );
+   leto_mtxUnlock();
+}
+static void LETOF_ZIPFILELIST_impl( void )
+{
+   letoZip_list( HB_FALSE );
+}
+
+/* LETOF_ZIPFILECOUNT( [ nConnection, ] cZip ) --> nFiles, 0 on error, as OAds_ZipFileCount() */
+static void LETOF_ZIPFILECOUNT_impl( void );
+HB_FUNC( LETOF_ZIPFILECOUNT )
+{
+   leto_mtxLock();
+   LETOF_ZIPFILECOUNT_impl();
+   leto_TraceFn( "letof_zipfilecount" );
+   leto_mtxUnlock();
+}
+static void LETOF_ZIPFILECOUNT_impl( void )
+{
+   letoZip_list( HB_TRUE );
+}
+
+
 /* Leto_FTS( [ cSearch[, lCaseInsensitive, [ lNoMemos ] ] ] ) */
 static void LETO_FTS_impl( void );
 HB_FUNC( LETO_FTS )

@@ -5593,6 +5593,159 @@ static HB_BOOL leto_DelHandle( PUSERSTRU pUStru, HB_MAXINT nHandle )
    return HB_FALSE;
 }
 
+/* leto_Zip() / leto_UnZip() helpers, see letocompat.prg */
+
+/* LETO_ZIPPATH( cName ) --> full path below DataPath, "" when outside the data jail */
+HB_FUNC( LETO_ZIPPATH )
+{
+   const char * szName = hb_parc( 1 );
+   char         szPath[ HB_PATH_MAX ];
+   const char * ptr = szName;
+
+   szPath[ 0 ] = '\0';
+   if( ptr )
+   {
+      while( *ptr == '/' || *ptr == '\\' )
+         ptr++;
+   }
+   if( ptr && *ptr && hb_strnicmp( ptr, "mem:", 4 ) &&
+       strlen( szName ) + s_uiDataPathLen + 2 < HB_PATH_MAX )
+      leto_DataPath( szName, szPath );
+
+   hb_retc( szPath );
+}
+
+/* file name without extension, one kind of separator, upper case on Windows */
+static void leto_ZipStem( const char * szName, char * szStem )
+{
+   char * pSep, * pDot;
+
+   hb_strncpy( szStem, szName, HB_PATH_MAX - 1 );
+   leto_StrTran( szStem, DEF_CH_SEP, DEF_SEP, strlen( szStem ) );
+   pSep = strrchr( szStem, DEF_SEP );
+   pDot = strrchr( pSep ? pSep : szStem, '.' );
+   if( pDot )
+      *pDot = '\0';
+#if defined( HB_OS_WIN )
+   hb_strUpper( szStem, strlen( szStem ) );
+#endif
+}
+
+/* table or one of its open index bags has the stem of one of the names in pNames; HB_GC_LOCKT() by caller */
+static HB_BOOL leto_ZipTableMatch( PTABLESTRU pTStru, PHB_ITEM pNames, HB_SIZE * pnFound )
+{
+   char       szFull[ HB_PATH_MAX ], szTStem[ HB_PATH_MAX ], szIStem[ HB_PATH_MAX ], szWant[ HB_PATH_MAX ];
+   HB_SIZE    n, nLen = hb_arrayLen( pNames );
+   HB_USHORT  ui;
+   PINDEXSTRU pIStru;
+
+   if( ! pTStru->szTable || pTStru->bMemIO )
+      return HB_FALSE;
+   leto_DataPath( ( const char * ) pTStru->szTable, szFull );
+   leto_ZipStem( szFull, szTStem );
+   for( n = 1; n <= nLen; n++ )
+   {
+      leto_ZipStem( hb_arrayGetCPtr( pNames, n ), szWant );
+      if( ! strcmp( szTStem, szWant ) )
+      {
+         *pnFound = n;
+         return HB_TRUE;
+      }
+      ui = 0;
+      while( ui < pTStru->uiIndexCount && ( pIStru = ( PINDEXSTRU ) letoGetListItem( &pTStru->IndexList, ui ) ) != NULL )
+      {
+         if( pIStru->szFullPath )
+         {
+            leto_ZipStem( pIStru->szFullPath, szIStem );
+            if( ! strcmp( szIStem, szWant ) )
+            {
+               *pnFound = n;
+               return HB_TRUE;
+            }
+         }
+         ui++;
+      }
+   }
+
+   return HB_FALSE;
+}
+
+/* LETO_ZIPINUSE( acFullNames ) --> name of the first file whose table is open by any user, or "" */
+HB_FUNC( LETO_ZIPINUSE )
+{
+   PHB_ITEM   pNames = hb_param( 1, HB_IT_ARRAY );
+   PTABLESTRU pTStru = s_tables;
+   HB_UINT    ui, uiCurr = 0;
+   HB_SIZE    nFound = 0;
+
+   if( pNames && hb_arrayLen( pNames ) )
+   {
+      HB_GC_LOCKT();
+      for( ui = 0; ui < s_uiTablesAlloc && uiCurr < s_uiTablesCurr; pTStru++, ui++ )
+      {
+         if( pTStru->szTable )
+         {
+            uiCurr++;
+            if( leto_ZipTableMatch( pTStru, pNames, &nFound ) )
+               break;
+         }
+      }
+      HB_GC_UNLOCKT();
+   }
+
+   hb_retc( nFound ? hb_arrayGetCPtr( pNames, nFound ) : "" );
+}
+
+/* LETO_ZIPFLUSH( acFullNames ) --> lOk
+   flushes the tables (and their indexes) of the calling connection that cover one of the names,
+   so the archive holds what this connection wrote; tables of other connections are not touched */
+HB_FUNC( LETO_ZIPFLUSH )
+{
+   PUSERSTRU       pUStru = letoGetUStru();
+   PHB_ITEM        pNames = hb_param( 1, HB_IT_ARRAY );
+   HB_BOOL         bOk = HB_TRUE;
+   HB_SIZE         nFound;
+
+   if( pUStru && pNames && hb_arrayLen( pNames ) )
+   {
+      HB_ULONG        ulCurAreaID = pUStru->ulCurAreaID;
+      PAREASTRU       pCurAStru = pUStru->pCurAStru;
+      int             iCurArea = hb_rddGetCurrentWorkAreaNumber();
+      PLETO_LIST_ITEM pListItem = pUStru->AreasList.pItem;
+
+      while( pListItem )
+      {
+         PAREASTRU pAStru = ( PAREASTRU ) ( pListItem + 1 );
+         HB_BOOL   bMatch;
+
+         if( pAStru->pTStru )
+         {
+            HB_GC_LOCKT();
+            bMatch = leto_ZipTableMatch( pAStru->pTStru, pNames, &nFound );
+            HB_GC_UNLOCKT();
+            if( bMatch )
+            {
+               HB_BOOL bAttached = pAStru->bNotDetached;
+               AREAP   pArea;
+
+               pUStru->ulCurAreaID = 0;  /* force a real select */
+               pArea = leto_SelectArea( pUStru, pAStru->ulAreaID );
+               if( ! pArea || SELF_FLUSH( pArea ) != HB_SUCCESS )
+                  bOk = HB_FALSE;
+               if( pArea && ! bAttached )
+                  leto_DetachArea( pAStru );
+            }
+         }
+         pListItem = pListItem->pNext;
+      }
+      pUStru->ulCurAreaID = ulCurAreaID;
+      pUStru->pCurAStru = pCurAStru;
+      hb_rddSelectWorkAreaNumber( iCurArea );
+   }
+
+   hb_retl( bOk );
+}
+
 /* leto_udf() */
 HB_FUNC( LETO_FOPEN )
 {
