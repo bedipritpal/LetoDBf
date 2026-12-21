@@ -12963,7 +12963,9 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
       {
          char * szVersion = hb_verHarbour();
 
-         hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;",
+         /* last field: '1' when a file the server holds open cannot be deleted or renamed by anyone
+            ( Windows: Harbour opens without FILE_SHARE_DELETE ), see the client's letoExists() */
+         hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;%c;",
                       ( pUStru->szAccess[ 0 ] & 0x1 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x2 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x4 ) ? 'Y' : 'N',
@@ -12971,7 +12973,12 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
                       s_uiMemoType, s_uiMemoBlocksize, s_uiLockExtended, pUStru->iPort,
                       s_iAutOrder,
                       s_bNoSaveWA ? ( s_bShareTables ? '4' : '3' ) : ( s_bShareTables ? '2' : '1' ),
-                      s_bLowerPath ? '1' : '0' );
+                      s_bLowerPath ? '1' : '0',
+#if defined( HB_OS_WIN )
+                      '1' );
+#else
+                      '0' );
+#endif
          hb_xfree( szVersion );
          pData = pBuf;
          letoSetUStru( pUStru );

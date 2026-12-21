@@ -2097,6 +2097,7 @@ static HB_ERRCODE letoRecId( LETOAREAP pArea, PHB_ITEM pRecNo )
 #define letoAlias           NULL
 
 static void leto_AreaRegDel( void * pTable );
+static void leto_LeaseDel( void * pTable, HB_BOOL fBagsOnly );
 
 static HB_ERRCODE letoClose( LETOAREAP pArea )
 {
@@ -2111,6 +2112,7 @@ static HB_ERRCODE letoClose( LETOAREAP pArea )
       if( pConnection->fTransActive )
          return HB_FAILURE;
 
+      leto_LeaseDel( pTable, HB_FALSE );  /* before the close request: then ask the server */
       pArea->lpdbPendingRel = NULL;
       if( pTable->uiUpdated )
          leto_PutRec( pArea );
@@ -2299,6 +2301,145 @@ static void leto_AreaRegDel( void * pTable )
          return;
       }
    }
+}
+
+/* dbExists() answered from files this process holds open (tier 1 of the dbExists() design, 2026-12-21).
+   While any workarea of this process has a table or an index bag open on a connection, the server holds
+   that file open. If the server says such a file cannot be deleted or renamed by anyone
+   ( fHoldsOpen: a Windows server, Harbour opens without FILE_SHARE_DELETE ), the file surely exists
+   and dbExists() for the very same name needs no round trip. A miss always asks the server; a
+   'not found' is never answered here. Every thread of the process shares these answers.
+   Only names that the server resolves the same way for USE, ordListAdd and dbExists() qualify:
+   with a directory part ( no SET PATH search, no table path added to a bag ) and an extension.
+   OFF by default: only with environment LETO_EXISTS_LEASE=1 on the client.
+   All callers run inside the client mutex ( see the w_leto*() wrappers ). */
+typedef struct
+{
+   LETOCONNECTION * pConn;
+   HB_ULONG         ulLoginSerial;
+   void *           pTable;
+   char *           szName;
+   HB_BOOL          fBag;
+} LETOLEASE;
+
+static LETOLEASE * s_pLease = NULL;
+static int         s_iLeaseLen = 0;
+static int         s_iLeaseAlloc = 0;
+static int         s_iLeaseOn = -1;
+
+static HB_BOOL leto_LeaseOn( void )
+{
+   if( s_iLeaseOn < 0 )
+   {
+      char * szEnv = hb_getenv( "LETO_EXISTS_LEASE" );
+
+      s_iLeaseOn = ( szEnv && szEnv[ 0 ] == '1' ) ? 1 : 0;
+      if( szEnv )
+         hb_xfree( szEnv );
+   }
+   return s_iLeaseOn == 1;
+}
+
+/* name after leading separators, or NULL if the name does not qualify */
+static const char * leto_LeaseName( LETOCONNECTION * pConn, const char * szName )
+{
+   const char * ptr, * szLast = NULL;
+
+   if( ! pConn || ! pConn->fHoldsOpen || ! szName || ! leto_LeaseOn() )
+      return NULL;
+#ifdef LETO_SMBSERVER
+   return NULL;
+#endif
+   while( *szName == '/' || *szName == '\\' )
+      szName++;
+   if( ! *szName || strstr( szName, "mem:" ) != NULL )
+      return NULL;
+   for( ptr = szName; *ptr; ptr++ )
+   {
+      if( *ptr == '/' || *ptr == '\\' )
+         szLast = ptr;
+   }
+   if( ! szLast || ! szLast[ 1 ] || ! strchr( szLast + 1, '.' ) )
+      return NULL;
+   return szName;
+}
+
+static HB_BOOL leto_LeaseSame( const char * p1, const char * p2 )  /* Windows server: case and separator blind */
+{
+   while( *p1 && *p2 )
+   {
+      char c1 = ( *p1 == '\\' ) ? '/' : ( char ) HB_TOUPPER( ( HB_UCHAR ) *p1 );
+      char c2 = ( *p2 == '\\' ) ? '/' : ( char ) HB_TOUPPER( ( HB_UCHAR ) *p2 );
+
+      if( c1 != c2 )
+         return HB_FALSE;
+      p1++;
+      p2++;
+   }
+   return *p1 == *p2;
+}
+
+static void leto_LeaseAdd( LETOCONNECTION * pConn, void * pTable, const char * szName, HB_BOOL fBag )
+{
+   int i;
+
+   if( ( szName = leto_LeaseName( pConn, szName ) ) == NULL )
+      return;
+   for( i = 0; i < s_iLeaseLen; i++ )
+   {
+      if( s_pLease[ i ].pTable == pTable && leto_LeaseSame( s_pLease[ i ].szName, szName ) )
+         return;
+   }
+   if( s_iLeaseLen == s_iLeaseAlloc )
+   {
+      s_iLeaseAlloc += 64;
+      s_pLease = ( LETOLEASE * ) hb_xrealloc( s_pLease, sizeof( LETOLEASE ) * s_iLeaseAlloc );
+   }
+   s_pLease[ s_iLeaseLen ].pConn = pConn;
+   s_pLease[ s_iLeaseLen ].ulLoginSerial = pConn->ulLoginSerial;
+   s_pLease[ s_iLeaseLen ].pTable = pTable;
+   s_pLease[ s_iLeaseLen ].szName = hb_strdup( szName );
+   s_pLease[ s_iLeaseLen ].fBag = fBag;
+   s_iLeaseLen++;
+}
+
+/* end the leases of a table: all, or only its index bags */
+static void leto_LeaseDel( void * pTable, HB_BOOL fBagsOnly )
+{
+   int i = 0;
+
+   while( i < s_iLeaseLen )
+   {
+      if( s_pLease[ i ].pTable == pTable && ( s_pLease[ i ].fBag || ! fBagsOnly ) )
+      {
+         hb_xfree( s_pLease[ i ].szName );
+         s_pLease[ i ] = s_pLease[ --s_iLeaseLen ];
+      }
+      else
+         i++;
+   }
+   if( ! s_iLeaseLen && s_pLease )
+   {
+      hb_xfree( s_pLease );
+      s_pLease = NULL;
+      s_iLeaseAlloc = 0;
+   }
+}
+
+static HB_BOOL leto_LeaseHeld( LETOCONNECTION * pConn, const char * szName )
+{
+   int i;
+
+   if( ! s_iLeaseLen || ( szName = leto_LeaseName( pConn, szName ) ) == NULL ||
+       pConn->hSocket == HB_NO_SOCKET )
+      return HB_FALSE;
+   for( i = 0; i < s_iLeaseLen; i++ )
+   {
+      if( s_pLease[ i ].pConn == pConn && s_pLease[ i ].ulLoginSerial == pConn->ulLoginSerial &&
+          leto_LeaseSame( s_pLease[ i ].szName, szName ) )
+         return HB_TRUE;
+   }
+   return HB_FALSE;
 }
 
 static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
@@ -3153,6 +3294,7 @@ static HB_ERRCODE letoOpen( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
    }
    pArea->pTable = pTable;
    leto_AreaRegAdd( pConnection, uiSendArea, szSendAlias, pTable );
+   leto_LeaseAdd( pConnection, pTable, szFile, HB_FALSE );
    pArea->area.uiMaxFieldNameLength = pTable->uiFieldNameLength;
 
    if( pOpenInfo->cdpId )
@@ -4127,6 +4269,7 @@ static HB_ERRCODE letoOrderListAdd( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
    leto_OpenConn( pConnection, leto_RemoveIpFromPath( hb_itemGetCPtr( pOrderInfo->atomBagName ) ), szIFileName );
    if( LetoDbOrderListAdd( pTable, szIFileName ) != HB_SUCCESS )
       return HB_FAILURE;
+   leto_LeaseAdd( pConnection, pTable, szIFileName, HB_TRUE );
 
    leto_OrdKeyExpr( pArea, pTable );
    leto_SetAreaFlags( pArea );
@@ -4146,6 +4289,7 @@ static HB_ERRCODE letoOrderListClear( LETOAREAP pArea )  /* OrdListClear() */
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
+   leto_LeaseDel( pTable, HB_TRUE );
    if( LetoDbOrderListClear( pTable ) != HB_SUCCESS )
       return HB_FAILURE;
    leto_OrdKeyExpr( pArea, pTable );
@@ -4169,6 +4313,7 @@ static HB_ERRCODE letoOrderListDelete( LETOAREAP pArea, LPDBORDERINFO pOrderInfo
    else
    {
       leto_OpenConn( pConnection, leto_RemoveIpFromPath( hb_itemGetCPtr( pOrderInfo->atomBagName ) ), szBagName );
+      leto_LeaseDel( pTable, HB_TRUE );
       if( LetoDbOrderListDelete( pTable, szBagName ) != HB_SUCCESS )
          return HB_FAILURE;
 
@@ -5687,7 +5832,11 @@ static HB_ERRCODE letoExists( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pIte
    pConnection = leto_OpenConn( NULL, szTableFile, szTFileName );
    pConnection = leto_OpenConn( pConnection, szIndexFile, szIFileName );
    if( pConnection != NULL )
+   {
+      if( ! *szIFileName && leto_LeaseHeld( pConnection, szTFileName ) )
+         return HB_SUCCESS;  /* held open by this process, cannot vanish: no round trip */
       return LetoDbExists( pConnection, szTFileName, szIFileName );
+   }
 
    return HB_FAILURE;
 }
