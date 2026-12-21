@@ -33,7 +33,91 @@
       filter on close (582e5ed), the pre-intro receive limit (b0f0c77)
       and the RdIni() rewrite (3147963).
 
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Reserve enough bottom margin in the traffic graph to show the
+      zero-rate Y-axis label without clipping it.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Use a network-traffic icon for the GTK4 tray item instead of the
+      generic server icon, which appears as a cloud in Ubuntu's theme.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Display CPU values rounded down to zero as <1%, since server statistics
+      report integer percentages; widen the graph axis for full unit labels.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Use nested two-argument MAX() calls for Harbour compatibility when
+      calculating the traffic graph scale.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Match the Windows traffic panel to the KDE Plasmoid, showing scaled
+      B/s, KiB/s and MiB/s axes, download/upload rates, CPU and sample count.
+    ! Plot server downloads and uploads in the correct direction using
+      aggregate LetoDBf protocol counters, not network-interface traffic.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg, utils/monitor/tray_win.c
+    + Localize the HwGUI monitor using the system language, matching the
+      Portuguese, English, Chinese, French, Spanish, Italian, Hindi, and
+      Russian catalogs used by the KDE and GNOME versions.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/letocl.c
+    ! Declare pThreadStop only on Windows, where the thread-stop path uses it.
+  * utils/monitor/monitor.hbp
+    ! Build the Windows monitor with Unicode enabled.
+  * utils/monitor/monitor.prg
+    ! Show the monitor start time and uptime, preserve UTF-8 labels, and keep
+      tray open/exit handling reliable on Windows.
+    ! Increase the window height so the Sair button is fully visible on
+      Windows and GTK.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    + Write Error.log beside the executable with popup-opening steps and
+      Harbour error details/stack for Windows tray activation failures.
+  * utils/monitor/monitor.prg
+    + Add a Windows tray context menu with actions to open/close the monitor
+      and exit; the tray was previously initialized without a menu.
+    ! Explicitly show the Windows child controls when reopening the hidden
+      graph window, then refresh the graph and labels.
+  * utils/monitor/monitor.prg
+    ! Redraw every child control when the Windows tray popup is shown and
+      intercept SC_CLOSE before HwGUI removes the tray icon.
+  * utils/monitor/monitor.prg
+    ! Keep the Windows graph popup compact beside the tray and redraw its
+      stored traffic samples when it opens.
+  * utils/monitor/monitor.prg
+    ! Check nullable tray icon handles with Empty() instead of comparing
+      Harbour pointer and numeric values.
+  * utils/monitor/monitor.prg
+    ! Start the Windows monitor hidden in the tray and draw the live traffic
+      graph in its tray icon; show an offline mark when the server is down.
+    ! Anchor the expanded graph window above the tray icon when activated.
+  * utils/monitor/tray_win.c, utils/monitor/monitor.hbp
+    + Draw and update the Windows tray graph icon from sampled server rates.
+  * source/common/PMurHash.c
+    ! Calculate input alignment with uintptr_t instead of casting a pointer to
+      long, avoiding pointer-width warnings on 64-bit Windows compilers.
+  + utils/monitor/
+    + Add HwGUI traffic monitor, KDE Plasma 6 Plasmoid and GNOME Shell 45-51
+      extension with compact traffic graphs and server-offline indicators.
+    + Add Harbour query helper and Portuguese/English installation guides.
+    ; Validate GNOME Shell 51 in headless mode with two simulated query samples
+      and no extension JavaScript errors.
+  * Readme.txt
+    + Document the traffic monitor and link to its detailed guide.
+
 2026-12-16  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    ; Suppress Clang's unused assignment warning from Harbour's startup macro.
+  * source/server/letofunc.c
+    ! Compile ForceOpt state only when BM support is enabled, where it is used.
   * include/letocl.h
   * source/client/letocl.c
     ! Let the Windows auxiliary error thread observe an explicit stop signal

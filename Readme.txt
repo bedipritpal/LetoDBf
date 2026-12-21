@@ -53,6 +53,7 @@ Contents
 8. Utils
    8.1 Server Management utility
    8.2 Uhura
+   8.3 LetoDBf Traffic Monitor
 9. Server-side functions
 10 Abbreviations and remarks
 11 Trouble-Shooting
@@ -101,6 +102,7 @@ A. Internals
       utils/
           manager/  -    server management utilities
           backup/   -    demo of backup-ing a running server
+          monitor/  -    server traffic monitor (HwGUI and KDE Plasma 6 Plasmoid)
           uhura/    -    automatic server IP detection
 
 
@@ -2630,6 +2632,17 @@ A. Internals
  This help screen will also pop up in case of problems, example when try to stop Uhura and she
  is not running, or in case of invalid interface name ...
 
+
+
+      8.3 LetoDBf Traffic Monitor
+
+ A traffic monitor is available in the utils/monitor directory. It displays the server's
+ incoming and outgoing traffic using the management counters already provided by LetoDBf.
+ The KDE Plasma 6 Plasmoid and GNOME Shell extension show a compact graph in their panels
+ and indicate when the server is unavailable. A HwGUI monitor application is also provided.
+
+ For build and installation instructions, server configuration, supported languages, and
+ details about the offline indicator, read: utils/monitor/README.txt.
 
 
       9. Server-side functions

@@ -3343,7 +3343,9 @@ static HB_THREAD_STARTFUNC( leto_elch )
       LETOELCHDATA *   pData = ( LETOELCHDATA * ) Cargo;
       HB_SOCKET        hSocket = pData->hSocket;
       HB_FHANDLE       hPipe = pData->hPipe;
+#if defined( HB_OS_WIN )
       volatile int *   piStop = pData->piStop;
+#endif
       HB_BOOL          fPipeControl = hPipe != FS_ERROR;
    int              iChange;
    char             szBuffer[ 256 ];
