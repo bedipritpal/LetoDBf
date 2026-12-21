@@ -48,6 +48,8 @@ on big endian machines, or a byte-by-byte read if the endianess is unknown.
 -----------------------------------------------------------------------------*/
 
 
+#include <stdint.h>
+
 #include "PMurHash.h"
 
 /* I used ugly type names in the header to avoid potential conflicts with
@@ -206,11 +208,7 @@ void PMurHash32_Process(uint32_t *ph1, uint32_t *pcarry, const void *key, int le
   /* This CPU does not handle unaligned word access */
 
   /* Consume enough so that the next data byte is word aligned */
-#if defined( __cplusplus ) && defined( __MINGW64__ )
-  int i = -(long long)ptr & 3;
-#else
-  int i = -(long)ptr & 3;
-#endif
+  int i = (int) ( ( 4 - ( ( uintptr_t ) ptr & 3 ) ) & 3 );
   if(i && i <= len) {
       DOBYTES(i, h1, c, n, ptr);
   }

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+      https://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="server" type="String">
+      <label>Endereço do servidor LetoDBf</label>
+      <default>127.0.0.1:2812</default>
+    </entry>
+    <entry name="interval" type="Int">
+      <label>Intervalo de consulta em segundos</label>
+      <default>10</default>
+      <min>5</min>
+    </entry>
+    <entry name="helper" type="String">
+      <label>Caminho do auxiliar leto_monitor_query</label>
+      <default>leto_monitor_query</default>
+    </entry>
+  </group>
+</kcfg>
