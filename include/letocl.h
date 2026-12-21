@@ -427,6 +427,7 @@ extern HB_EXPORT long LetoVarIncr( LETOCONNECTION * pConnection, const char * sz
 extern HB_EXPORT long LetoVarDecr( LETOCONNECTION * pConnection, const char * szGroup, const char * szVar, unsigned int uiFlags, const char * szDecrement );
 extern HB_EXPORT int LetoVarDel( LETOCONNECTION * pConnection, const char * szGroup, const char * szVar );
 extern HB_EXPORT const char * LetoVarGetList( LETOCONNECTION * pConnection, const char * szGroup, HB_LONG lMaxLen );
+extern HB_EXPORT int LetoMutex( LETOCONNECTION * pConnection, char cSub, const char * szName, unsigned long ulWait );
 
 extern HB_EXPORT HB_BOOL LetoFileExist( LETOCONNECTION * pConnection, const char * szFile, char ** pRetPath );
 extern HB_EXPORT HB_BYTE LetoFileErase( LETOCONNECTION * pConnection, const char * szFile );

@@ -61,6 +61,7 @@ source/server/errint.c
 {win}source/server/leto_win.c
 source/server/letoacc.c
 source/server/letovars.c
+source/server/letomutex.c
 source/server/letofunc.c
 # Enable with -env:LETO_SQLITE=yes (SQLite 3.31 or newer).
 {LETO_SQLITE}-cflag=-DLETO_SQLITE

@@ -235,6 +235,9 @@ extern void leto_Variables( PUSERSTRU pUStru, char * szData );
 extern void leto_setVarsMax( HB_ULONG ulMaxVars, HB_ULONG ulMaxVarLen );
 extern void leto_varsown_release( PUSERSTRU pUStru );
 extern void leto_vars_release( void );
+extern void leto_Mutex( PUSERSTRU pUStru, char * szData );
+extern void leto_mutex_release( PUSERSTRU pUStru );
+extern void leto_mutex_free( void );
 
 extern void letoListInit( PLETO_LIST pList, HB_ULONG ulSize );
 extern void letoListFree( PLETO_LIST pList );
@@ -4188,6 +4191,7 @@ void leto_CloseUS( PUSERSTRU pUStru )
    }
 
    leto_varsown_release( pUStru );
+   leto_mutex_release( pUStru );
 
    s_uiUsersCurr--;
    if( ( HB_USHORT ) ( ( pUStru - s_users ) / sizeof( USERSTRU ) ) < s_uiUsersFree )
@@ -4718,6 +4722,7 @@ HB_FUNC( LETO_RELEASEDATA )  /* during server down */
 
       leto_acc_release();  // with leto_acc_flush() before
       leto_vars_release();
+      leto_mutex_free();
 
       if( s_szServerAddr )
          hb_xfree( s_szServerAddr );
@@ -19398,6 +19403,7 @@ void leto_CommandSetInit( void )
    s_cmdSet[ LETOCMD_file    - LETOCMD_OFFSET ] = leto_FileFunc;       /* ToDo: verify if a HB_GC_LOCKO() is needed */
    s_cmdSet[ LETOCMD_intro   - LETOCMD_OFFSET ] = leto_Intro;
    s_cmdSet[ LETOCMD_mgmt    - LETOCMD_OFFSET ] = leto_Mgmt;
+   s_cmdSet[ LETOCMD_mutex   - LETOCMD_OFFSET ] = leto_Mutex;          /* own s_mtxMutex */
    s_cmdSet[ LETOCMD_open    - LETOCMD_OFFSET ] = leto_OpenTable;      /* HB_GC_LOCKT() + leto_FreeArea() */
    s_cmdSet[ LETOCMD_open_i  - LETOCMD_OFFSET ] = leto_OpenIndex;      /* leto_FreeArea() */
    s_cmdSet[ LETOCMD_ping    - LETOCMD_OFFSET ] = leto_Pong;

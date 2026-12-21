@@ -60,6 +60,7 @@ $(BIN_DIR)\letodb.exe :  \
    $(OBJ_DIR)\letolist.obj \
    $(OBJ_DIR)\letoacc.obj \
    $(OBJ_DIR)\letovars.obj \
+   $(OBJ_DIR)\letomutex.obj \
    $(OBJ_DIR)\leto_win.obj \
    $(OBJ_DIR)\errint.obj \
    $(OBJ_DIR)\errorsys.obj
@@ -102,6 +103,9 @@ $(OBJ_DIR)\letoacc.obj  : $(SERVER_DIR)\letoacc.c
   cl $(CFLAGS) /c $(INC_ALL_DIR) /Fo$@ $**
 
 $(OBJ_DIR)\letovars.obj  : $(SERVER_DIR)\letovars.c
+  cl $(CFLAGS) /c $(INC_ALL_DIR) /Fo$@ $**
+
+$(OBJ_DIR)\letomutex.obj  : $(SERVER_DIR)\letomutex.c
   cl $(CFLAGS) /c $(INC_ALL_DIR) /Fo$@ $**
 
 $(OBJ_DIR)\leto_win.obj  : $(SERVER_DIR)\leto_win.c
