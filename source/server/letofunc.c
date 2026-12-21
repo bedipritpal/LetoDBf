@@ -5602,6 +5602,159 @@ static HB_BOOL leto_DelHandle( PUSERSTRU pUStru, HB_MAXINT nHandle )
    return HB_FALSE;
 }
 
+/* leto_Zip() / leto_UnZip() helpers, see letocompat.prg */
+
+/* LETO_ZIPPATH( cName ) --> full path below DataPath, "" when outside the data jail */
+HB_FUNC( LETO_ZIPPATH )
+{
+   const char * szName = hb_parc( 1 );
+   char         szPath[ HB_PATH_MAX ];
+   const char * ptr = szName;
+
+   szPath[ 0 ] = '\0';
+   if( ptr )
+   {
+      while( *ptr == '/' || *ptr == '\\' )
+         ptr++;
+   }
+   if( ptr && *ptr && hb_strnicmp( ptr, "mem:", 4 ) &&
+       strlen( szName ) + s_uiDataPathLen + 2 < HB_PATH_MAX )
+      leto_DataPath( szName, szPath );
+
+   hb_retc( szPath );
+}
+
+/* file name without extension, one kind of separator, upper case on Windows */
+static void leto_ZipStem( const char * szName, char * szStem )
+{
+   char * pSep, * pDot;
+
+   hb_strncpy( szStem, szName, HB_PATH_MAX - 1 );
+   leto_StrTran( szStem, DEF_CH_SEP, DEF_SEP, strlen( szStem ) );
+   pSep = strrchr( szStem, DEF_SEP );
+   pDot = strrchr( pSep ? pSep : szStem, '.' );
+   if( pDot )
+      *pDot = '\0';
+#if defined( HB_OS_WIN )
+   hb_strUpper( szStem, strlen( szStem ) );
+#endif
+}
+
+/* table or one of its open index bags has the stem of one of the names in pNames; HB_GC_LOCKT() by caller */
+static HB_BOOL leto_ZipTableMatch( PTABLESTRU pTStru, PHB_ITEM pNames, HB_SIZE * pnFound )
+{
+   char       szFull[ HB_PATH_MAX ], szTStem[ HB_PATH_MAX ], szIStem[ HB_PATH_MAX ], szWant[ HB_PATH_MAX ];
+   HB_SIZE    n, nLen = hb_arrayLen( pNames );
+   HB_USHORT  ui;
+   PINDEXSTRU pIStru;
+
+   if( ! pTStru->szTable || pTStru->bMemIO )
+      return HB_FALSE;
+   leto_DataPath( ( const char * ) pTStru->szTable, szFull );
+   leto_ZipStem( szFull, szTStem );
+   for( n = 1; n <= nLen; n++ )
+   {
+      leto_ZipStem( hb_arrayGetCPtr( pNames, n ), szWant );
+      if( ! strcmp( szTStem, szWant ) )
+      {
+         *pnFound = n;
+         return HB_TRUE;
+      }
+      ui = 0;
+      while( ui < pTStru->uiIndexCount && ( pIStru = ( PINDEXSTRU ) letoGetListItem( &pTStru->IndexList, ui ) ) != NULL )
+      {
+         if( pIStru->szFullPath )
+         {
+            leto_ZipStem( pIStru->szFullPath, szIStem );
+            if( ! strcmp( szIStem, szWant ) )
+            {
+               *pnFound = n;
+               return HB_TRUE;
+            }
+         }
+         ui++;
+      }
+   }
+
+   return HB_FALSE;
+}
+
+/* LETO_ZIPINUSE( acFullNames ) --> name of the first file whose table is open by any user, or "" */
+HB_FUNC( LETO_ZIPINUSE )
+{
+   PHB_ITEM   pNames = hb_param( 1, HB_IT_ARRAY );
+   PTABLESTRU pTStru = s_tables;
+   HB_UINT    ui, uiCurr = 0;
+   HB_SIZE    nFound = 0;
+
+   if( pNames && hb_arrayLen( pNames ) )
+   {
+      HB_GC_LOCKT();
+      for( ui = 0; ui < s_uiTablesAlloc && uiCurr < s_uiTablesCurr; pTStru++, ui++ )
+      {
+         if( pTStru->szTable )
+         {
+            uiCurr++;
+            if( leto_ZipTableMatch( pTStru, pNames, &nFound ) )
+               break;
+         }
+      }
+      HB_GC_UNLOCKT();
+   }
+
+   hb_retc( nFound ? hb_arrayGetCPtr( pNames, nFound ) : "" );
+}
+
+/* LETO_ZIPFLUSH( acFullNames ) --> lOk
+   flushes the tables (and their indexes) of the calling connection that cover one of the names,
+   so the archive holds what this connection wrote; tables of other connections are not touched */
+HB_FUNC( LETO_ZIPFLUSH )
+{
+   PUSERSTRU       pUStru = letoGetUStru();
+   PHB_ITEM        pNames = hb_param( 1, HB_IT_ARRAY );
+   HB_BOOL         bOk = HB_TRUE;
+   HB_SIZE         nFound;
+
+   if( pUStru && pNames && hb_arrayLen( pNames ) )
+   {
+      HB_ULONG        ulCurAreaID = pUStru->ulCurAreaID;
+      PAREASTRU       pCurAStru = pUStru->pCurAStru;
+      int             iCurArea = hb_rddGetCurrentWorkAreaNumber();
+      PLETO_LIST_ITEM pListItem = pUStru->AreasList.pItem;
+
+      while( pListItem )
+      {
+         PAREASTRU pAStru = ( PAREASTRU ) ( pListItem + 1 );
+         HB_BOOL   bMatch;
+
+         if( pAStru->pTStru )
+         {
+            HB_GC_LOCKT();
+            bMatch = leto_ZipTableMatch( pAStru->pTStru, pNames, &nFound );
+            HB_GC_UNLOCKT();
+            if( bMatch )
+            {
+               HB_BOOL bAttached = pAStru->bNotDetached;
+               AREAP   pArea;
+
+               pUStru->ulCurAreaID = 0;  /* force a real select */
+               pArea = leto_SelectArea( pUStru, pAStru->ulAreaID );
+               if( ! pArea || SELF_FLUSH( pArea ) != HB_SUCCESS )
+                  bOk = HB_FALSE;
+               if( pArea && ! bAttached )
+                  leto_DetachArea( pAStru );
+            }
+         }
+         pListItem = pListItem->pNext;
+      }
+      pUStru->ulCurAreaID = ulCurAreaID;
+      pUStru->pCurAStru = pCurAStru;
+      hb_rddSelectWorkAreaNumber( iCurArea );
+   }
+
+   hb_retl( bOk );
+}
+
 /* leto_udf() */
 HB_FUNC( LETO_FOPEN )
 {
@@ -10525,6 +10678,58 @@ HB_FUNC( LETO_DBJOIN )  /* ( cSlaveAlias, cDestAlias, aFields(*) , cFor ) - (*) 
 
    hb_itemRelease( pFor );
    hb_itemRelease( pFields );
+}
+
+/* Bottom record prefetch: a client may ask, with "B0;" or "B1;" (its SET
+   DELETED) at the end of a USE or ordListAdd request, for the bottom record of
+   the active order to be added to the answer, marked with 'B', so that a
+   dbGoBottom() which follows needs no round trip. Taken the same way as
+   leto_Goto() does for -2; the area is then put back on the record it was on.
+   Returns the new used length of *pszReply, unchanged if nothing was added. */
+static HB_ULONG leto_BottomAppend( PUSERSTRU pUStru, AREAP pArea, char ** pszReply, unsigned int * puiBufLen,
+                                   HB_ULONG ulLenLen, HB_BOOL bDeleted )
+{
+   PAREASTRU  pAStru = pUStru->pCurAStru;
+   HB_ULONG   ulRecNo = 0, ulRecLen, ulRealLen;
+   HB_ERRCODE errCode;
+   char *     szTmp;
+
+   if( ! pAStru || SELF_RECNO( pArea, &ulRecNo ) != HB_SUCCESS )
+      return ulLenLen;
+
+   if( pUStru->bDeleted != bDeleted )
+   {
+      pUStru->bDeleted = bDeleted;
+      leto_setSetDeleted( pUStru->bDeleted );
+   }
+   if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
+      leto_SetAreaEnv( pAStru, pArea, pUStru );
+   errCode = SELF_GOBOTTOM( pArea );
+   if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
+      leto_ClearAreaEnv( pArea, pAStru->pTagCurrent );
+
+   if( errCode == HB_SUCCESS )
+   {
+      ulRecLen = leto_recLen( pAStru->pTStru );
+      szTmp = ( char * ) hb_xgrab( ulRecLen );
+      ulRealLen = leto_rec( pUStru, pAStru, pArea, szTmp, NULL );
+      if( ulRealLen )
+      {
+         if( ulLenLen + ulRealLen + 1 > *puiBufLen )
+         {
+            *puiBufLen = ulLenLen + ulRealLen + 1;
+            *pszReply = ( char * ) hb_xrealloc( *pszReply, *puiBufLen + 1 );
+         }
+         ( *pszReply )[ ulLenLen++ ] = 'B';
+         memcpy( *pszReply + ulLenLen, szTmp, ulRealLen );
+         ulLenLen += ulRealLen;
+         ( *pszReply )[ ulLenLen ] = '\0';
+      }
+      hb_xfree( szTmp );
+   }
+   SELF_GOTO( pArea, ulRecNo );
+
+   return ulLenLen;
 }
 
 static void leto_Goto( PUSERSTRU pUStru, char * szData )
@@ -15839,6 +16044,7 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
    HB_ULONG     ulLenLen = 4;
    HB_ULONG     ulSelectID = 0;
    HB_ULONG     ulAreaID = 0;
+   int          iBottom = -1;  /* -1 = not asked, else client SET DELETED */
 
    szReply[ 0 ] = '\0';
    szDriver[ 0 ] = '\0';
@@ -15966,7 +16172,10 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
       if( ptr2 )
       {
          pp5 = ptr2 + 1;
-         if( ( ptr2 = strchr( pp5, ';' ) ) != NULL && ptr2 - pp5 > 1 )
+         if( ( ptr2 = strchr( pp5, ';' ) ) != NULL &&
+             ptr2[ 1 ] == 'B' && ( ptr2[ 2 ] == '0' || ptr2[ 2 ] == '1' ) && ptr2[ 3 ] == ';' )
+            iBottom = ptr2[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
+         if( ptr2 && ptr2 - pp5 > 1 )
          {
             if( ! pUStru->szDateFormat || strncmp( pUStru->szDateFormat, pp5, ptr2 - pp5 ) ||
                 strlen( pUStru->szDateFormat ) != ( unsigned int ) ( ptr2 - pp5 ) )
@@ -16351,6 +16560,8 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
                ptr += ulRealLen;
                *ptr = '\0';
                ulLenLen += ulRealLen;
+               if( iBottom >= 0 )
+                  ulLenLen = leto_BottomAppend( pUStru, pArea, &szReply, &uiReplyBufLen, ulLenLen, iBottom == 1 );
             }
             else  /* should not happen */
             {
@@ -17144,6 +17355,7 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
    HB_BOOL      bMemIO;
    HB_ULONG     ulAreaID;
    HB_ULONG     ulLenLen;
+   int          iBottom = -1;  /* -1 = not asked, else client SET DELETED */
 
    pUStru->bLastAct = HB_FALSE;
    ulAreaID = strtoul( szRawData, &ptr, 10 );
@@ -17166,6 +17378,9 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
          leto_wUsLog( pUStru, -1, "ERROR open index: path outside DataPath refused" );
          errcode = HB_FAILURE;
       }
+      else if( ( HB_ULONG ) ( pp1 - szRawData ) + 3 < ulRawLen && pp1[ 1 ] == 'B' &&
+               ( pp1[ 2 ] == '0' || pp1[ 2 ] == '1' ) && pp1[ 3 ] == ';' )
+         iBottom = pp1[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
    }
 
    if( errcode == HB_FAILURE )
@@ -17383,6 +17598,8 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
                ptr += ulRealLen;
                *ptr = '\0';
                ulLenLen += ulRealLen;
+               if( iBottom >= 0 )
+                  ulLenLen = leto_BottomAppend( pUStru, pArea, &szReply, &uiReplyBufLen, ulLenLen, iBottom == 1 );
             }
             else  /* should never happen */
             {
@@ -19082,9 +19299,51 @@ void leto_ActionAuditRequest( PUSERSTRU pUStru, HB_BOOL bActivate )
    HB_GC_UNLOCKG();
 }
 
+/* is the address one of this machine: loopback or one of its interfaces */
+static HB_BOOL leto_IsLocalAddr( const char * szAddr )
+{
+   HB_BOOL fLocal = HB_FALSE;
+
+   if( ! szAddr || ! *szAddr )
+      return HB_FALSE;
+   if( ! strncmp( szAddr, "127.", 4 ) || ! strcmp( szAddr, "::1" ) )
+      return HB_TRUE;
+   else
+   {
+      PHB_ITEM pIFaces = hb_socketGetIFaces( HB_SOCKET_AF_INET, HB_TRUE );
+
+      if( pIFaces )
+      {
+         HB_SIZE nIFace;
+
+         for( nIFace = 1; nIFace <= hb_arrayLen( pIFaces ) && ! fLocal; nIFace++ )
+         {
+            if( ! strcmp( hb_arrayGetCPtr( hb_arrayGetItemPtr( pIFaces, nIFace ), HB_SOCKET_IFINFO_ADDR ), szAddr ) )
+               fLocal = HB_TRUE;
+         }
+         hb_itemRelease( pIFaces );
+      }
+   }
+
+   return fLocal;
+}
+
+/* UDF reload is accepted only from the server machine ( './letodb reload' ),
+ * and only for a plain file name in the server directory */
 static void leto_UdfReload( PUSERSTRU pUStru, char * szData )
 {
    PHB_DYNS pSym = hb_dynsymFindName( "LETO_UDFRELOAD" );
+
+   if( ! leto_IsLocalAddr( ( const char * ) pUStru->szAddr ) )
+   {
+      leto_writelog( NULL, -1, "ERROR udf_reload from non local %s refused", pUStru->szAddr );
+      pSym = NULL;
+   }
+   else if( strchr( szData, '/' ) || strchr( szData, '\\' ) || strchr( szData, ':' ) || strstr( szData, ".." ) )
+   {
+      leto_writelog( NULL, -1, "ERROR udf_reload with path '%s' refused", szData );
+      pSym = NULL;
+   }
 
    if( pSym )
    {

@@ -6283,6 +6283,20 @@ static HB_ERRCODE letoRddInfo( LPRDDNODE pRDD, HB_USHORT uiIndex, HB_ULONG ulCon
             hb_itemPutNI( pItem, -2 );
          break;
 
+      case RDDI_BOTTOMPREFETCH:
+         if( pConnection )
+         {
+            HB_BOOL fSet = pConnection->fBottomPrefetch;
+
+            if( HB_IS_LOGICAL( pItem ) )
+               pConnection->fBottomPrefetch = hb_itemGetL( pItem );
+
+            hb_itemPutL( pItem, fSet );
+         }
+         else
+            hb_itemPutL( pItem, HB_FALSE );
+         break;
+
       case RDDI_REFRESHCOUNT:
          if( pConnection )
          {
