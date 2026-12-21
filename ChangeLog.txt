@@ -7,8 +7,11 @@
   * source/client/letocl.c
   * source/client/leto1.c
   * source/server/letofunc.c
+  * source/server/server.prg
+  * Readme.txt
     + dbExists() answered by the client for a file this process holds
-      open, opt-in with environment LETO_EXISTS_LEASE=1 on the client.
+      open, opt-in on the server with Exists_Lease = 1 in letodb.ini
+      ( Windows server only ); the client learns it at login.
       While any workarea of the process has a table or an index bag open
       on a connection, the server holds that file open; a Windows server
       ( Harbour opens without FILE_SHARE_DELETE ) cannot let anyone delete
@@ -19,8 +22,8 @@
       USE, ordListAdd and dbExists() resolve to the same file on the
       server. The lease ends before the close request ( and on
       ordListClear / ordBagClear for bags ).
-    + server: a last field in the intro answer, '1' on Windows, tells the
-      client that held files cannot vanish. Older clients ignore it; with
+    + server: a last field in the intro answer, '1' on Windows with
+      Exists_Lease = 1, tells the client that held files cannot vanish. Older clients ignore it; with
       an older server the client never answers by itself.
 
 2026-12-21  Claude, for Pritpal Bedi

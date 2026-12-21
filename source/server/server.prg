@@ -332,7 +332,7 @@ PROCEDURE StartServer()
          oApp:nMaxVars, oApp:nMaxVarSize, oApp:nCacheRecords, oApp:nTables_max, oApp:nUsers_max,;
          oApp:nDebugMode, oApp:lOptimize, oApp:nAutOrder, oApp:nMemoType, oApp:lForceOpt, oApp:nBigLock,;
          oApp:lUDFEnabled, oApp:nMemoBlkSize, oApp:lLower, oApp:cTrigger, oApp:lHardCommit,;
-         oApp:lSMBServer, oApp:cSMBPath, oApp:lBackupInfo, oApp:cDataLogFile )
+         oApp:lSMBServer, oApp:cSMBPath, oApp:lBackupInfo, oApp:cDataLogFile, oApp:lExistsLease )
 
 #ifdef LETO_SQLITE
    leto_Sqlt_Config( oApp:aSqlite )
@@ -448,6 +448,7 @@ CLASS HApp
    DATA lLower        INIT .F.
    DATA lFileFunc     INIT .F.
    DATA lAnyExt       INIT .F.
+   DATA lExistsLease  INIT .F.
    DATA lShare        INIT .T.
    DATA lNoSaveWA     INIT .T.
    DATA nDriver       INIT 0
@@ -668,6 +669,9 @@ METHOD New() CLASS HApp
                   EXIT
                CASE "ALLOW_UDF"
                   ::lUDFEnabled := ( cValue == '1' )
+                  EXIT
+               CASE "EXISTS_LEASE"
+                  ::lExistsLease := ( cValue == '1' )
                   EXIT
                CASE "TRIGGER"
                   ::cTrigger := cValue

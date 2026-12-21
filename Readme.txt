@@ -556,6 +556,13 @@ A. Internals
                                     With value 0 even a Leto_UDFExist() will deny to answer.
                                     Set to 1 to use UDF functionality on LetoDB server.
                                     0 will disable that possibility.
+      Exists_Lease = 0         -    Windows server only. Set to 1 to let a client answer DbExists() itself,
+                                    without asking the server, for a table or index bag that a workarea of
+                                    the same client process already holds open on this connection. Such a
+                                    file cannot be deleted or renamed while the server holds it open.
+                                    Only names with a directory part and an extension are answered so; a
+                                    'not found' always comes from the server. The client learns the setting
+                                    at login; nothing to set in the application.
       TimeOut = -1             -    Connection timeout in seconds, -1 means infinite wait.
                                     This timeout determine, how long a write to network/ wait for requested workarea
                                     will wait to succeed, before the thread for the connection give up.

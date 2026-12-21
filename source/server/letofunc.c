@@ -113,6 +113,7 @@ static HB_BOOL   s_bFileFunc = HB_FALSE;
 static HB_BOOL   s_bAnyExt = HB_FALSE;
 static HB_USHORT s_uiLockExtended = HB_FALSE;  /* default versus extended mode ( DBFLOCK_CLIPPER2, DBFLOCK_HB32 ) */
 static HB_BOOL   s_bUdfEnabled = HB_FALSE;
+static HB_BOOL   s_bExistsLease = HB_FALSE;  /* letodb.ini Exists_Lease = 1, see leto_Intro() */
 static HB_USHORT s_uiCacheRecords = 10;
 static HB_BOOL   s_bOptimize = HB_TRUE;
 #ifdef __BM
@@ -1860,6 +1861,8 @@ HB_FUNC( LETO_SETAPPOPTIONS )  /* during server startup */
       leto_DirMake( s_szServerLog, HB_TRUE );
       s_bProtocol = HB_TRUE;
    }
+   if( HB_ISLOG( 32 ) )
+      s_bExistsLease = hb_parl( 32 );
 }
 
 /* leto_udf() */
@@ -12963,8 +12966,9 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
       {
          char * szVersion = hb_verHarbour();
 
-         /* last field: '1' when a file the server holds open cannot be deleted or renamed by anyone
-            ( Windows: Harbour opens without FILE_SHARE_DELETE ), see the client's letoExists() */
+         /* last field: '1' lets the client answer dbExists() itself for a file the server holds open for it
+            ( letodb.ini Exists_Lease = 1 ). Only on Windows: a file Harbour opens without FILE_SHARE_DELETE
+            cannot be deleted or renamed by anyone while it is open. See the client's letoExists() */
          hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;%c;",
                       ( pUStru->szAccess[ 0 ] & 0x1 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x2 ) ? 'Y' : 'N',
@@ -12975,7 +12979,7 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
                       s_bNoSaveWA ? ( s_bShareTables ? '4' : '3' ) : ( s_bShareTables ? '2' : '1' ),
                       s_bLowerPath ? '1' : '0',
 #if defined( HB_OS_WIN )
-                      '1' );
+                      s_bExistsLease ? '1' : '0' );
 #else
                       '0' );
 #endif

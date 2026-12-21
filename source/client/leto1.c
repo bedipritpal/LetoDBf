@@ -2306,12 +2306,13 @@ static void leto_AreaRegDel( void * pTable )
 /* dbExists() answered from files this process holds open (tier 1 of the dbExists() design, 2026-12-21).
    While any workarea of this process has a table or an index bag open on a connection, the server holds
    that file open. If the server says such a file cannot be deleted or renamed by anyone
-   ( fHoldsOpen: a Windows server, Harbour opens without FILE_SHARE_DELETE ), the file surely exists
+   ( fHoldsOpen: a Windows server with Exists_Lease = 1, Harbour opens without FILE_SHARE_DELETE ), the file surely exists
    and dbExists() for the very same name needs no round trip. A miss always asks the server; a
    'not found' is never answered here. Every thread of the process shares these answers.
    Only names that the server resolves the same way for USE, ordListAdd and dbExists() qualify:
    with a directory part ( no SET PATH search, no table path added to a bag ) and an extension.
-   OFF by default: only with environment LETO_EXISTS_LEASE=1 on the client.
+   OFF by default: the server administrator switches it on with Exists_Lease = 1 in letodb.ini;
+   the server tells the client at login. Nothing to set in the application.
    All callers run inside the client mutex ( see the w_leto*() wrappers ). */
 typedef struct
 {
@@ -2325,27 +2326,13 @@ typedef struct
 static LETOLEASE * s_pLease = NULL;
 static int         s_iLeaseLen = 0;
 static int         s_iLeaseAlloc = 0;
-static int         s_iLeaseOn = -1;
-
-static HB_BOOL leto_LeaseOn( void )
-{
-   if( s_iLeaseOn < 0 )
-   {
-      char * szEnv = hb_getenv( "LETO_EXISTS_LEASE" );
-
-      s_iLeaseOn = ( szEnv && szEnv[ 0 ] == '1' ) ? 1 : 0;
-      if( szEnv )
-         hb_xfree( szEnv );
-   }
-   return s_iLeaseOn == 1;
-}
 
 /* name after leading separators, or NULL if the name does not qualify */
 static const char * leto_LeaseName( LETOCONNECTION * pConn, const char * szName )
 {
    const char * ptr, * szLast = NULL;
 
-   if( ! pConn || ! pConn->fHoldsOpen || ! szName || ! leto_LeaseOn() )
+   if( ! pConn || ! pConn->fHoldsOpen || ! szName )
       return NULL;
 #ifdef LETO_SMBSERVER
    return NULL;

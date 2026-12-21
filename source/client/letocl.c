@@ -3824,7 +3824,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                      pConnection->iServerPort = uiServerPort;  /* port at server side, after accept() */
                      pConnection->uiServerMode = ( HB_USHORT ) uiSrvMode;
                      pConnection->fLowerCase = uiLowerCase ? HB_TRUE : HB_FALSE;
-                     {  /* 8th field, newer servers only: '1' if a file it holds open cannot be deleted or renamed */
+                     {  /* 8th field, newer servers only: '1' = Exists_Lease on, a file it holds open cannot vanish */
                         const char * ptr3 = ptr2;
                         int          iField = 0;
 
