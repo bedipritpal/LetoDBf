@@ -494,7 +494,7 @@ static void LETO_FSEEK_impl( void )
       {
          hb_vmPushDynSym( pDo );
          hb_vmPushNil();
-         hb_vmPushString( "FSeek", 5 );
+         hb_vmPushString( "Leto_FSeek", 10 );
          hb_vmPushNumInt( hb_parnint( 1 ) );
          hb_vmPushNumInt( hb_parnint( 2 ) );
          if( HB_ISNUM( 3 ) )
@@ -529,7 +529,7 @@ static void LETO_FEOF_impl( void )
       {
          hb_vmPushDynSym( pDo );
          hb_vmPushNil();
-         hb_vmPushString( "HB_FEOF", 7 );
+         hb_vmPushString( "Leto_FEof", 9 );
          hb_vmPushNumInt( hb_parnint( 1 ) );
          hb_vmDo( 2 );
          return;
@@ -565,7 +565,7 @@ static void LETO_FREAD_impl( void )
 
          hb_vmPushDynSym( pDo );
          hb_vmPushNil();
-         hb_vmPushString( "HB_FReadLen", 11 );
+         hb_vmPushString( "Leto_FReadLen", 13 );
          hb_vmPushNumInt( nHandle );
          hb_vmPushNumInt( nLen );
          hb_vmDo( 3 );
@@ -602,7 +602,7 @@ static void LETO_FREADSTR_impl( void )
       {
          hb_vmPushDynSym( pDo );
          hb_vmPushNil();
-         hb_vmPushString( "FReadStr", 8 );
+         hb_vmPushString( "Leto_FReadStr", 13 );
          hb_vmPushNumInt( nHandle );
          hb_vmPushNumInt( nLen );
          hb_vmDo( 3 );
@@ -633,7 +633,7 @@ static void LETO_FREADLEN_impl( void )
       {
          hb_vmPushDynSym( pDo );
          hb_vmPushNil();
-         hb_vmPushString( "HB_FReadLen", 11 );
+         hb_vmPushString( "Leto_FReadLen", 13 );
          hb_vmPushNumInt( nHandle );
          hb_vmPushNumInt( nLen );
          hb_vmDo( 3 );
@@ -663,7 +663,7 @@ static void LETO_FWRITE_impl( void )
       {
          hb_vmPushDynSym( pDo );
          hb_vmPushNil();
-         hb_vmPushString( "FWrite", 6 );
+         hb_vmPushString( "Leto_FWrite", 11 );
          hb_vmPushNumInt( nHandle );
          hb_vmPushString( hb_parc( 2 ), hb_parclen( 2 ) );
          if( HB_ISNUM( 3 ) )

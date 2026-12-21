@@ -194,6 +194,7 @@ static void leto_CommandDescInit( void )
    s_szCmdSetDesc[ LETOCMD_drop    - LETOCMD_OFFSET ] = "drop";
    s_szCmdSetDesc[ LETOCMD_exists  - LETOCMD_OFFSET ] = "exists";
    s_szCmdSetDesc[ LETOCMD_file    - LETOCMD_OFFSET ] = "file";
+   s_szCmdSetDesc[ LETOCMD_vf      - LETOCMD_OFFSET ] = "vfile";
    s_szCmdSetDesc[ LETOCMD_intro   - LETOCMD_OFFSET ] = "intro";
    s_szCmdSetDesc[ LETOCMD_mgmt    - LETOCMD_OFFSET ] = "management";
    s_szCmdSetDesc[ LETOCMD_open    - LETOCMD_OFFSET ] = "open";

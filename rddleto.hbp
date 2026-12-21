@@ -51,6 +51,7 @@
 source/client/letocl.c
 source/client/leto1.c
 source/client/letomgmn.c
+source/client/letovf.c
 source/client/letosqlt.c
 source/client/letosplit_fcopy.c
 source/client/letosplit_fcopytosrv.c

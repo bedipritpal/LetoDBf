@@ -60,7 +60,7 @@
 /* without ulAreaID    */
 /* reserved for @A - Z */
 /* 0x40-0x5A // 64-90  */
-/* FREE:   H  @        */
+/* FREE:   @          */
 /* 'S' is PRESEVED !   */
 
 #define LETOCMD_admin      'A'
@@ -70,6 +70,7 @@
 #define LETOCMD_exists     'E'
 #define LETOCMD_file       'F'
 #define LETOCMD_mutex      'G'
+#define LETOCMD_vf         'H' // hb_vf* file driver for LETOF_VF*()
 #define LETOCMD_open_i     'I'
 #define LETOCMD_intro      'J'
 #define LETOCMD_udf_rel    'K'
@@ -145,3 +146,36 @@
 #define LETOSUB_munlock    'u'
 #define LETOSUB_mdestroy   'x'
 
+/* LETOCMD_vf operations, request: H;op;id;a;b;flags;path1;path2;<crypted payload> */
+/* answer: +error;a;b;<crypted payload>                                            */
+#define LETOVF_EXISTS      1
+#define LETOVF_ERASE       2
+#define LETOVF_RENAME      3
+#define LETOVF_COPY        4
+#define LETOVF_DIREXISTS   5
+#define LETOVF_DIRMAKE     6
+#define LETOVF_DIRREMOVE   7
+#define LETOVF_DIRSPACE    8
+#define LETOVF_DIRECTORY   9
+#define LETOVF_TIMEGET     10
+#define LETOVF_TIMESET     11
+#define LETOVF_ATTRGET     12
+#define LETOVF_ATTRSET     13
+#define LETOVF_LINK        14
+#define LETOVF_LINKSYM     15
+#define LETOVF_LINKREAD    16
+#define LETOVF_OPEN        20
+#define LETOVF_CLOSE       21
+#define LETOVF_LOCK        22
+#define LETOVF_LOCKTEST    23
+#define LETOVF_READ        24
+#define LETOVF_WRITE       25
+#define LETOVF_READAT      26
+#define LETOVF_WRITEAT     27
+#define LETOVF_SEEK        28
+#define LETOVF_TRUNC       29
+#define LETOVF_SIZE        30
+#define LETOVF_EOF         31
+#define LETOVF_COMMIT      32
+#define LETOVF_TEMPFILE    33
+#define LETOVF_CHUNK_MAX   1048576   /* max bytes of one read/ write request */
