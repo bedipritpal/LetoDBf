@@ -1900,6 +1900,19 @@ static HB_THREAD_STARTFUNC( thread2 )
             leto_wUsLog( pUStru, pUStru->ulDataLen, ( char * ) pUStru->pBuffer );
       }
 
+      if( ! pUStru->szVersion )
+      {
+         const char cCmd = *pUStru->pBuffer;
+
+         /* allowed requests before LETOCMD_intro, as in LetoDB 2.18 */
+         if( cCmd != LETOCMD_intro && cCmd != LETOCMD_zip && cCmd != LETOCMD_stop && cCmd != LETOCMD_udf_rel )
+         {
+            leto_writelog( NULL, -1, "ERROR thread2() %s:%d request %s before intro, connection closed",
+                           pUStru->szAddr, pUStru->iPort, leto_CmdToHuman( cCmd ) );
+            break;
+         }
+      }
+
       if( s_bCryptTraf && ! pUStru->bZipCrypt )
       {
          const char cCmd = *pUStru->pBuffer;

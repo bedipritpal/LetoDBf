@@ -2,6 +2,37 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-21  Claude, for Pritpal Bedi
+  * source/server/letofunc.c
+    ! Accept the udf_reload request ( './letodb reload' ) only from the
+      server machine itself ( loopback or one of its own addresses ), and
+      only with a plain file name in the server directory. Before, any
+      client that reached the port could unload the UDFs and, with '../'
+      in the name, load another .hrb file from anywhere the server could
+      read. LetoDB 2.18 b1 also limits udf_rel to 127.0.0.1.
+
+2026-12-20  Claude, for Pritpal Bedi
+  * source/server/leto_2.c
+    ! Close a connection whose first request is not LETOCMD_intro, so no
+      table or file request runs without login. Allowed before intro:
+      intro, zip (encryption setup), stop and udf_reload. Adapted from
+      LetoDB 2.18 b1 by Alexander Kresin (letofunc.c, 2026-08), which
+      refuses every request but intro, stop and udf_rel before intro.
+  * source/client/letocl.c
+    ! LetoDbPutField(): check pTable for NULL before its fReadonly flag.
+    ! LetoDbPutField(): copy binary fields (double, currency, time,
+      timestamp, varlength, ...) of the full field length, and 3 or 4 byte
+      binary dates; refuse other values instead of reporting success
+      without writing them. Adapted from LetoDB letocl.c, changed between
+      2.17 b3 (2016-10) and 2.17 b4 (2026-08).
+    ; The other 2026 server fixes of LetoDB 2.17 b4 to 2.19 b4 were
+      checked against this tree and are already in it or do not apply:
+      strcpy() of order names (LetoDBf takes no order name in seek, skip
+      or goto, and bounds tag names to LETO_MAX_TAGNAME), the
+      '! pCurAStru < 0' precedence checks (not present), clearing the
+      filter on close (582e5ed), the pre-intro receive limit (b0f0c77)
+      and the RdIni() rewrite (3147963).
+
 2026-12-16  Itamar Lins (itamarlins @ gmail.com)
   * include/letocl.h
   * source/client/letocl.c

@@ -5328,11 +5328,10 @@ unsigned int LetoDbPutField( LETOTABLE * pTable, HB_USHORT uiIndex, const char *
    LETOFIELD * pField;
    HB_UCHAR *  ptr;
 
-   if( pTable->fReadonly )
-      return 0;
-
    if( ! pTable || ! uiIndex || uiIndex > pTable->uiFieldExtent )
       return 1;
+   if( pTable->fReadonly )
+      return 0;
    pField = pTable->pFields + uiIndex - 1;
 
    if( pField->uiType == HB_FT_MEMO || pField->uiType == HB_FT_BLOB ||
@@ -5350,8 +5349,10 @@ unsigned int LetoDbPutField( LETOTABLE * pTable, HB_USHORT uiIndex, const char *
       char * ptrv;
 
       /* removed leto_dateEncStr( szValue ) -- no verification for valid date */
-      if( ( ( HB_USHORT ) ulLen ) != pField->uiLen || strtoul( szValue, &ptrv, 10 ) < 101 ||
-          ! ptrv || ( ( HB_USHORT ) ( ptrv - szValue ) ) != pField->uiLen )
+      if( ( ( HB_USHORT ) ulLen ) != pField->uiLen )
+         return 1;
+      else if( pField->uiLen == 8 &&  /* 3 and 4 byte dates are binary */
+               ( strtoul( szValue, &ptrv, 10 ) < 101 || ! ptrv || ( ( HB_USHORT ) ( ptrv - szValue ) ) != pField->uiLen ) )
          return 1;
       memcpy( ptr, szValue, ulLen );
    }
@@ -5403,8 +5404,10 @@ unsigned int LetoDbPutField( LETOTABLE * pTable, HB_USHORT uiIndex, const char *
          memset( ptr, ' ', pField->uiLen - ulLen );
       }
    }
-   else if( ( HB_USHORT ) ulLen == pField->uiLen && ( pField->uiType == HB_FT_INTEGER || pField->uiType == HB_FT_AUTOINC ) )
+   else if( ( HB_USHORT ) ulLen == pField->uiLen )  /* binary fields: integer, double, currency, time, ... */
       memcpy( ptr, szValue, ulLen );
+   else
+      return 1;
 
    pTable->uiUpdated |= LETO_FLAG_UPD_CHANGE;
    *( pTable->pFieldUpd + uiIndex - 1 ) = 1;

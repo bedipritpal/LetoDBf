@@ -19073,9 +19073,51 @@ void leto_ActionAuditRequest( PUSERSTRU pUStru, HB_BOOL bActivate )
    HB_GC_UNLOCKG();
 }
 
+/* is the address one of this machine: loopback or one of its interfaces */
+static HB_BOOL leto_IsLocalAddr( const char * szAddr )
+{
+   HB_BOOL fLocal = HB_FALSE;
+
+   if( ! szAddr || ! *szAddr )
+      return HB_FALSE;
+   if( ! strncmp( szAddr, "127.", 4 ) || ! strcmp( szAddr, "::1" ) )
+      return HB_TRUE;
+   else
+   {
+      PHB_ITEM pIFaces = hb_socketGetIFaces( HB_SOCKET_AF_INET, HB_TRUE );
+
+      if( pIFaces )
+      {
+         HB_SIZE nIFace;
+
+         for( nIFace = 1; nIFace <= hb_arrayLen( pIFaces ) && ! fLocal; nIFace++ )
+         {
+            if( ! strcmp( hb_arrayGetCPtr( hb_arrayGetItemPtr( pIFaces, nIFace ), HB_SOCKET_IFINFO_ADDR ), szAddr ) )
+               fLocal = HB_TRUE;
+         }
+         hb_itemRelease( pIFaces );
+      }
+   }
+
+   return fLocal;
+}
+
+/* UDF reload is accepted only from the server machine ( './letodb reload' ),
+ * and only for a plain file name in the server directory */
 static void leto_UdfReload( PUSERSTRU pUStru, char * szData )
 {
    PHB_DYNS pSym = hb_dynsymFindName( "LETO_UDFRELOAD" );
+
+   if( ! leto_IsLocalAddr( ( const char * ) pUStru->szAddr ) )
+   {
+      leto_writelog( NULL, -1, "ERROR udf_reload from non local %s refused", pUStru->szAddr );
+      pSym = NULL;
+   }
+   else if( strchr( szData, '/' ) || strchr( szData, '\\' ) || strchr( szData, ':' ) || strstr( szData, ".." ) )
+   {
+      leto_writelog( NULL, -1, "ERROR udf_reload with path '%s' refused", szData );
+      pSym = NULL;
+   }
 
    if( pSym )
    {
