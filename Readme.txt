@@ -1889,6 +1889,16 @@ A. Internals
  If not set, with record data transmitted values are used and are maybe slightly out-timed.
  If other applications are appending records to the table, new records count won't be immediately seen.
 
+      RddInfo( RDDI_BOTTOMPREFETCH[, <lSet> ] )                ==> lOldSet
+
+ By default .F.; can also be switched on for a test with environment LETO_BOTTOM_PREFETCH=1 on the client.
+ If set, USE and OrdListAdd() ask the server to send, with their answer, also the bottom record of the
+ active order. A DbGoBottom() that follows is then answered from it without an extra request, but only if
+ no other request was sent through the connection meanwhile, the active order and SET DELETED are the same,
+ no transaction is active, and the skip buffer refresh time ( RDDI_BUFREFRESHTIME ) has not run out.
+ Like the skip buffer, such a DbGoBottom() does not see records appended by other applications within
+ that time. An older server ignores the request, then DbGoBottom() asks the server as before.
+
       RddInfo( RDDI_BUFKEYNO[, <lSet> ] )                      ==> lOldSet
 
  Only use this if you need to very often query for OrdKeyNo(), e.g. during browsing to actualize the scrolbar.
