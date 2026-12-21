@@ -210,6 +210,7 @@ static void leto_CommandDescInit( void )
    s_szCmdSetDesc[ LETOCMD_udf_fun - LETOCMD_OFFSET ] = "udf_function";
    s_szCmdSetDesc[ LETOCMD_udf_rel - LETOCMD_OFFSET ] = "udf_reload";
    s_szCmdSetDesc[ LETOCMD_var     - LETOCMD_OFFSET ] = "variable";
+   s_szCmdSetDesc[ LETOCMD_mutex   - LETOCMD_OFFSET ] = "mutex";
    s_szCmdSetDesc[ LETOCMD_zip     - LETOCMD_OFFSET ] = "togglezip";
 
    /* a - z + more */
@@ -1899,6 +1900,19 @@ static HB_THREAD_STARTFUNC( thread2 )
                                   pUStru->ulDataLen );
          if( iDebugMode() >= 20 )  /* log complete communication data */
             leto_wUsLog( pUStru, pUStru->ulDataLen, ( char * ) pUStru->pBuffer );
+      }
+
+      if( ! pUStru->szVersion )
+      {
+         const char cCmd = *pUStru->pBuffer;
+
+         /* allowed requests before LETOCMD_intro, as in LetoDB 2.18 */
+         if( cCmd != LETOCMD_intro && cCmd != LETOCMD_zip && cCmd != LETOCMD_stop && cCmd != LETOCMD_udf_rel )
+         {
+            leto_writelog( NULL, -1, "ERROR thread2() %s:%d request %s before intro, connection closed",
+                           pUStru->szAddr, pUStru->iPort, leto_CmdToHuman( cCmd ) );
+            break;
+         }
       }
 
       if( s_bCryptTraf && ! pUStru->bZipCrypt )

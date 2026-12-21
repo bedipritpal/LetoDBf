@@ -213,6 +213,11 @@ typedef struct _LETOTABLE
    HB_U64            llCentiSec;        /* timepoint last access record[-buffer] data in 1/ 1000 s */
    PHB_ITEM          pFilterVar;        /* PHB_ITEM array with LETO_VAR in filter expression to sync */
    HB_BOOL           fOrdListCleared;   /* last order request was a clear that left only production tags */
+   char *            pBottomRec;        /* bottom record sent with USE or ordListAdd, see LetoDbGoBottom() */
+   HB_U64            llBottomTime;      /* when it arrived */
+   HB_ULONG          ulBottomSend;      /* connection request count when it arrived */
+   LETOTAGINFO *     pBottomTag;        /* order it belongs to */
+   HB_BOOL           fBottomDeleted;    /* SET DELETED it was taken with */
 } LETOTABLE;                            /* 344 */
 
 typedef struct
@@ -300,6 +305,8 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fCryptTraf;           /* if true, server demands! for network traffic encryotion */
    PHB_ITEM          whoCares;             /* temporary tasks, e.g. collect WA relations for Leto_ReConnect() */
    void *            pExistsCache;         /* recent positive dbExists() answers, see LetoDbExists() */
+   HB_BOOL           fBottomPrefetch;      /* ask for the bottom record with USE and ordListAdd */
+   HB_ULONG          ulSendCount;          /* requests sent, to tell if anything was asked since */
 } LETOCONNECTION;                          /* 408 */
 
 
@@ -421,6 +428,7 @@ extern HB_EXPORT long LetoVarIncr( LETOCONNECTION * pConnection, const char * sz
 extern HB_EXPORT long LetoVarDecr( LETOCONNECTION * pConnection, const char * szGroup, const char * szVar, unsigned int uiFlags, const char * szDecrement );
 extern HB_EXPORT int LetoVarDel( LETOCONNECTION * pConnection, const char * szGroup, const char * szVar );
 extern HB_EXPORT const char * LetoVarGetList( LETOCONNECTION * pConnection, const char * szGroup, HB_LONG lMaxLen );
+extern HB_EXPORT int LetoMutex( LETOCONNECTION * pConnection, char cSub, const char * szName, unsigned long ulWait );
 
 extern HB_EXPORT HB_BOOL LetoFileExist( LETOCONNECTION * pConnection, const char * szFile, char ** pRetPath );
 extern HB_EXPORT HB_BYTE LetoFileErase( LETOCONNECTION * pConnection, const char * szFile );

@@ -1,0 +1,8 @@
+{
+  "uuid": "letodb-monitor@letodb.org",
+  "name": "LetoDBf Traffic Monitor",
+  "description": "Compact traffic graph for a LetoDBf server",
+  "settings-schema": "org.letodb.monitor",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "url": "https://github.com/ItamarLins/LetoDBf"
+}

@@ -50,9 +50,12 @@ Contents
    7.9 Server variable management functions
    7.10 Calling udf-functions on the server
    7.11 Functions for bitmap filters
+   7.12 Miscellaneous Functions
+   7.13 Named mutex functions
 8. Utils
    8.1 Server Management utility
    8.2 Uhura
+   8.3 LetoDBf Traffic Monitor
 9. Server-side functions
 10 Abbreviations and remarks
 11 Trouble-Shooting
@@ -101,6 +104,7 @@ A. Internals
       utils/
           manager/  -    server management utilities
           backup/   -    demo of backup-ing a running server
+          monitor/  -    server traffic monitor (HwGUI and KDE Plasma 6 Plasmoid)
           uhura/    -    automatic server IP detection
 
 
@@ -1889,6 +1893,16 @@ A. Internals
  If not set, with record data transmitted values are used and are maybe slightly out-timed.
  If other applications are appending records to the table, new records count won't be immediately seen.
 
+      RddInfo( RDDI_BOTTOMPREFETCH[, <lSet> ] )                ==> lOldSet
+
+ By default .F.; can also be switched on for a test with environment LETO_BOTTOM_PREFETCH=1 on the client.
+ If set, USE and OrdListAdd() ask the server to send, with their answer, also the bottom record of the
+ active order. A DbGoBottom() that follows is then answered from it without an extra request, but only if
+ no other request was sent through the connection meanwhile, the active order and SET DELETED are the same,
+ no transaction is active, and the skip buffer refresh time ( RDDI_BUFREFRESHTIME ) has not run out.
+ Like the skip buffer, such a DbGoBottom() does not see records appended by other applications within
+ that time. An older server ignores the request, then DbGoBottom() asks the server as before.
+
       RddInfo( RDDI_BUFKEYNO[, <lSet> ] )                      ==> lOldSet
 
  Only use this if you need to very often query for OrdKeyNo(), e.g. during browsing to actualize the scrolbar.
@@ -2554,6 +2568,46 @@ A. Internals
  after a valid hash-value is found.
 
 
+      7.13 Named mutex functions
+
+ Server-wide named mutexes, shared by all connections of a server: one connection at a time
+ owns a locked mutex, others wait for it ( with timeout ) or fail at once. Use them to guard a
+ critical section across applications, e.g. allocating the next invoice number.
+ They work on the current connection. A name is case sensitive, 1 to 255 chars, ';' is invalid.
+
+      LETO_MUTEXCREATE( cName )                                ==> lSuccess
+ Creates mutex <cName>. Returns .F. if it already exists.
+
+      LETO_MUTEXLOCK( cName [, nTimeoutMs ] )                  ==> lSuccess
+ Locks mutex <cName>, waiting up to <nTimeoutMs> milliseconds for another connection to unlock
+ it. 0 or omitted means: wait forever. Returns .F. after the timeout, or if <cName> does not
+ exist ( also if it gets destroyed while waiting ). Locking a mutex the connection already owns
+ succeeds at once; it is not counted, one unlock frees it.
+ The wait is done in short requests, so other threads of a multi-threaded application using
+ the same connection keep working meanwhile.
+
+      LETO_MUTEXTRYLOCK( cName )                               ==> lLocked
+ Like LETO_MUTEXLOCK(), but never waits.
+
+      LETO_MUTEXUNLOCK( cName )                                ==> lSuccess
+ Unlocks mutex <cName>. Only the connection which owns the lock can unlock it.
+
+      LETO_MUTEXDESTROY( cName )                               ==> lSuccess
+ Removes mutex <cName>. Returns .F. if it is locked by another connection.
+
+ Ownership belongs to the connection, not to a thread. When a connection ends ( logout,
+ broken network, killed application ), all locks it holds are released and all mutexes it
+ created are destroyed -- except a mutex locked at that moment by another connection: that one
+ passes to its holder and lives on until the holder ends or destroys it. So a crashed client
+ never leaves a mutex blocked until server restart.
+
+    leto_MutexCreate( "invoice_seq" )          // .F. if another application created it: fine
+    IF leto_MutexLock( "invoice_seq", 5000 )   // wait up to 5 s
+       // ... critical section ...
+       leto_MutexUnlock( "invoice_seq" )
+    ENDIF
+
+
 
       8. Utils
 
@@ -2620,6 +2674,17 @@ A. Internals
  This help screen will also pop up in case of problems, example when try to stop Uhura and she
  is not running, or in case of invalid interface name ...
 
+
+
+      8.3 LetoDBf Traffic Monitor
+
+ A traffic monitor is available in the utils/monitor directory. It displays the server's
+ incoming and outgoing traffic using the management counters already provided by LetoDBf.
+ The KDE Plasma 6 Plasmoid and GNOME Shell extension show a compact graph in their panels
+ and indicate when the server is unavailable. A HwGUI monitor application is also provided.
+
+ For build and installation instructions, server configuration, supported languages, and
+ details about the offline indicator, read: utils/monitor/README.txt.
 
 
       9. Server-side functions
@@ -2806,6 +2871,26 @@ A. Internals
       LETO_VARGETCACHED()                                      ==> xValue
 
  ! see explanations for purpose at client side function leto_VarGetCached() !
+
+
+
+      LETO_ZIP( [nUserStru,] cDirName, acFiles, nLevel, lOverwrite, cPassword, acExclude, lWithPath )
+                                                               ==> cZip | NIL
+      LETO_UNZIP( [nUserStru,] cDirName, cZip, cPassword, lWithPath, lOverwrite ) ==> lSuccess
+      LETO_ZIPERROR()                                          ==> cMessage
+ LetoDB compatible archive functions, called with Leto_UDF(): leto_Zip() returns the archive of
+ <acFiles> ( wildcards allowed ) in <cDirName> as string, leto_UnZip() extracts such a string into
+ <cDirName>. Names are relative to DataPath like table names and cannot leave it.
+ <nLevel> 0..9, default 6; <lWithPath> default .T.; <lOverwrite> of leto_UnZip() default .T.
+ ( an existing file is replaced ), <lOverwrite> of leto_Zip() is ignored.
+ Every failure fails the whole call ( NIL / .F. ); leto_ZipError() tells why. Unzip checks the
+ whole archive first, never replaces a table open by any user, and writes each file under a
+ temporary name renamed when complete. Limits: 100000 files, 1 GiB, 30 seconds.
+ Note: a NIL result of leto_Zip() arrives at the client as .T., so test with HB_ISSTRING().
+
+ For archives kept at the server see the client functions LETOF_ZIP() / LETOF_UNZIP() /
+ LETOF_ZIPFILECOUNT() / LETOF_ZIPFILELIST() / LETOF_ZIPERROR() in source/client/letomgmn.c,
+ same arguments as OpenADS OAds_Zip() family; they fail on an existing file unless lOverwrite.
 
 
 

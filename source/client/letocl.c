@@ -647,6 +647,8 @@ static PHB_ITEM leto_cloneError( PHB_ITEM pSourceError )
    return pDestError;
 }
 
+static HB_BOOL leto_BottomPrefetchDefault( void );
+
 #if ! defined( __LETO_C_API__ ) && ! defined( LETO_NO_MT )
 
 static HB_ERRCODE leto_BackupStart( HB_BOOL fClose, int iDelay, PHB_ITEM pMsgLines );
@@ -1698,6 +1700,7 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
 #else
    ulSent = LZ4_COMPRESSBOUND( ulLen ) + 32;
 #endif
+   pConnection->ulSendCount++;
    if( ulSent > pConnection->ulBufferLen )
    {
       pConnection->ulBufferLen = ulSent;
@@ -3340,7 +3343,9 @@ static HB_THREAD_STARTFUNC( leto_elch )
       LETOELCHDATA *   pData = ( LETOELCHDATA * ) Cargo;
       HB_SOCKET        hSocket = pData->hSocket;
       HB_FHANDLE       hPipe = pData->hPipe;
+#if defined( HB_OS_WIN )
       volatile int *   piStop = pData->piStop;
+#endif
       HB_BOOL          fPipeControl = hPipe != FS_ERROR;
    int              iChange;
    char             szBuffer[ 256 ];
@@ -3651,6 +3656,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->fDbEvalCompat = HB_TRUE;
       pConnection->fRefreshCount = HB_TRUE;
       pConnection->iBufRefreshTime = 1000;
+      pConnection->fBottomPrefetch = leto_BottomPrefetchDefault();
       memset( pConnection->cDopcode, 0, LETO_DOPCODE_LEN + 1 );
       pConnection->hSockPipe[ 0 ] = FS_ERROR;
       pConnection->hSockPipe[ 1 ] = FS_ERROR;
@@ -4855,16 +4861,94 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
    return HB_FAILURE;
 }
 
+/* Bottom record prefetch.
+   A client that sets RDDI_BOTTOMPREFETCH asks the server to add the bottom
+   record of the active order to the USE and ordListAdd answers, so a
+   dbGoBottom() that follows can be answered without a round trip.
+   The answer is used once, and only while all of these hold:
+   - no request went to the server on this connection since it arrived
+     (any write, lock, filter, scope or order change sends one),
+   - the active order and SET DELETED are the ones it was taken with,
+   - no transaction is active,
+   - the skip buffer would still be hot (RDDI_BUFREFRESHTIME, default 1 s):
+     the same rule by which a skip is answered from buffered records.
+   OFF by default: RDDI_BOTTOMPREFETCH, or environment LETO_BOTTOM_PREFETCH=1
+   on the client for a test without changing the application. */
+static HB_BOOL leto_BottomPrefetchDefault( void )
+{
+   char *  szEnv = hb_getenv( "LETO_BOTTOM_PREFETCH" );
+   HB_BOOL fOn = HB_FALSE;
+
+   if( szEnv )
+   {
+      fOn = ( *szEnv == '1' || *szEnv == 'T' || *szEnv == 't' || *szEnv == 'Y' || *szEnv == 'y' );
+      hb_xfree( szEnv );
+   }
+   return fOn;
+}
+
+static void leto_BottomForget( LETOTABLE * pTable )
+{
+   if( pTable->pBottomRec )
+   {
+      hb_xfree( pTable->pBottomRec );
+      pTable->pBottomRec = NULL;
+   }
+}
+
+/* ptr points to the record that ends an answer of ulLen bytes in the connection
+   buffer; a bottom record may follow it, marked with 'B' */
+static void leto_BottomKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable, const char * ptr, unsigned long ulLen )
+{
+   const char * ptrEnd = pConnection->szBuffer + ulLen;
+   HB_ULONG     ulRecLen;
+
+   leto_BottomForget( pTable );
+   if( ! pConnection->fBottomPrefetch || ptr + 3 >= ptrEnd )
+      return;
+   ptr += HB_GET_LE_UINT24( ( const HB_BYTE * ) ptr ) + 3;  /* skip current record */
+   if( ptr + 4 >= ptrEnd || *ptr != 'B' )
+      return;
+   ptr++;
+   ulRecLen = HB_GET_LE_UINT24( ( const HB_BYTE * ) ptr ) + 3;
+   if( ulRecLen < 10 || ptr + ulRecLen > ptrEnd )
+      return;
+   pTable->pBottomRec = ( char * ) hb_xgrab( ulRecLen + 1 );
+   memcpy( pTable->pBottomRec, ptr, ulRecLen );
+   pTable->pBottomRec[ ulRecLen ] = '\0';
+   pTable->llBottomTime = leto_MilliSec();
+   pTable->ulBottomSend = pConnection->ulSendCount;
+   pTable->pBottomTag = pTable->pTagCurrent;
+   pTable->fBottomDeleted = hb_setGetDeleted();
+}
+
+static HB_BOOL leto_BottomValid( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   int iRefresh = pTable->iBufRefreshTime;
+
+   if( ! pTable->pBottomRec || pConnection->fTransActive ||
+       pTable->ulBottomSend != pConnection->ulSendCount ||
+       pTable->pBottomTag != pTable->pTagCurrent ||
+       pTable->fBottomDeleted != hb_setGetDeleted() )
+      return HB_FALSE;
+#ifdef LETO_EXCL_HOTBUFFER
+   if( ! pTable->fShared )
+      return HB_TRUE;
+#endif
+   return iRefresh == 0 || ( iRefresh > 0 && ( int ) leto_MilliDiff( pTable->llBottomTime ) < iRefresh );
+}
+
 LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
                                        HB_BOOL fShared, HB_BOOL fReadOnly, const char * szCdp, unsigned int uiArea )
 {
    LETOCONNECTION * pCallerConn = pConnection;
    HB_BOOL      fMemIO = strstr( szFile, "mem:" ) != NULL;
-   char         szData[ HB_PATH_MAX + HB_RDD_MAX_ALIAS_LEN + HB_RDD_MAX_DRIVERNAME_LEN + 25 ];
+   char         szData[ HB_PATH_MAX + HB_RDD_MAX_ALIAS_LEN + HB_RDD_MAX_DRIVERNAME_LEN + 29 ];
    const char * ptr;
    char *       ptrTmp;
    LETOTABLE *  pTable;
    HB_ULONG     ulLen;
+   long         ulRecv;
    char         szNewAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
 
    if( ! szAlias || ! *szAlias )
@@ -4922,7 +5006,9 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    ulLen = eprintf( szData, "%c;%s;%s;%c%c;%s;%s;%d;%s;", LETOCMD_open, szFile, szAlias,
                     ( fShared ) ? 'T' : 'F', ( fReadOnly ) ? 'T' : 'F',
                     szCdp, pCallerConn->szDriver, uiArea, hb_setGetDateFormat() );
-   if( ! leto_DataSendRecv( pConnection, szData, ulLen ) )
+   if( pConnection->fBottomPrefetch )
+      ulLen += eprintf( szData + ulLen, "B%c;", hb_setGetDeleted() ? '1' : '0' );
+   if( ( ulRecv = leto_DataSendRecv( pConnection, szData, ulLen ) ) == 0 )
       return NULL;
 
    ptr = pConnection->szBuffer;
@@ -4983,6 +5069,7 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
 
    ptr = leto_ParseTagInfo( pTable, ptr );
    leto_ParseRecord( pConnection, pTable, ptr );
+   leto_BottomKeep( pConnection, pTable, ptr, ( unsigned long ) ulRecv );
 
    return pTable;
 }
@@ -5017,6 +5104,7 @@ HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable )
       }
       pTable->hTable = 0;
    }
+   leto_BottomForget( pTable );
 
    if( pTable->pFieldOffset )
    {
@@ -5328,11 +5416,10 @@ unsigned int LetoDbPutField( LETOTABLE * pTable, HB_USHORT uiIndex, const char *
    LETOFIELD * pField;
    HB_UCHAR *  ptr;
 
-   if( pTable->fReadonly )
-      return 0;
-
    if( ! pTable || ! uiIndex || uiIndex > pTable->uiFieldExtent )
       return 1;
+   if( pTable->fReadonly )
+      return 0;
    pField = pTable->pFields + uiIndex - 1;
 
    if( pField->uiType == HB_FT_MEMO || pField->uiType == HB_FT_BLOB ||
@@ -5350,8 +5437,10 @@ unsigned int LetoDbPutField( LETOTABLE * pTable, HB_USHORT uiIndex, const char *
       char * ptrv;
 
       /* removed leto_dateEncStr( szValue ) -- no verification for valid date */
-      if( ( ( HB_USHORT ) ulLen ) != pField->uiLen || strtoul( szValue, &ptrv, 10 ) < 101 ||
-          ! ptrv || ( ( HB_USHORT ) ( ptrv - szValue ) ) != pField->uiLen )
+      if( ( ( HB_USHORT ) ulLen ) != pField->uiLen )
+         return 1;
+      else if( pField->uiLen == 8 &&  /* 3 and 4 byte dates are binary */
+               ( strtoul( szValue, &ptrv, 10 ) < 101 || ! ptrv || ( ( HB_USHORT ) ( ptrv - szValue ) ) != pField->uiLen ) )
          return 1;
       memcpy( ptr, szValue, ulLen );
    }
@@ -5403,8 +5492,10 @@ unsigned int LetoDbPutField( LETOTABLE * pTable, HB_USHORT uiIndex, const char *
          memset( ptr, ' ', pField->uiLen - ulLen );
       }
    }
-   else if( ( HB_USHORT ) ulLen == pField->uiLen && ( pField->uiType == HB_FT_INTEGER || pField->uiType == HB_FT_AUTOINC ) )
+   else if( ( HB_USHORT ) ulLen == pField->uiLen )  /* binary fields: integer, double, currency, time, ... */
       memcpy( ptr, szValue, ulLen );
+   else
+      return 1;
 
    pTable->uiUpdated |= LETO_FLAG_UPD_CHANGE;
    *( pTable->pFieldUpd + uiIndex - 1 ) = 1;
@@ -5631,6 +5722,22 @@ HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable )
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
    Leto_VarExprSync( pConnection, pTable->pFilterVar, HB_FALSE );
+
+   /* bottom record that came with USE or ordListAdd, see leto_BottomValid() */
+   if( pTable->pBottomRec )
+   {
+      if( leto_BottomValid( pConnection, pTable ) )
+      {
+         leto_ParseRecord( pConnection, pTable, pTable->pBottomRec );
+         pTable->ptrBuf = NULL;
+         leto_BottomForget( pTable );
+#ifdef LETO_CLIENTLOG
+         leto_clientlog( NULL, 0, "LetoDbGoBottom answered from prefetched record %lu", pTable->ulRecNo );
+#endif
+         return 0;
+      }
+      leto_BottomForget( pTable );
+   }
 
    ulLen = eprintf( sData, "%c;%lu;-2;%c;", LETOCMD_goto, pTable->hTable,
                            ( char ) ( ( hb_setGetDeleted() ) ? 0x41 : 0x40 ) );
@@ -6546,7 +6653,7 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
 {
    LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
    unsigned long ulLen;
-   char          szData[ HB_PATH_MAX + 16 ];
+   char          szData[ HB_PATH_MAX + 24 ];
    char          szBagName[ HB_PATH_MAX ];
    const char *  ptr;
 
@@ -6564,7 +6671,10 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
       return HB_SUCCESS;
 
    pTable->fOrdListCleared = HB_FALSE;
+   leto_BottomForget( pTable );
    ulLen = eprintf( szData, "%c;%lu;%s;", LETOCMD_open_i, pTable->hTable, szBagName );
+   if( pConnection->fBottomPrefetch )
+      ulLen += eprintf( szData + ulLen, "B%c;", hb_setGetDeleted() ? '1' : '0' );
    ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
    if( ! ulLen || *pConnection->szBuffer != '+' )
       return HB_FAILURE;
@@ -6573,6 +6683,7 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
    if( ulLen >= 4 && ulLen - 4 > ( unsigned long ) ( ptr - pConnection->szBuffer ) )
    {
       leto_ParseRecord( pConnection, pTable, ptr );
+      leto_BottomKeep( pConnection, pTable, ptr, ulLen );
       if( pTable->fAutoRefresh )
          pTable->llCentiSec = leto_MilliSec();
    }
@@ -7432,6 +7543,38 @@ int LetoVarDel( LETOCONNECTION * pConnection, const char * szGroup, const char *
    }
 
    return 0;
+}
+
+/* server-wide named mutex request; cSub: LETOSUB_m*, ulWait: ms the server
+   may wait for LETOSUB_mlock ( server caps it ). Returns 1 = done, 0 = refused
+   ( not existing, not owner, already existing ), -1 = busy ( locked by
+   another connection, or no room ), -2 = no answer from server */
+int LetoMutex( LETOCONNECTION * pConnection, char cSub, const char * szName, unsigned long ulWait )
+{
+   unsigned long ulLen = 40 + strlen( szName );
+   char *        pData;
+   unsigned int  uiRes;
+
+   pData = ( char * ) hb_xgrab( ulLen );
+   if( cSub == LETOSUB_mlock )
+      ulLen = eprintf( pData, "%c;%c;%s;%lu;", LETOCMD_mutex, cSub, szName, ulWait );
+   else
+      ulLen = eprintf( pData, "%c;%c;%s;", LETOCMD_mutex, cSub, szName );
+
+   uiRes = leto_DataSendRecv( pConnection, pData, ulLen );
+   hb_xfree( pData );
+   if( uiRes >= 4 )
+   {
+      const char * ptr = pConnection->szBuffer;
+
+      if( *ptr == '+' )
+         return 1;
+      if( ! strncmp( ptr, "-003", 4 ) )
+         return -1;
+      return 0;
+   }
+
+   return -2;
 }
 
 const char * LetoVarGetList( LETOCONNECTION * pConnection, const char * szGroup, HB_LONG lMaxLen )

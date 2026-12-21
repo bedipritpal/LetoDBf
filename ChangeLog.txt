@@ -2,6 +2,37 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-21  Claude, for Pritpal Bedi
+  * source/server/letofunc.c
+    ! Accept the udf_reload request ( './letodb reload' ) only from the
+      server machine itself ( loopback or one of its own addresses ), and
+      only with a plain file name in the server directory. Before, any
+      client that reached the port could unload the UDFs and, with '../'
+      in the name, load another .hrb file from anywhere the server could
+      read. LetoDB 2.18 b1 also limits udf_rel to 127.0.0.1.
+
+2026-12-20  Claude, for Pritpal Bedi
+  * source/server/leto_2.c
+    ! Close a connection whose first request is not LETOCMD_intro, so no
+      table or file request runs without login. Allowed before intro:
+      intro, zip (encryption setup), stop and udf_reload. Adapted from
+      LetoDB 2.18 b1 by Alexander Kresin (letofunc.c, 2026-08), which
+      refuses every request but intro, stop and udf_rel before intro.
+  * source/client/letocl.c
+    ! LetoDbPutField(): check pTable for NULL before its fReadonly flag.
+    ! LetoDbPutField(): copy binary fields (double, currency, time,
+      timestamp, varlength, ...) of the full field length, and 3 or 4 byte
+      binary dates; refuse other values instead of reporting success
+      without writing them. Adapted from LetoDB letocl.c, changed between
+      2.17 b3 (2016-10) and 2.17 b4 (2026-08).
+    ; The other 2026 server fixes of LetoDB 2.17 b4 to 2.19 b4 were
+      checked against this tree and are already in it or do not apply:
+      strcpy() of order names (LetoDBf takes no order name in seek, skip
+      or goto, and bounds tag names to LETO_MAX_TAGNAME), the
+      '! pCurAStru < 0' precedence checks (not present), clearing the
+      filter on close (582e5ed), the pre-intro receive limit (b0f0c77)
+      and the RdIni() rewrite (3147963).
+
 2026-12-19  Pritpal Bedi
   * include/srvleto.h
   * source/server/letofunc.c
@@ -33,7 +64,118 @@
   + tests/test_vfconn.prg
     ; Linux: test_vf 73/73, test_vfconn 21/21, test_fhandle 12/12, tests/test_file.prg unchanged
 
+2026-12-18  Pritpal Bedi
+  + source/server/letomutex.c
+  * include/cmdleto.h
+  * source/server/letofunc.c
+  * source/server/leto_2.c
+  * letodb.hbp
+  * letodbsvc.hbp
+  * letodbaddon.hbp
+  * makefile.vc
+    + Server-wide named mutexes, new command 'G'. A connection owns a locked
+      mutex; on connection end its locks are released and the names it
+      created are destroyed, unless another live connection holds one, which
+      then takes it over. A waiting lock request waits at most 2 s on the
+      server, with the HVM unlocked.
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/letomgmn.c
+    + Leto_MutexCreate(), Leto_MutexLock(), Leto_MutexTryLock(),
+      Leto_MutexUnlock(), Leto_MutexDestroy(). Leto_MutexLock() waits in
+      200 ms server requests, releasing the client lib mutex in between, so
+      other threads sharing the connection are not blocked.
+  * Readme.txt
+    + section 7.13 Named mutex functions
+  + tests/test_mutex.prg
+    + multi-process test: semantics, timeouts, wake-up, dead creator/holder
+      cleanup, name hand-over, multi-threaded client
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Reserve enough bottom margin in the traffic graph to show the
+      zero-rate Y-axis label without clipping it.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Use a network-traffic icon for the GTK4 tray item instead of the
+      generic server icon, which appears as a cloud in Ubuntu's theme.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Display CPU values rounded down to zero as <1%, since server statistics
+      report integer percentages; widen the graph axis for full unit labels.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Use nested two-argument MAX() calls for Harbour compatibility when
+      calculating the traffic graph scale.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    ! Match the Windows traffic panel to the KDE Plasmoid, showing scaled
+      B/s, KiB/s and MiB/s axes, download/upload rates, CPU and sample count.
+    ! Plot server downloads and uploads in the correct direction using
+      aggregate LetoDBf protocol counters, not network-interface traffic.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg, utils/monitor/tray_win.c
+    + Localize the HwGUI monitor using the system language, matching the
+      Portuguese, English, Chinese, French, Spanish, Italian, Hindi, and
+      Russian catalogs used by the KDE and GNOME versions.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/letocl.c
+    ! Declare pThreadStop only on Windows, where the thread-stop path uses it.
+  * utils/monitor/monitor.hbp
+    ! Build the Windows monitor with Unicode enabled.
+  * utils/monitor/monitor.prg
+    ! Show the monitor start time and uptime, preserve UTF-8 labels, and keep
+      tray open/exit handling reliable on Windows.
+    ! Increase the window height so the Sair button is fully visible on
+      Windows and GTK.
+
+2026-12-17  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/monitor.prg
+    + Write Error.log beside the executable with popup-opening steps and
+      Harbour error details/stack for Windows tray activation failures.
+  * utils/monitor/monitor.prg
+    + Add a Windows tray context menu with actions to open/close the monitor
+      and exit; the tray was previously initialized without a menu.
+    ! Explicitly show the Windows child controls when reopening the hidden
+      graph window, then refresh the graph and labels.
+  * utils/monitor/monitor.prg
+    ! Redraw every child control when the Windows tray popup is shown and
+      intercept SC_CLOSE before HwGUI removes the tray icon.
+  * utils/monitor/monitor.prg
+    ! Keep the Windows graph popup compact beside the tray and redraw its
+      stored traffic samples when it opens.
+  * utils/monitor/monitor.prg
+    ! Check nullable tray icon handles with Empty() instead of comparing
+      Harbour pointer and numeric values.
+  * utils/monitor/monitor.prg
+    ! Start the Windows monitor hidden in the tray and draw the live traffic
+      graph in its tray icon; show an offline mark when the server is down.
+    ! Anchor the expanded graph window above the tray icon when activated.
+  * utils/monitor/tray_win.c, utils/monitor/monitor.hbp
+    + Draw and update the Windows tray graph icon from sampled server rates.
+  * source/common/PMurHash.c
+    ! Calculate input alignment with uintptr_t instead of casting a pointer to
+      long, avoiding pointer-width warnings on 64-bit Windows compilers.
+  + utils/monitor/
+    + Add HwGUI traffic monitor, KDE Plasma 6 Plasmoid and GNOME Shell 45-51
+      extension with compact traffic graphs and server-offline indicators.
+    + Add Harbour query helper and Portuguese/English installation guides.
+    ; Validate GNOME Shell 51 in headless mode with two simulated query samples
+      and no extension JavaScript errors.
+  * Readme.txt
+    + Document the traffic monitor and link to its detailed guide.
+
 2026-12-16  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    ; Suppress Clang's unused assignment warning from Harbour's startup macro.
+  * source/server/letofunc.c
+    ! Compile ForceOpt state only when BM support is enabled, where it is used.
   * include/letocl.h
   * source/client/letocl.c
     ! Let the Windows auxiliary error thread observe an explicit stop signal
