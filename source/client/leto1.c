@@ -4210,7 +4210,9 @@ static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
    errCode = SUPER_SETREL( ( AREAP ) pArea, pRelInf );
    if( errCode == HB_SUCCESS )
    {
+      /* without a text the server can't know the relation, it is done at client */
       if( pConnection->uiServerMode >= 3 &&  /* only possible in No_Save_WA = 1 */
+          ( hb_itemGetCLen( pRelInf->abKey ) || ! HB_IS_BLOCK( pRelInf->itmCobExpr ) ) &&
           leto_CheckArea( ( LETOAREAP ) hb_rddGetWorkAreaPointer( pRelInf->lpaChild->uiArea ) ) )
       {
          char *   szData = NULL;

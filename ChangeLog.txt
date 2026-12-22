@@ -4,6 +4,10 @@
 
 2026-12-22  Pritpal Bedi
   * source/client/leto1.c
+    ! dbSetRelation() with a codeblock but without the text raised error 1020
+      with No_Save_WA = 1, DBFCDX accepts it. The relation is then evaluated
+      at the client only.
+  * source/client/leto1.c
     ! closing a table with a relation, also by dbCloseAll(), crashed if the
       child was not read since the last move of the parent: the pending
       relation was evaluated after the parent was closed.
