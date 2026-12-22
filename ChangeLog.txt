@@ -22,6 +22,14 @@
         Limit: a folder replaced by a link by another local process while
         a connection is open is not seen by that connection; new
         connections walk it again.
+      - leto_PathJailOk() ( table and index open/create only ) checks the
+        client name for DataPath confinement but no longer for links: the
+        final file name is checked for links right after, so each name is
+        checked once instead of twice.
+      - leto_TablePathOk() on Windows: one FindFirstFileExW( "name.*" )
+        returns all companions with their attributes, instead of six
+        GetFileAttributesW() calls; falls back to the per-name check if the
+        lookup fails.
     % leto_TablePathOk(): check the six companion names ( .cdx, .fpt ... )
       by their own name only; their folders are the table's, already walked.
       Per table open on Windows this is about 10 instead of 24
