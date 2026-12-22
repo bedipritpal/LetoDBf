@@ -1824,6 +1824,61 @@ static HB_BOOL leto_TablePathOk( const char * szFull )
    if( ( HB_SIZE ) ( pDot - szFull ) + 5 >= sizeof( szCompanion ) )
       return HB_FALSE;
    memcpy( szCompanion, szFull, pDot - szFull );
+#if defined( HB_OS_WIN )
+   {
+      /* one directory lookup for "name.*" returns every companion with its
+       * attributes, instead of one GetFileAttributesW() per extension */
+      WIN32_FIND_DATAW fd;
+      HANDLE     hFind;
+      HB_WCHAR * szWide;
+      HB_SIZE    nBase = pDot - szFull, nDir = pSep ? ( HB_SIZE ) ( pSep - szFull ) + 1 : 0;
+      HB_BOOL    fOk = HB_TRUE;
+
+      strcpy( szCompanion + nBase, ".*" );
+      if( s_bLowerPath && strlen( szCompanion ) > strlen( s_pDataPath ) )
+         hb_strLower( szCompanion + strlen( s_pDataPath ), strlen( szCompanion + strlen( s_pDataPath ) ) );
+      szWide = hb_fsNameConvU16( szCompanion );
+      if( szWide )
+      {
+         hFind = FindFirstFileExW( ( LPCWSTR ) szWide, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0 );
+         hb_xfree( szWide );
+         if( hFind == INVALID_HANDLE_VALUE )
+         {
+            DWORD err = GetLastError();
+            if( err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND )
+               return HB_TRUE;
+         }
+         else
+         {
+            do
+            {
+               if( fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT )
+               {
+                  char * szName = hb_osStrU16Decode( ( const HB_WCHAR * ) fd.cFileName );
+                  HB_SIZE nName = szName ? strlen( szName ) : 0;
+
+                  /* only "base.ext" with a checked extension matters; a link
+                     under another name is checked when that name is opened */
+                  if( nName == nBase - nDir + 4 && ! hb_strnicmp( szName, szFull + nDir, nBase - nDir ) )
+                  {
+                     for( i = 0; extensions[ i ]; ++i )
+                        if( ! hb_stricmp( szName + nBase - nDir, extensions[ i ] ) )
+                           fOk = HB_FALSE;
+                  }
+                  else if( ! szName )
+                     fOk = HB_FALSE;
+                  if( szName )
+                     hb_xfree( szName );
+               }
+            }
+            while( fOk && FindNextFileW( hFind, &fd ) );
+            FindClose( hFind );
+            return fOk;
+         }
+      }
+      /* lookup failed: check each name below */
+   }
+#endif
    for( i = 0; extensions[ i ]; ++i )
    {
       strcpy( szCompanion + ( pDot - szFull ), extensions[ i ] );
@@ -1951,7 +2006,10 @@ static HB_BOOL leto_PathJail( char * szPath )
    return leto_PathJailEx( szPath, HB_TRUE );
 }
 
-/* HB_TRUE when the first nLen chars of a client file name stay inside DataPath */
+/* HB_TRUE when the first nLen chars of a client file name stay inside DataPath.
+ * Used by table and index open/create only, which check the final file name
+ * for links with leto_TablePathOk() or leto_ResolvedPathOk() once the RDD
+ * has added its extension and path, so no link walk here. */
 static HB_BOOL leto_PathJailOk( const char * szName, HB_SIZE nLen )
 {
    char szJail[ HB_PATH_MAX ];
@@ -1960,7 +2018,7 @@ static HB_BOOL leto_PathJailOk( const char * szName, HB_SIZE nLen )
       return HB_FALSE;
    memcpy( szJail, szName, nLen );
    szJail[ nLen ] = '\0';
-   return leto_PathJail( szJail );
+   return leto_PathJailEx( szJail, HB_FALSE );
 }
 
 static HB_USHORT leto_DataPathEx( const char * szFilename, char * szBuffer, HB_BOOL fLinks )
