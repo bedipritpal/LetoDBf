@@ -11733,6 +11733,22 @@ HB_FUNC( LETO_DBJOIN )  /* ( cSlaveAlias, cDestAlias, aFields(*) , cFor ) - (*) 
    hb_itemRelease( pFields );
 }
 
+/* SET DELETED of the client, sent as "B0;"/"B1;" or "D0;"/"D1;" with USE and
+   ordListAdd: the first record depends on it, both go to the top.
+   Returns 0 or 1, or -1 if not sent ( older client ) */
+static int leto_DeletedParam( PUSERSTRU pUStru, const char * szParam )
+{
+   if( ( szParam[ 0 ] != 'B' && szParam[ 0 ] != 'D' ) ||
+       ( szParam[ 1 ] != '0' && szParam[ 1 ] != '1' ) || szParam[ 2 ] != ';' )
+      return -1;
+   if( pUStru->bDeleted != ( szParam[ 1 ] == '1' ) )
+   {
+      pUStru->bDeleted = ( szParam[ 1 ] == '1' );
+      leto_setSetDeleted( pUStru->bDeleted );
+   }
+   return szParam[ 1 ] - '0';
+}
+
 /* Bottom record prefetch: a client may ask, with "B0;" or "B1;" (its SET
    DELETED) at the end of a USE or ordListAdd request, for the bottom record of
    the active order to be added to the answer, marked with 'B', so that a
@@ -17330,14 +17346,14 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
       if( ptr2 )
       {
          pp5 = ptr2 + 1;
-         if( ( ptr2 = strchr( pp5, ';' ) ) != NULL &&
-             ptr2[ 1 ] == 'B' && ( ptr2[ 2 ] == '0' || ptr2[ 2 ] == '1' ) && ptr2[ 3 ] == ';' )
-            iBottom = ptr2[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
-         if( ptr2 )
+         if( ( ptr2 = strchr( pp5, ';' ) ) != NULL )
          {
-            char * szExt = ptr2 + ( iBottom >= 0 ? 4 : 1 );
+            int    iDeleted = leto_DeletedParam( pUStru, ptr2 + 1 );
+            char * szExt = ptr2 + ( iDeleted >= 0 ? 4 : 1 );
             char * ptrEnd = strchr( szExt, ';' );
 
+            if( iDeleted >= 0 && ptr2[ 1 ] == 'B' )
+               iBottom = iDeleted;  /* bottom record prefetch, see leto_BottomAppend() */
             if( ptrEnd && ptrEnd - szExt > 2 && ptrEnd - szExt <= HB_MAX_FILE_EXT + 1 &&
                 szExt[ 0 ] == 'I' && szExt[ 1 ] == '.' && bShared && ! bMemIO )
             {
@@ -18580,9 +18596,13 @@ static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULO
          leto_wUsLog( pUStru, -1, "ERROR open index: path outside DataPath refused" );
          errcode = HB_FAILURE;
       }
-      else if( ( HB_ULONG ) ( pp1 - szRawData ) + 3 < ulRawLen && pp1[ 1 ] == 'B' &&
-               ( pp1[ 2 ] == '0' || pp1[ 2 ] == '1' ) && pp1[ 3 ] == ';' )
-         iBottom = pp1[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
+      else if( ( HB_ULONG ) ( pp1 - szRawData ) + 3 < ulRawLen )
+      {
+         int iDeleted = leto_DeletedParam( pUStru, pp1 + 1 );
+
+         if( iDeleted >= 0 && pp1[ 1 ] == 'B' )
+            iBottom = iDeleted;  /* bottom record prefetch, see leto_BottomAppend() */
+      }
    }
 
    if( errcode == HB_FAILURE )

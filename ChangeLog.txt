@@ -3,6 +3,11 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * source/client/letocl.c
+  * source/server/letofunc.c
+    ! USE and ordListAdd() went to a first record chosen with the SET DELETED of
+      the last move, not with the current one. It is now sent with both, as
+      "D0;"/"D1;" at the end where no bottom record is asked. Older servers ignore it.
   * include/letocl.h
   * source/client/leto1.c
   * source/client/letocl.c

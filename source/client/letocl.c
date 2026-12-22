@@ -5422,8 +5422,7 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    ulLen = eprintf( szData, "%c;%s;%s;%c%c;%s;%s;%d;%s;", LETOCMD_open, szFile, szAlias,
                     ( fShared ) ? 'T' : 'F', ( fReadOnly ) ? 'T' : 'F',
                     szCdp, pCallerConn->szDriver, uiArea, hb_setGetDateFormat() );
-   if( pConnection->fBottomPrefetch )
-      ulLen += eprintf( szData + ulLen, "B%c;", hb_setGetDeleted() ? '1' : '0' );
+   ulLen += eprintf( szData + ulLen, "%c%c;", pConnection->fBottomPrefetch ? 'B' : 'D', hb_setGetDeleted() ? '1' : '0' );
    leto_BagForget( pConnection );
    fBagHint = pConnection->fOpenBag && pConnection->szBagExt[ 0 ] && pConnection->uiBagMiss < 3 &&
               fShared && ! fMemIO && ! pConnection->fTransActive && ! hb_setGetAutOpen() &&
@@ -7274,8 +7273,7 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
    else
    {
       ulLen = eprintf( szData, "%c;%lu;%s;", LETOCMD_open_i, pTable->hTable, szBagName );
-      if( pConnection->fBottomPrefetch )
-         ulLen += eprintf( szData + ulLen, "B%c;", hb_setGetDeleted() ? '1' : '0' );
+      ulLen += eprintf( szData + ulLen, "%c%c;", pConnection->fBottomPrefetch ? 'B' : 'D', hb_setGetDeleted() ? '1' : '0' );
       ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
       if( ! ulLen || *pConnection->szBuffer != '+' )
          return HB_FAILURE;
