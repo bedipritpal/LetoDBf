@@ -2,6 +2,15 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-22  Pritpal Bedi
+  * source/server/letofunc.c
+    ! leto_PathHasNoLinks(): stop at a directory mask ( '*' or '?' ). On
+      Windows GetFileAttributesW() fails a mask with ERROR_INVALID_NAME, so
+      every directory listing with a mask through the DataPath jail was
+      refused and came back empty ( e.g. Directory( "data\*.dbf" ) ). The
+      folders above the mask are still checked, and each matched name is
+      checked again when it is opened.
+
 2026-07-31  Itamar Lins (itamarlins @ gmail.com)
   + include/letotxid.h
   * include/srvleto.h

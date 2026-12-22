@@ -1647,6 +1647,10 @@ static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
    for( i = 0; i <= nRel; ++i )
    {
       char c = szFull[ nRoot + i ];
+      if( c == '*' || c == '?' )
+         break;  /* directory mask: the folders above were checked; a name it
+                    matches is checked again when it is opened. On Windows
+                    GetFileAttributesW() fails a mask with ERROR_INVALID_NAME */
       if( c != DEF_SEP && c != '\0' )
          continue;
       szFull[ nRoot + i ] = '\0';
