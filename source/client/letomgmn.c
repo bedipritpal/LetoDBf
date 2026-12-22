@@ -1587,6 +1587,28 @@ static void LETO_GETSERVERVERSION_impl( void )
       hb_retc( "" );
 }
 
+/* LETOF_CLIENTKIT() --> cKit, build id of the linked client library */
+HB_FUNC( LETOF_CLIENTKIT )
+{
+   hb_retc( LETO_KIT_ID );
+}
+
+/* LETOF_SERVERKIT() --> cKit, build id of the connected server */
+static void LETOF_SERVERKIT_impl( void );
+HB_FUNC( LETOF_SERVERKIT )
+{
+   leto_mtxLockCurrent();
+   LETOF_SERVERKIT_impl();
+   leto_TraceFn( "letof_serverkit" );
+   leto_mtxUnlockArea();
+}
+static void LETOF_SERVERKIT_impl( void )
+{
+   LETOCONNECTION * pCurrentConn = letoGetCurrConn();
+
+   hb_retc( pCurrentConn ? pCurrentConn->szKit : "" );
+}
+
 static void LETO_CPUCORES_impl( void );
 HB_FUNC( LETO_CPUCORES )
 {

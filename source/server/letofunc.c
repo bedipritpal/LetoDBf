@@ -14043,7 +14043,7 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
       {
          char * szVersion = hb_verHarbour();
 
-         hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;",
+         hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;kit:%s;",
                       ( pUStru->szAccess[ 0 ] & 0x1 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x2 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x4 ) ? 'Y' : 'N',
@@ -14051,7 +14051,8 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
                       s_uiMemoType, s_uiMemoBlocksize, s_uiLockExtended, pUStru->iPort,
                       s_iAutOrder,
                       s_bNoSaveWA ? ( s_bShareTables ? '4' : '3' ) : ( s_bShareTables ? '2' : '1' ),
-                      s_bLowerPath ? '1' : '0' );
+                      s_bLowerPath ? '1' : '0',
+                      LETO_KIT_ID );  /* clients before LETOF_SERVERKIT() ignore it */
          hb_xfree( szVersion );
          pData = pBuf;
          letoSetUStru( pUStru );

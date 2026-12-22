@@ -1475,6 +1475,14 @@ A. Internals
  Returns version of LetoDBf server, with given .T. boolean parameter the version of Harbour at
  compile time.
 
+      LETOF_CLIENTKIT()                                        ==> cKit
+      LETOF_SERVERKIT()                                        ==> cKit
+ Return the build id of the linked client library, and of the server of the active connection, to see
+ if both come from the same kit. It is the id given at compile time with -DLETO_KIT=<id>, e.g. the git
+ commit, or "dev" if built without. The server sends its id once with the answer to the connect, so
+ there is no extra request. LETOF_SERVERKIT() is empty without a connection, or if the server is older
+ than this function.
+
       LETO_GETLOCALIP( [ lLocal ] )                            ==> IP address of client [ server ]
  Returns IP address of first found interface for subnet, which may be the wrong one,
  if you have multiple ( physical or logical like bridges ) NICs for that subnet.

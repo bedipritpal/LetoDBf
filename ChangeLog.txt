@@ -3,6 +3,16 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/letomgmn.c
+  * source/server/letofunc.c
+  * Readme.txt
+  * tests/test_kit.prg
+    + LETOF_CLIENTKIT(), LETOF_SERVERKIT(): build id (-DLETO_KIT=<id>) of the
+      client library and of the connected server. The server adds "kit:<id>;"
+      at the end of its answer to LETOCMD_intro, older clients ignore it. With
+      an older server LETOF_SERVERKIT() is empty.
   * source/client/leto1.c
     ! a related child with a SCOPED relation not read since the parent moved:
       dbGoTop(), dbGoBottom(), dbGoto(), dbSeek(), dbAppend(), ordKeyGoto(),

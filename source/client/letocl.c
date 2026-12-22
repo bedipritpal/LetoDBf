@@ -3965,6 +3965,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->uiProto = 3;
       pConnection->uiTBufOffset = 7;
       pConnection->szVersion[ 0 ] = '\0';
+      pConnection->szKit[ 0 ] = '\0';
       pConnection->uiMajorVer = 0;
       pConnection->uiMinorVer = 0;
       pConnection->fMustResync = HB_FALSE;
@@ -4126,6 +4127,22 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                      pConnection->iServerPort = uiServerPort;  /* port at server side, after accept() */
                      pConnection->uiServerMode = ( HB_USHORT ) uiSrvMode;
                      pConnection->fLowerCase = uiLowerCase ? HB_TRUE : HB_FALSE;
+
+                     /* "kit:<id>;" is missing in the answer of older servers */
+                     if( ( ptr2 = strstr( ptr2, ";kit:" ) ) != NULL )
+                     {
+                        char * pEnd = strchr( ptr2 += 5, ';' );
+
+                        if( pEnd != NULL )
+                        {
+                           HB_SIZE nLen = pEnd - ptr2;
+
+                           if( nLen >= sizeof( pConnection->szKit ) )
+                              nLen = sizeof( pConnection->szKit ) - 1;
+                           memcpy( pConnection->szKit, ptr2, nLen );
+                           pConnection->szKit[ nLen ] = '\0';
+                        }
+                     }
 
                      /* now the second socket for errors if MT is supported */
 #ifndef LETO_NO_THREAD
