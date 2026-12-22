@@ -6808,9 +6808,46 @@ static HB_ERRCODE w_letoGetRec( AREAP area, HB_BYTE ** param )
    return r;
 }
 
+/* A field of the record buffer can be read without the connection gate: the
+   buffer belongs to this workarea, and nothing has to be asked at the server.
+   Not for memo fields, nor when the record may have to be refreshed first. */
+static HB_BOOL leto_FieldIsLocal( LETOAREAP pArea, HB_USHORT uiIndex )
+{
+   const LETOTABLE * pTable = pArea->pTable;
+
+   if( ! pTable || pArea->lpdbPendingRel || pTable->fGoPending ||
+       ! uiIndex || uiIndex > pArea->area.uiFieldCount )
+      return HB_FALSE;
+   if( pTable->fAutoRefresh && pTable->iBufRefreshTime && pTable->fShared &&
+       ! pTable->fFLocked && ! pTable->fRecLocked && ! pTable->fReadonly )
+      return HB_FALSE;
+
+   switch( pArea->area.lpFields[ uiIndex - 1 ].uiType )
+   {
+      case HB_FT_STRING:
+      case HB_FT_LONG:
+      case HB_FT_DATE:
+      case HB_FT_LOGICAL:
+      case HB_FT_FLOAT:
+      case HB_FT_INTEGER:
+      case HB_FT_CURRENCY:
+      case HB_FT_AUTOINC:
+      case HB_FT_ROWVER:
+      case HB_FT_DOUBLE:
+      case HB_FT_CURDOUBLE:
+      case HB_FT_TIME:
+      case HB_FT_MODTIME:
+      case HB_FT_TIMESTAMP:
+         return ! leto_mtxHasDelayedError();
+   }
+   return HB_FALSE;
+}
+
 static HB_ERRCODE w_letoGetValue( AREAP area, HB_USHORT index, PHB_ITEM param )
 {
    HB_ERRCODE r;
+   if( leto_FieldIsLocal( ( LETOAREAP ) area, index ) )
+      return letoGetValue( ( LETOAREAP ) area, index, param );
    leto_LockArea( area );
    r = letoGetValue( ( LETOAREAP ) area, index, param );
    if( r != HB_SUCCESS ) leto_TraceRdd( "letoGetValue", 0, r, NULL );

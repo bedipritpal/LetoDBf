@@ -173,11 +173,9 @@ HB_ERRCODE delayedError( void );
 #ifndef LETO_NO_THREAD
 static HB_BOOL leto_hasDelayedError( void )
 {
-   HB_BOOL found;
-   HB_GC_LOCKE();
-   found = s_pError != NULL;
-   HB_GC_UNLOCKE();
-   return found;
+   /* only a look, without the lock: it is asked for each field, and an error
+      just being set is seen by the next call. delayedError() takes the lock. */
+   return * ( PHB_ITEM volatile * ) &s_pError != NULL;
 }
 #endif
 

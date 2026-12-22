@@ -3,6 +3,14 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * source/client/letocl.c
+  * source/client/leto1.c
+    % MT client: a field of the record buffer is read without the connection
+      gate, as Bof() and Eof(). Threads reading fields blocked each other:
+      Harbour tests/speedtst.prg --scale --thread=4 --only=013,014,015 needed
+      25 s, now 0.2 s as DBFCDX. Memo fields, a pending relation or DbGoto()
+      and DBI_AUTOREFRESH still use the gate. The check for a delayed error
+      no longer takes a lock.
   * include/letocl.h
   * source/client/letocl.c
   * source/client/leto1.c
