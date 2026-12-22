@@ -9007,6 +9007,23 @@ static void leto_Scope( PUSERSTRU pUStru, char * szData )
    leto_SendAnswer( pUStru, pData, 4 );
 }
 
+/* One index read lock for a block of skips, instead of lock/ check/ unlock for each of them.
+ * Returns HB_TRUE if locked, then it must be unlocked before the answer is send */
+static HB_BOOL leto_OrdReadLock( AREAP pArea, HB_BOOL bLock )
+{
+   DBORDERINFO pInfo;
+   HB_BOOL     bLocked;
+
+   memset( &pInfo, 0, sizeof( DBORDERINFO ) );
+   pInfo.itmNewVal = hb_itemPutL( NULL, bLock );
+   pInfo.itmResult = hb_itemPutL( NULL, HB_FALSE );
+   bLocked = SELF_ORDINFO( pArea, DBOI_READLOCK, &pInfo ) == HB_SUCCESS && hb_itemGetL( pInfo.itmResult );
+   hb_itemRelease( pInfo.itmNewVal );
+   hb_itemRelease( pInfo.itmResult );
+
+   return bLocked;
+}
+
 static void leto_Skip( PUSERSTRU pUStru, char * szData )
 {
    AREAP        pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
@@ -9067,6 +9084,9 @@ static void leto_Skip( PUSERSTRU pUStru, char * szData )
          {
             HB_USHORT i = 1;
             HB_ULONG  ulLenRec;
+            /* not with a filter: its expression may be slow or use the index itself */
+            HB_BOOL   bOrdLock = pAStru->uiSkipBuf > 2 && pAStru->pTStru->bShared && ! pArea->dbfi.itmCobExpr &&
+                                 ! pAStru->itmFltExpr && leto_OrdReadLock( pArea, HB_TRUE );
 
             ulRelPos += lSkip;
             while( i++ < pAStru->uiSkipBuf )
@@ -9105,6 +9125,8 @@ static void leto_Skip( PUSERSTRU pUStru, char * szData )
                   break;
                }
             }
+            if( bOrdLock )
+               leto_OrdReadLock( pArea, HB_FALSE );
 #if 0  /* re-sync with client ? */
             if( s_bNoSaveWA )
                leto_GotoIf( pArea, ulRecNo );

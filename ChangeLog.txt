@@ -3,6 +3,11 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * source/server/letofunc.c
+    % leto_Skip(): shared table, no filter: one index read lock over the
+      whole read-ahead block instead of lock, check and unlock per record
+      ( DBOI_READLOCK ). Walk of 20000 records, Linux loopback: about 20 %
+      faster; other processes write to the index between two blocks.
   * source/client/letocl.c
     + -DLETO_NO_CONNECTION_LOCKING builds the client with the single
       process-wide lock instead of connection-scoped locking, to compare.
