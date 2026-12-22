@@ -4,8 +4,7 @@
  * cleanup after a dead creator/ holder are checked across connections.
  *
  * Build:  hbmk2 test_mutex.prg -mt -gtcgi rddleto.hbc ( or -L<lib> -lrddleto )
- * Run:    test_mutex            server at //127.0.0.1:2812/, or
- *         set LETO_TEST_ADDR=//host:port/
+ * Set LETO_TEST_ADDR=//host:port/ to a disposable server.
  * Ends with "ALL PASSED" and errorlevel 0.
  */
 REQUEST LETO
@@ -17,7 +16,12 @@ STATIC s_cAddr
 
 PROCEDURE Main( cRole, cName, cArg )
    s_cExe := hb_ProgName()
-   s_cAddr := iif( Empty( GetEnv( "LETO_TEST_ADDR" ) ), "//127.0.0.1:2812/", GetEnv( "LETO_TEST_ADDR" ) )
+   s_cAddr := GetEnv( "LETO_TEST_ADDR" )
+   IF Empty( s_cAddr )
+      ? "Set LETO_TEST_ADDR to a disposable server."
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
    IF leto_Connect( s_cAddr ) == -1
       ? "connect failed" ; ErrorLevel( 2 ) ; RETURN
    ENDIF

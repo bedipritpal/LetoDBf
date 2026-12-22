@@ -21,7 +21,9 @@ PROCEDURE Main( cAddr )
    LOCAL cServer, aThreads := {}, i, xCargo, nSum, lOk
 
    IF Empty( cAddr )
-      cAddr := "127.0.0.1:2812"
+      ? "Specify a disposable server host:port."
+      ErrorLevel( 2 )
+      RETURN
    ENDIF
    cServer := "//" + cAddr + "/"
 

@@ -177,7 +177,7 @@ static void leto_ClearVarCache( void )
 {
    PHB_ITEM * ppItemTSD = ( PHB_ITEM * ) hb_stackGetTSD( &s_TSDitem );
 
-   if( ppItemTSD )
+   if( ppItemTSD && *ppItemTSD )
    {
       hb_itemRelease( *ppItemTSD );
       *ppItemTSD = NULL;
@@ -789,7 +789,7 @@ void leto_Variables( PUSERSTRU pUStru, char * szData )
             pData = ( char * ) hb_xgrab( ulLen + 16 );
             ulLen = sprintf( pData, "+%d;", uiItemCount );
             ptrTmp = pData + ulLen;
-            for( uiGroup = 0; uiGroup < s_uiVarGroupsCurr; uiGroup++ )
+            for( uiGroup = 0; uiGroup < s_uiVarGroupsAlloc; uiGroup++ )
             {
                if( ( s_pVarGroups + uiGroup )->szName )
                {
@@ -923,6 +923,8 @@ HB_FUNC( LETO_VARGET )
    const char * pVar = hb_parclen( 2 ) ? hb_parc( 2 ) : NULL;
    LETO_VAR *   pItem;
 
+   if( ! pUStru )
+      return;
    if( ! pVarGroup || ! leto_stricmp( pVarGroup, VARSOWN_GROUP ) )
    {
       eprintf( cUserGroup, VARSOWN_MASK, VARSOWN_GROUP, pUStru->iUserStru );
@@ -959,6 +961,8 @@ HB_FUNC( LETO_VARGETSAVE )
    const char * pVar = hb_parclen( 2 ) ? hb_parc( 2 ) : NULL;
    LETO_VAR *   pItem;
 
+   if( ! pUStru )
+      return;
    if( ! pVarGroup || ! leto_stricmp( pVarGroup, VARSOWN_GROUP ) )
    {
       eprintf( cUserGroup, VARSOWN_MASK, VARSOWN_GROUP, pUStru->iUserStru );
@@ -998,6 +1002,8 @@ HB_FUNC( LETO_VARSET )
    char         cFlag1 = HB_ISNUM( 4 ) ? ( char ) hb_parni( 4 ) | LETO_VCREAT : LETO_VCREAT;
    LETO_VAR *   pItem = NULL;
 
+   if( ! pUStru )
+      return;
    if( ! pVarGroup || ! leto_stricmp( pVarGroup, VARSOWN_GROUP ) )
    {
       eprintf( cUserGroup, VARSOWN_MASK, VARSOWN_GROUP, pUStru->iUserStru );
@@ -1082,6 +1088,8 @@ static void leto_var_incdec( HB_BOOL fInc )
    char         cFlag1 = HB_ISNUM( 3 ) ? ( char ) hb_parni( 3 ) | LETO_VCREAT : LETO_VCREAT;
    LETO_VAR *   pItem = NULL;
 
+   if( ! pUStru )
+      return;
    if( ! pVarGroup || ! leto_stricmp( pVarGroup, VARSOWN_GROUP ) )
    {
       eprintf( cUserGroup, VARSOWN_MASK, VARSOWN_GROUP, pUStru->iUserStru );
@@ -1173,6 +1181,8 @@ HB_FUNC( LETO_VARDEL )
    LETO_VAR *   pItem = NULL;
    HB_BOOL      bRet = HB_FALSE;
 
+   if( ! pUStru )
+      return;
    if( ! pVarGroup || ! leto_stricmp( pVarGroup, VARSOWN_GROUP ) )
    {
       eprintf( cUserGroup, VARSOWN_MASK, VARSOWN_GROUP, pUStru->iUserStru );
@@ -1212,8 +1222,11 @@ HB_FUNC( LETO_VARGETLIST )
    const char * pVarGroup = hb_parc( 1 );
    HB_BOOL      bValue = ( HB_ISLOG( 2 ) ? hb_parl( 2 ) : ( HB_ISNUM( 2 ) ? HB_TRUE : HB_FALSE ) );
    HB_USHORT    uiPos = 0;
-   PHB_ITEM     pArray = hb_itemNew( NULL );
+   PHB_ITEM     pArray;
 
+   if( ! pUStru )
+      return;
+   pArray = hb_itemNew( NULL );
    hb_arrayNew( pArray, 0 );
 
    if( pVarGroup )

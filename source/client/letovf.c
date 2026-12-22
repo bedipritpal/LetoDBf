@@ -570,15 +570,22 @@ static PHB_FILE letoVf_open( PHB_FILE_FUNCS pFuncs, const char * pszName, const 
       }
    }
 
-   if( pFile && fExt && ( nExFlags & FXO_COPYNAME ) )
+   if( pFile && fExt && ( nExFlags & FXO_COPYNAME ) && strlen( pszName ) < HB_PATH_MAX )
    {
-      char * szName = ( char * ) HB_UNCONST( pszName );
-      char * pExt = letoVf_extPos( szName );
+      /* FXO_COPYNAME requires a writable HB_PATH_MAX buffer from the caller.
+         Build the result separately so an oversized extension leaves it intact. */
+      char szName[ HB_PATH_MAX ];
+      char * pExt;
 
+      hb_strncpy( szName, pszName, sizeof( szName ) - 1 );
+      pExt = letoVf_extPos( szName );
       if( pExt )
          *pExt = '\0';
-      if( strlen( szName ) + strlen( pDefExt ) < HB_PATH_MAX )
+      if( strlen( szName ) + strlen( pDefExt ) < sizeof( szName ) )
+      {
          strcat( szName, pDefExt );
+         memcpy( ( char * ) HB_UNCONST( pszName ), szName, strlen( szName ) + 1 );
+      }
    }
 
    if( pError )

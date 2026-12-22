@@ -158,37 +158,224 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
 #endif
 #define LETO_POOL_CAPACITY  256
 
+#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && \
+    ! defined( __LETO_C_API__ ) && ! defined( __XHARBOUR__ )
+   #define LETO_CONNECTION_LOCKING
+#endif
+
+HB_ERRCODE delayedError( void );
+#ifndef LETO_NO_THREAD
+static HB_BOOL leto_hasDelayedError( void )
+{
+   HB_BOOL found;
+   HB_GC_LOCKE();
+   found = s_pError != NULL;
+   HB_GC_UNLOCKE();
+   return found;
+}
+#endif
+
 #if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD )
+#if defined( LETO_CONNECTION_LOCKING )
+   /* Isolated work areas reserve a connection slot. Operations that can
+      touch process-wide state retain the exclusive gate. */
    static HB_CRITICAL_NEW( s_letoMtx );
-   static HB_TSD_NEW( s_letoDepth, sizeof( int ), NULL, NULL );  /* the critical section may not be recursive: count per thread */
+   static HB_COND_NEW( s_letoMtxChanged );
+   static HB_TSD_NEW( s_letoDepth, sizeof( int ) * 2, NULL, NULL );
+   static unsigned int s_activeConnections = 0, s_waitingLegacy = 0;
+   static HB_BOOL s_legacyActive = HB_FALSE;
+   static HB_BOOL s_connectionBusy[ LETO_POOL_CAPACITY ];
+
+   static void leto_mtxWait( void )
+   {
+      hb_vmUnlock();
+      hb_threadCondWait( &s_letoMtxChanged, &s_letoMtx );
+      hb_threadLeaveCriticalSection( &s_letoMtx );
+      hb_vmLock();
+      hb_threadEnterCriticalSectionGC( &s_letoMtx );
+   }
+
    void leto_mtxLock( void )
    {
-      int * piDepth = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( state[ 0 ]++ == 0 )
+      {
+         hb_threadEnterCriticalSectionGC( &s_letoMtx );
+         ++s_waitingLegacy;
+         while( s_legacyActive || s_activeConnections )
+            leto_mtxWait();
+         --s_waitingLegacy;
+         s_legacyActive = HB_TRUE;
+         state[ 1 ] = -1;
+         hb_threadLeaveCriticalSection( &s_letoMtx );
+      }
+   }
 
-      if( ( *piDepth )++ == 0 )
+   void leto_mtxLockConnection( unsigned int uiConnection )
+   {
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( state[ 0 ] || uiConnection >= LETO_POOL_CAPACITY )
+      {
+         leto_mtxLock();
+         return;
+      }
+      state[ 0 ] = 1;
+      hb_threadEnterCriticalSectionGC( &s_letoMtx );
+      while( s_legacyActive || s_waitingLegacy || s_connectionBusy[ uiConnection ] )
+         leto_mtxWait();
+      s_connectionBusy[ uiConnection ] = HB_TRUE;
+      ++s_activeConnections;
+      state[ 1 ] = ( int ) uiConnection;
+      hb_threadLeaveCriticalSection( &s_letoMtx );
+   }
+
+   void leto_mtxLockCurrent( void )
+   {
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      LETOCONNECTION * connection;
+
+      if( state[ 0 ] )
+      {
+         leto_mtxLock();
+         return;
+      }
+      hb_threadEnterCriticalSectionGC( &s_letoMtx );
+      for( ;; )
+      {
+         if( ! s_legacyActive && ! s_waitingLegacy )
+         {
+            connection = letoGetCurrConn();
+            if( ! connection || connection->iConnection >= LETO_POOL_CAPACITY )
+               break;
+            if( ! s_connectionBusy[ connection->iConnection ] )
+            {
+               state[ 0 ] = 1;
+               state[ 1 ] = ( int ) connection->iConnection;
+               s_connectionBusy[ state[ 1 ] ] = HB_TRUE;
+               ++s_activeConnections;
+               hb_threadLeaveCriticalSection( &s_letoMtx );
+               return;
+            }
+         }
+         leto_mtxWait();
+      }
+      hb_threadLeaveCriticalSection( &s_letoMtx );
+      leto_mtxLock();
+   }
+
+   /* Release the slot before invoking application error handlers. */
+   void leto_mtxEnsureExclusive( void )
+   {
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( state[ 0 ] && state[ 1 ] >= 0 )
+      {
+         hb_threadEnterCriticalSectionGC( &s_letoMtx );
+         s_connectionBusy[ state[ 1 ] ] = HB_FALSE;
+         --s_activeConnections;
+         ++s_waitingLegacy;
+         hb_threadCondBroadcast( &s_letoMtxChanged );
+         while( s_legacyActive || s_activeConnections )
+            leto_mtxWait();
+         --s_waitingLegacy;
+         s_legacyActive = HB_TRUE;
+         state[ 1 ] = -2;
+         hb_threadLeaveCriticalSection( &s_letoMtx );
+      }
+   }
+
+   static HB_BOOL leto_mtxConnectionScoped( void )
+   {
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      return state[ 0 ] && state[ 1 ] >= 0;
+   }
+
+   void leto_mtxUnlock( void )
+   {
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( state[ 0 ] > 0 && --state[ 0 ] == 0 )
+      {
+         hb_threadEnterCriticalSectionGC( &s_letoMtx );
+         if( state[ 1 ] < 0 )
+            s_legacyActive = HB_FALSE;
+         else
+         {
+            s_connectionBusy[ state[ 1 ] ] = HB_FALSE;
+            --s_activeConnections;
+         }
+         hb_threadCondBroadcast( &s_letoMtxChanged );
+         hb_threadLeaveCriticalSection( &s_letoMtx );
+      }
+   }
+#else
+   static HB_CRITICAL_NEW( s_letoMtx );
+   static HB_TSD_NEW( s_letoDepth, sizeof( int ), NULL, NULL );
+   void leto_mtxLock( void )
+   {
+      int * depth = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( ( *depth )++ == 0 )
          hb_threadEnterCriticalSectionGC( &s_letoMtx );
    }
    void leto_mtxUnlock( void )
    {
-      int * piDepth = ( int * ) hb_stackGetTSD( &s_letoDepth );
-
-      if( *piDepth > 0 && --( *piDepth ) == 0 )
+      int * depth = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( *depth > 0 && --( *depth ) == 0 )
          hb_threadLeaveCriticalSection( &s_letoMtx );
    }
-#else
-   void leto_mtxLock( void )   { }
-   void leto_mtxUnlock( void ) { }
+   void leto_mtxLockConnection( unsigned int uiConnection ) { HB_SYMBOL_UNUSED( uiConnection ); leto_mtxLock(); }
+   void leto_mtxLockCurrent( void ) { leto_mtxLock(); }
+   void leto_mtxEnsureExclusive( void ) { }
 #endif
 
+   HB_ERRCODE leto_mtxUnlockArea( void )
+   {
+#if defined( LETO_CONNECTION_LOCKING )
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      HB_BOOL scoped = state[ 0 ] == 1 && state[ 1 ] != -1;
+      HB_ERRCODE result = 0;
+      leto_mtxUnlock();
+      if( scoped && leto_hasDelayedError() )
+      {
+         leto_mtxLock();
+         result = delayedError();
+         leto_mtxUnlock();
+      }
+      return result;
+#else
+      leto_mtxUnlock();
+      return 0;
+#endif
+   }
+#else
+   void leto_mtxLock( void ) { }
+   void leto_mtxUnlock( void ) { }
+   void leto_mtxLockConnection( unsigned int uiConnection ) { HB_SYMBOL_UNUSED( uiConnection ); }
+   void leto_mtxLockCurrent( void ) { }
+   void leto_mtxEnsureExclusive( void ) { }
+   HB_ERRCODE leto_mtxUnlockArea( void ) { return 0; }
+#endif
 
-/* v9: opt-in call trace. Off unless the environment variable LETO_TRACE is set
+/* A read-only work-area query can avoid entering the connection gate when
+   there is no delayed error to deliver. Keep the legacy path for other builds. */
+HB_BOOL leto_mtxHasDelayedError( void )
+{
+#if defined( LETO_CONNECTION_LOCKING )
+   return leto_hasDelayedError();
+#else
+   return HB_TRUE;
+#endif
+}
+
+/* opt-in call trace. Off unless the environment variable LETO_TRACE is set
    (to a file name, or 1 for leto_trace.log). Only logs, changes no behaviour. */
 static int    s_iTrace = -1;
 static char   s_szTraceFile[ 256 ];
-static int    s_iTraceValues = 0;  /* v10: values only with LETO_TRACE_VALUES=1 */
+static int    s_iTraceValues = 0;  /* values only with LETO_TRACE_VALUES=1 */
+static HB_CRITICAL_NEW( s_traceMtx );
 
 static int leto_TraceOn( void )
 {
+   int iTrace;
+   hb_threadEnterCriticalSectionGC( &s_traceMtx );
    if( s_iTrace < 0 )
    {
       char * szEnv = hb_getenv( "LETO_TRACE" );
@@ -207,7 +394,9 @@ static int leto_TraceOn( void )
       if( szEnv )
          hb_xfree( szEnv );
    }
-   return s_iTrace;
+   iTrace = s_iTrace;
+   hb_threadLeaveCriticalSection( &s_traceMtx );
+   return iTrace;
 }
 
 static void leto_TraceDesc( char * szBuf, HB_SIZE nSize, PHB_ITEM pItem )
@@ -304,6 +493,24 @@ void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_
    static unsigned int     s_uiConnCount = 0;
    static LETOCONNECTION * s_letoConnPool = NULL;
    static LETOCONNECTION * s_pCurrentConn = NULL;
+#if defined( LETO_CONNECTION_LOCKING )
+   /* A selected connection belongs to the calling thread. Threads without
+      a selection inherit the process default. Generations reject reused slots. */
+   typedef struct
+   {
+      unsigned int slot;
+      unsigned long generation;
+   } LETOTHREADCONN;
+   static HB_TSD_NEW( s_threadConn, sizeof( LETOTHREADCONN ), NULL, NULL );
+   static unsigned long s_connGeneration[ LETO_POOL_CAPACITY ];
+
+   static void leto_SetThreadConn( LETOCONNECTION * connection )
+   {
+      LETOTHREADCONN * selected = ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn );
+      selected->slot = connection ? connection->iConnection + 1 : 0;
+      selected->generation = connection ? s_connGeneration[ connection->iConnection ] : 0;
+   }
+#endif
 #endif
 
 static int      s_iSessions = 0;   /* a counter to control hb_socketInit() */
@@ -491,12 +698,22 @@ LETOCONNECTION * letoGetConnPool( HB_UINT uiConnection )
 
 LETOCONNECTION * letoGetCurrConn( void )
 {
+#if defined( LETO_CONNECTION_LOCKING )
+   LETOTHREADCONN * selected = ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn );
+   if( selected->slot && selected->slot <= s_uiConnCount &&
+       selected->generation == s_connGeneration[ selected->slot - 1 ] &&
+       s_letoConnPool && s_letoConnPool[ selected->slot - 1 ].pAddr )
+      return s_letoConnPool + selected->slot - 1;
+#endif
    return s_pCurrentConn;
 }
 
 void letoClearCurrConn( void )
 {
    s_pCurrentConn = NULL;
+#if defined( LETO_CONNECTION_LOCKING )
+   leto_SetThreadConn( NULL );
+#endif
 }
 
 unsigned int letoGetConnCount( void )
@@ -666,16 +883,18 @@ static void leto_BackupStop( HB_BOOL fOff )
 /* check for thread global s_pError; clone into local var to keep mutex lock short */
 HB_ERRCODE delayedError( void )
 {
-   if( s_pError )  /* this hurts mutex, but should be ok for this quick pre-test */
+   PHB_ITEM pError = NULL;
+   HB_GC_LOCKE();
+   if( s_pError )
    {
-      HB_ERRCODE errCode = 0;
-      PHB_ITEM   pError;
-
-      HB_GC_LOCKE();
       pError = leto_cloneError( s_pError );
       hb_errRelease( s_pError );
       s_pError = NULL;
-      HB_GC_UNLOCKE();
+   }
+   HB_GC_UNLOCKE();
+   if( pError )
+   {
+      HB_ERRCODE errCode = 0;
 
 #if ! defined( __LETO_C_API__ ) && ! defined( LETO_NO_MT )
       if( pError )
@@ -844,7 +1063,7 @@ static HB_ERRCODE leto_BackupStart( HB_BOOL fClose, int iDelay, PHB_ITEM pMsgLin
       const char *   ptrStart = ( pMsgLines && hb_arrayLen( pMsgLines ) ) ? hb_arrayGetCPtr( pMsgLines, 1 ) : NULL;
       const char *   ptrEnd;
 
-      while( *ptrStart )
+      while( ptrStart && *ptrStart )
       {
          ptrEnd = strchr( ptrStart, ',' );
          if( ! ptrEnd )
@@ -1883,7 +2102,12 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 
    lRecv = leto_Send( pConnection, szData, ulLen );
 #ifndef LETO_NO_THREAD
+#if defined( LETO_CONNECTION_LOCKING )
+   /* Read the reply before releasing the slot; dispatch errors afterward. */
+   pConnection->iError = leto_mtxConnectionScoped() ? 0 : delayedError();
+#else
    pConnection->iError = delayedError();
+#endif
 #ifdef LETO_CLIENTLOG
    if( pConnection->iError )
       leto_clientlog( NULL, 0, "leto_DataSendRecv() delayed error %d, reply not read", pConnection->iError );
@@ -2052,6 +2276,9 @@ LETOCONNECTION * leto_ConnectionFind( const char * szAddr, int iPort )
                ! strcmp( s_letoConnPool[ i ].pAddrDNS, szAddr ) ) )
          {
             s_pCurrentConn = s_letoConnPool + i;
+#if defined( LETO_CONNECTION_LOCKING )
+            leto_SetThreadConn( s_pCurrentConn );
+#endif
             return s_pCurrentConn;
          }
       }
@@ -2621,7 +2848,7 @@ static void leto_AddTransBuffer( LETOCONNECTION * pConnection, const char * pDat
 static HB_BOOL leto_SearchTransList( LETOCONNECTION * pConnection, HB_ULONG hTable, HB_ULONG ulRecNo )
 {
    /* recently searched to be not in list */
-   if( pConnection->pRecsNotList.ulRecNo != ulRecNo &&
+   if( pConnection->pRecsNotList.ulRecNo != ulRecNo ||
        pConnection->pRecsNotList.hTable != hTable )
    {
       HB_ULONG ul = 0;
@@ -3641,6 +3868,9 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pLetoPool->pCurrentConn = pConnection;
 #else
       s_pCurrentConn = pConnection;
+#if defined( LETO_CONNECTION_LOCKING )
+      leto_SetThreadConn( pConnection );
+#endif
 #endif
 
       pConnection->iConnectSrv = -1;
@@ -4002,16 +4232,19 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
 
    if( ui == s_uiConnCount )
    {
+      if( ui >= LETO_POOL_CAPACITY )
+         return NULL;
       if( s_pCurrentConn )
          uiLast = s_pCurrentConn->iConnection + 1;
-      if( s_uiConnCount >= LETO_POOL_CAPACITY )  /* capacity is fixed: others (threads, 2nd socket) keep pointers into the list */
-         s_letoConnPool = ( LETOCONNECTION * ) hb_xrealloc( s_letoConnPool, sizeof( LETOCONNECTION ) * ( s_uiConnCount + 1 ) );
       s_uiConnCount++;
       if( uiLast )
          s_pCurrentConn = s_letoConnPool + uiLast - 1;
    }
    pConnection = s_letoConnPool + ui;
    memset( pConnection, 0, sizeof( LETOCONNECTION ) );
+#if defined( LETO_CONNECTION_LOCKING )
+   ++s_connGeneration[ ui ];
+#endif
 
 #endif
 
@@ -4051,9 +4284,25 @@ HB_ERRCODE LetoDbCloseAll( LETOCONNECTION * pConnection )
       return HB_SUCCESS;
 }
 
+void leto_SqlForgetAreas( LETOCONNECTION * pConnection )
+{
+   LETOSQLAREA * pArea = pConnection->pSqlAreas;
+   while( pArea )
+   {
+      LETOSQLAREA * pNext = pArea->pNext;
+      hb_xfree( pArea->szKey );
+      hb_xfree( pArea );
+      pArea = pNext;
+   }
+   pConnection->pSqlAreas = NULL;
+   pConnection->fSqlRollbackOnly = HB_FALSE;
+   pConnection->pTransOwner = NULL;
+}
+
 /* called from both version with 'LETO_NO_MT' and without MT */
 void LetoConnectionClose( LETOCONNECTION * pConnection )
 {
+   leto_SqlForgetAreas( pConnection );
       #ifndef LETO_NO_THREAD
 
       /* Wake up and terminate the auxiliary thread before releasing resources */
@@ -4168,7 +4417,6 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
       hb_xfree( pConnection->szBuffer );
       pConnection->szBuffer = NULL;
    }
-   leto_ExistsForget( pConnection );
 
    if( pConnection->pCdpTable )
    {
@@ -4221,7 +4469,7 @@ unsigned int LetoConnectionInfo( LETOCONNECTION * pConnection, unsigned int * iE
    {
       *iError = pConnection->iError;
    #ifndef LETO_NO_THREAD
-      if( ! pConnection->iError && pConnection->hSocketErr != HB_NO_SOCKET && s_pError )
+      if( ! pConnection->iError && pConnection->hSocketErr != HB_NO_SOCKET && leto_hasDelayedError() )
          *iError = 1111;
    #endif
    }
@@ -4669,8 +4917,6 @@ HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, c
    char     szData[ ( 2 * HB_PATH_MAX ) + 16 ];
    HB_ULONG ulLen = eprintf( szData, "%c;%s;%s;%s;", LETOCMD_drop, szTFileName, szIFileName, pConnection->szMemoExt );
 
-   leto_ExistsForget( pConnection );
-
 #ifdef LETO_SMBSERVER
    if( LetoSetExclConn( pConnection ) )
    {
@@ -4697,136 +4943,10 @@ HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, c
    return HB_FAILURE;
 }
 
-/* Cache of positive dbExists() answers.
-   Over a WAN each answer costs a round trip, and applications often ask for
-   the same table and index file again right before each open. A file found a
-   few seconds ago is taken as still there; a 'not found' is never cached.
-   Erase, rename, drop and directory remove through this connection empty it.
-   OFF by default: only with environment LETO_EXISTS_CACHE=<seconds> on the client. */
-#define LETO_EXISTS_SLOTS  64
-
-typedef struct
-{
-   char * szKey;
-   HB_U64 llTime;
-} LETOEXISTSSLOT;
-
-static HB_CRITICAL_NEW( s_existsMtx );
-static int s_iExistsTTL = -1;
-
-static int leto_ExistsTTL( void )
-{
-   if( s_iExistsTTL < 0 )
-   {
-      char * szEnv = hb_getenv( "LETO_EXISTS_CACHE" );
-
-      if( szEnv && *szEnv )
-         s_iExistsTTL = HB_MAX( atoi( szEnv ), 0 ) * 1000;
-      else
-         s_iExistsTTL = 0;  /* off unless asked for */
-      if( szEnv )
-         hb_xfree( szEnv );
-   }
-   return s_iExistsTTL;
-}
-
-static char * leto_ExistsKey( const char * szTFileName, const char * szIFileName )
-{
-   HB_SIZE nT = szTFileName ? strlen( szTFileName ) : 0;
-   HB_SIZE nI = szIFileName ? strlen( szIFileName ) : 0;
-   char *  szKey = ( char * ) hb_xgrab( nT + nI + 2 );
-
-   if( nT )
-      memcpy( szKey, szTFileName, nT );
-   szKey[ nT ] = '\x01';
-   if( nI )
-      memcpy( szKey + nT + 1, szIFileName, nI );
-   szKey[ nT + nI + 1 ] = '\0';
-   return szKey;
-}
-
-static HB_BOOL leto_ExistsCached( LETOCONNECTION * pConnection, const char * szKey )
-{
-   LETOEXISTSSLOT * pSlots;
-   HB_BOOL          fFound = HB_FALSE;
-   int              i, iTTL = leto_ExistsTTL();
-
-   if( ! iTTL )
-      return HB_FALSE;
-   hb_threadEnterCriticalSection( &s_existsMtx );
-   pSlots = ( LETOEXISTSSLOT * ) pConnection->pExistsCache;
-   if( pSlots )
-   {
-      HB_U64 llNow = leto_MilliSec();
-
-      for( i = 0; i < LETO_EXISTS_SLOTS; i++ )
-      {
-         if( pSlots[ i ].szKey && ! strcmp( pSlots[ i ].szKey, szKey ) )
-         {
-            fFound = llNow - pSlots[ i ].llTime < ( HB_U64 ) iTTL;
-            break;
-         }
-      }
-   }
-   hb_threadLeaveCriticalSection( &s_existsMtx );
-   return fFound;
-}
-
-static void leto_ExistsRemember( LETOCONNECTION * pConnection, char * szKey )
-{
-   LETOEXISTSSLOT * pSlots;
-   int              i, iUse = -1;
-
-   if( ! leto_ExistsTTL() )
-   {
-      hb_xfree( szKey );
-      return;
-   }
-   hb_threadEnterCriticalSection( &s_existsMtx );
-   if( ! pConnection->pExistsCache )
-      pConnection->pExistsCache = hb_xgrabz( sizeof( LETOEXISTSSLOT ) * LETO_EXISTS_SLOTS );
-   pSlots = ( LETOEXISTSSLOT * ) pConnection->pExistsCache;
-   for( i = 0; i < LETO_EXISTS_SLOTS; i++ )  /* same key, else free slot, else oldest */
-   {
-      if( pSlots[ i ].szKey && ! strcmp( pSlots[ i ].szKey, szKey ) )
-      {
-         iUse = i;
-         break;
-      }
-      if( iUse < 0 || ( pSlots[ iUse ].szKey && ( ! pSlots[ i ].szKey || pSlots[ i ].llTime < pSlots[ iUse ].llTime ) ) )
-         iUse = i;
-   }
-   if( pSlots[ iUse ].szKey )
-      hb_xfree( pSlots[ iUse ].szKey );
-   pSlots[ iUse ].szKey = szKey;
-   pSlots[ iUse ].llTime = leto_MilliSec();
-   hb_threadLeaveCriticalSection( &s_existsMtx );
-}
-
-void leto_ExistsForget( LETOCONNECTION * pConnection )
-{
-   hb_threadEnterCriticalSection( &s_existsMtx );
-   if( pConnection->pExistsCache )
-   {
-      LETOEXISTSSLOT * pSlots = ( LETOEXISTSSLOT * ) pConnection->pExistsCache;
-      int              i;
-
-      for( i = 0; i < LETO_EXISTS_SLOTS; i++ )
-      {
-         if( pSlots[ i ].szKey )
-            hb_xfree( pSlots[ i ].szKey );
-      }
-      hb_xfree( pSlots );
-      pConnection->pExistsCache = NULL;
-   }
-   hb_threadLeaveCriticalSection( &s_existsMtx );
-}
-
 HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName )
 {
    char     szData[ ( 2 * HB_PATH_MAX ) + 16 ];
    HB_ULONG ulLen = eprintf( szData, "%c;%s;%s;", LETOCMD_exists, szTFileName, szIFileName );
-   char *   szKey;
 
 #ifdef LETO_SMBSERVER
    if( LetoSetExclConn( pConnection ) )
@@ -4841,22 +4961,11 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
       return HB_FAILURE;
 #endif
 
-   szKey = leto_ExistsKey( szTFileName, szIFileName );
-   if( leto_ExistsCached( pConnection, szKey ) )
-   {
-      hb_xfree( szKey );
-      return HB_SUCCESS;
-   }
-
    if( leto_DataSendRecv( pConnection, szData, ulLen ) )
    {
       if( *( leto_firstchar( pConnection ) ) == 'T' )
-      {
-         leto_ExistsRemember( pConnection, szKey );
          return HB_SUCCESS;
-      }
    }
-   hb_xfree( szKey );
 
    return HB_FAILURE;
 }
@@ -7648,8 +7757,6 @@ HB_BYTE LetoFileErase( LETOCONNECTION * pConnection, const char * szFile )
    char *        pData;
    unsigned int  uiRes;
 
-   leto_ExistsForget( pConnection );
-
    pData = ( char * ) hb_xgrab( ulLen );
    ulLen = eprintf( pData, "%c;02;%s;", LETOCMD_file, szFile );
 
@@ -7675,8 +7782,6 @@ HB_BYTE LetoFileRename( LETOCONNECTION * pConnection, const char * szFile, const
    unsigned long ulLen = 24 + strlen( szFile ) + strlen( szFileNew );
    char *        pData;
    unsigned int  uiRes;
-
-   leto_ExistsForget( pConnection );
 
    pData = ( char * ) hb_xgrab( ulLen );
    ulLen = eprintf( pData, "%c;03;%s;%s;", LETOCMD_file, szFile, szFileNew );
@@ -8077,8 +8182,6 @@ HB_BYTE LetoDirRemove( LETOCONNECTION * pConnection, const char * szFile )
    unsigned long ulLen = 24 + strlen( szFile );
    char *        pData;
    unsigned int  uiRes;
-
-   leto_ExistsForget( pConnection );
 
    pData = ( char * ) hb_xgrab( ulLen );
    ulLen = eprintf( pData, "%c;07;%s;", LETOCMD_file, szFile );

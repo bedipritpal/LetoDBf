@@ -329,58 +329,44 @@ static void leto_acc_read( const char * szFilename )
             ptr = strchr( ptr, '\n' );
          else
          {
-            ptrEnd = strchr( ptr, ';' );
-            if( *ptrEnd && ( ptrEnd - ptr ) )
+            const char * lineEnd = strchr( ptr, '\n' );
+            const char * passEnd, * accessEnd;
+            HB_SIZE userLen, passLen;
+
+            if( ! lineEnd )
+               lineEnd = ptr + strlen( ptr );
+            ptrEnd = ( const char * ) memchr( ptr, ';', lineEnd - ptr );
+            passEnd = ptrEnd ? ( const char * ) memchr( ptrEnd + 1, ';', lineEnd - ptrEnd - 1 ) : NULL;
+            accessEnd = passEnd ? ( const char * ) memchr( passEnd + 1, ';', lineEnd - passEnd - 1 ) : NULL;
+            userLen = ptrEnd ? ( HB_SIZE ) ( ptrEnd - ptr ) : 0;
+            passLen = passEnd ? ( HB_SIZE ) ( passEnd - ptrEnd - 1 ) : 0;
+
+            /* Allocate only after validating the complete record. */
+            if( accessEnd && userLen && userLen <= 0xffff && passLen <= 0xffff )
             {
-               char * szUser;
+               ACCSTRU * pAcc = &s_acc[ uiUsers ];
+               int i;
 
-               s_acc[ uiUsers ].uiUslen = ( HB_USHORT ) ( ptrEnd - ptr );
-               szUser = ( char * ) hb_xgrab( s_acc[ uiUsers ].uiUslen + 1 );
-
-               memcpy( szUser, ptr, s_acc[ uiUsers ].uiUslen );
-               szUser[ s_acc[ uiUsers ].uiUslen ] = '\0';
-               s_acc[ uiUsers ].szUser = szUser;
-               ptr = ptrEnd + 1;
-               ptrEnd = strchr( ptr, ';' );
-               if( *ptrEnd )
+               pAcc->uiUslen = ( HB_USHORT ) userLen;
+               pAcc->szUser = ( char * ) hb_xgrab( userLen + 1 );
+               memcpy( pAcc->szUser, ptr, userLen );
+               pAcc->szUser[ userLen ] = '\0';
+               if( passLen > 7 )
                {
-                  ulLen = ( HB_ULONG ) ( ptrEnd - ptr );
-                  if( ulLen > 7 ) // && ulLen <= 48 )
-                  {
-                     char * szPassword = ( char * ) hb_xgrab( ulLen + 1 );
-
-                     memcpy( szPassword, ptr, ulLen );
-                     szPassword[ ulLen ] = '\0';
-                     s_acc[ uiUsers ].szPass = szPassword;
-                     s_acc[ uiUsers ].uiPasslen = ( HB_USHORT ) ulLen;
-                  }
-                  else
-                  {
-                     s_acc[ uiUsers ].szPass = NULL;
-                     s_acc[ uiUsers ].uiPasslen = 0;
-                  }
-
-                  if( s_acc[ uiUsers ].uiUslen )
-                  {
-                     ptr = ptrEnd + 1;
-                     ptrEnd = strchr( ptr, ';' );
-                     if( *ptrEnd )
-                     {
-                        int i;
-
-                        s_acc[ uiUsers ].szAccess[ 0 ] = s_acc[ uiUsers ].szAccess[ 1 ] = '\0';
-                        for( i = 0; i < 8 && *ptr != ';'; i++, ptr++ )
-                        {
-                           if( *ptr == 'y' || *ptr == 'Y' )
-                              s_acc[ uiUsers ].szAccess[ 0 ] |= ( 1 << i );
-                        }
-                        uiUsers++;
-                     }
-                  }
+                  pAcc->uiPasslen = ( HB_USHORT ) passLen;
+                  pAcc->szPass = ( char * ) hb_xgrab( passLen + 1 );
+                  memcpy( pAcc->szPass, ptrEnd + 1, passLen );
+                  pAcc->szPass[ passLen ] = '\0';
                }
+               pAcc->szAccess[ 0 ] = pAcc->szAccess[ 1 ] = '\0';
+               for( i = 0; i < 8 && passEnd + 1 + i < accessEnd; i++ )
+               {
+                  if( passEnd[ 1 + i ] == 'y' || passEnd[ 1 + i ] == 'Y' )
+                     pAcc->szAccess[ 0 ] |= ( 1 << i );
+               }
+               uiUsers++;
             }
-
-            ptr = strchr( ptr, '\n' );
+            ptr = lineEnd;
          }
          while( ptr && ( *ptr == '\r' || *ptr == '\n' ) )
             ptr++;
@@ -691,9 +677,9 @@ void leto_acc_setPath( const char * szPath )
       {
          s_pAccPath = ( char * ) hb_xgrab( uiLen + 1 );
          memcpy( s_pAccPath, szPath, uiLen );
+         s_pAccPath[ uiLen ] = '\0';
+         leto_acc_read( szPath );
       }
-      s_pAccPath[ uiLen ] = '\0';
-      leto_acc_read( szPath );
    }
 }
 
@@ -946,11 +932,21 @@ void leto_Admin( PUSERSTRU pUStru, char * szData )
             char *       ptr;
 
             ulUp = strtoul( pp3, &ptr, 10 );
-            ulTo = strtoul( ++ptr, &ptr, 10 );
-            ptr++;
-            if( HB_ISDIGIT( *ptr ) )
-               iExclude = strtoul( ptr, NULL, 10 );
-            leto_ActionReplay( pUStru, szFile, szActions, ulUp, ulTo, iExclude, szResult );
+            if( *ptr == ';' )
+            {
+               char * start = ++ptr;
+               ulTo = strtoul( start, &ptr, 10 );
+               if( ptr != start && ( *ptr == ';' || *ptr == '\0' ) )
+               {
+                  if( *ptr == ';' && HB_ISDIGIT( *( ptr + 1 ) ) )
+                     iExclude = strtoul( ptr + 1, NULL, 10 );
+                  leto_ActionReplay( pUStru, szFile, szActions, ulUp, ulTo, iExclude, szResult );
+               }
+               else
+                  strcpy( szResult, "-002" );
+            }
+            else
+               strcpy( szResult, "-002" );
 
             leto_SendAnswer( pUStru, szResult, strlen( szResult ) );
             return;

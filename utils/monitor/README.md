@@ -59,7 +59,11 @@ kpackagetool6 --type Plasma/Applet --install plasmoid
 
 Adicione “Monitor LetoDBf” ao painel. Nas configurações do widget, informe o
 servidor, o intervalo e, se necessário, o caminho completo de
-`leto_monitor_query`. O auxiliar aceita endereço e porta; a conexão segue a
+`leto_monitor_query`. O auxiliar lê `[LETO]`, `USUARIO` e `SENHA` de
+`~/.config/sciweb/sciweb.ini` (ou do caminho definido em `SCIWEB_INI`).
+Se o arquivo ou as credenciais estiverem ausentes, conecta sem senha.
+Proteja o arquivo com `chmod 600`. O widget não envia a senha pela linha de comando.
+O auxiliar aceita endereço e porta; a conexão segue a
 mesma permissão de gerenciamento configurada no servidor. Para validar durante
 o desenvolvimento, use `plasmoidviewer -a plasmoid`.
 

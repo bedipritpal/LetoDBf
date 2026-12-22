@@ -5,8 +5,13 @@ REQUEST LETO
 STATIC s_nOk := 0, s_nBad := 0
 PROCEDURE Main( cAddr1, cAddr2 )
    LOCAL n1, n2, h, c, t
-   hb_default( @cAddr1, "//127.0.0.1:2812/" )
-   hb_default( @cAddr2, "//127.0.0.1:2822/" )
+   hb_default( @cAddr1, GetEnv( "LETO_TEST_ADDR" ) )
+   hb_default( @cAddr2, GetEnv( "LETO_TEST_ADDR2" ) )
+   IF Empty( cAddr1 ) .OR. Empty( cAddr2 )
+      ? "Specify two disposable servers."
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
    n1 := leto_Connect( cAddr1 )
    n2 := leto_Connect( cAddr2 )
    ? "connections", n1, n2

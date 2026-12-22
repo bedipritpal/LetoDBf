@@ -232,6 +232,14 @@ typedef struct
    HB_ULONG          ulRecNo;
 } TRANSACTWA;
 
+typedef struct _LETOSQLAREA
+{
+   HB_USHORT uiArea;
+   LETOTABLE * pTable;
+   char * szKey;
+   struct _LETOSQLAREA * pNext;
+} LETOSQLAREA;
+
 typedef struct _LETOCONNECTION_
 {
    unsigned int      iConnection;          /* ID of connection */
@@ -258,6 +266,9 @@ typedef struct _LETOCONNECTION_
    PCDPSTRU          pCdpTable;
    HB_USHORT         uiBackupActive;       /* backup mode 2=active 1=wait 0=off*/
    HB_BOOL           fTransActive;         /* transaction active */
+   void *            pTransOwner;          /* Harbour stack that began the transaction */
+   LETOSQLAREA *     pSqlAreas;            /* temporary areas retained by SQL */
+   HB_BOOL           fSqlRollbackOnly;
    HB_BOOL           fTransForce;          /* to ignore un!locks during transaction */
    HB_BYTE *         szTransBuffer;        /* buffered transaction data */
    HB_ULONG          ulTransBuffLen;       /* allocated len */
@@ -304,7 +315,6 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fMustResync;          /* future idea, e.g. after missing answer for a request */
    HB_BOOL           fCryptTraf;           /* if true, server demands! for network traffic encryotion */
    PHB_ITEM          whoCares;             /* temporary tasks, e.g. collect WA relations for Leto_ReConnect() */
-   void *            pExistsCache;         /* recent positive dbExists() answers, see LetoDbExists() */
    HB_BOOL           fBottomPrefetch;      /* ask for the bottom record with USE and ordListAdd */
    HB_ULONG          ulSendCount;          /* requests sent, to tell if anything was asked since */
 } LETOCONNECTION;                          /* 408 */
@@ -313,8 +323,14 @@ typedef struct _LETOCONNECTION_
 extern HB_EXPORT void LetoInit( void );
 extern HB_EXPORT void LetoExit( unsigned int uiFull );
 extern HB_EXPORT void leto_mtxLock( void );
+extern HB_EXPORT void leto_mtxLockConnection( unsigned int uiConnection );
+void leto_SqlForgetAreas( LETOCONNECTION * pConnection );
+extern HB_EXPORT void leto_mtxLockCurrent( void );
+extern HB_EXPORT void leto_mtxEnsureExclusive( void );
+extern HB_EXPORT HB_ERRCODE leto_mtxUnlockArea( void );
+extern HB_EXPORT HB_BOOL leto_mtxHasDelayedError( void );
 extern HB_EXPORT void letof_vfRegister( void );  /* LETOF_VF*() file driver for "letof:" names */
-extern HB_EXPORT void leto_TraceFn( const char * szName );  /* v9: opt-in call log, env LETO_TRACE=<file> */
+extern HB_EXPORT void leto_TraceFn( const char * szName );  /* opt-in call log, env LETO_TRACE=<file> */
 extern HB_EXPORT void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_ITEM pItem );
 extern HB_EXPORT void leto_mtxUnlock( void );
 extern HB_EXPORT HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szCommand );
@@ -333,7 +349,6 @@ extern HB_EXPORT HB_ERRCODE LetoDbCloseAll( LETOCONNECTION * pConnection );
 extern HB_EXPORT HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
-extern void leto_ExistsForget( LETOCONNECTION * pConnection );
 extern HB_EXPORT LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary );
 extern HB_EXPORT LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, int iShared, int iReadOnly, const char * szCdp, unsigned int uiArea );
 extern HB_EXPORT const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned long * ulLen );

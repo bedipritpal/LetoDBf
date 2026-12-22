@@ -146,6 +146,8 @@ extern int leto_PingForZombies( long lTimeInactive );
 extern void leto_initSet( void );
 extern void leto_ReallocUSbuff( PUSERSTRU pUStru, HB_ULONG ulNewsize );
 extern void leto_FreeCurrArea( PUSERSTRU pUStru );
+extern HB_BOOL leto_ConfineConnection( int iUserStru );
+extern void leto_ReleaseConfinedThread( void );
 extern void leto_errRecoverJump( void );
 extern void leto_ReleaseHeldLocks( void );
 
@@ -269,7 +271,7 @@ HB_BOOL leto_errServerCrash( HB_ULONG ulIntCode )
  * area close would raise 9104 again: reset them (the file locks end with the file close) */
 static void leto_errResetCdxLocks( void )
 {
-   int iArea, iMax = hb_rddGetCurrentWorkAreaNumber(), iSave = hb_rddGetCurrentWorkAreaNumber();
+   int iArea, iSave = hb_rddGetCurrentWorkAreaNumber();
 
    for( iArea = 1; iArea <= 512; iArea++ )
    {
@@ -288,7 +290,6 @@ static void leto_errResetCdxLocks( void )
          pIdx->WrLck = pIdx->RdLck = HB_FALSE;
       }
    }
-   HB_SYMBOL_UNUSED( iMax );
    hb_rddSelectWorkAreaNumber( iSave );
 }
 
@@ -1072,9 +1073,11 @@ static HB_THREAD_STARTFUNC( udpsvc )
             continue;
          }
          else if( iErr != HB_SOCKET_ERR_INVALIDHANDLE )  /* when closed by server shutdown */
+         {
             leto_writelog( NULL, -1, "ERROR service request stop, %d, error: %d -- %s",
                            iLenRcv, iErr, hb_socketErrorStr( iErr ) );
-         break;
+            break;
+         }
       }
       else if( iLenRcv > 0 )
       {
@@ -1578,7 +1581,8 @@ static HB_THREAD_STARTFUNC( healthy )
 static HB_THREAD_STARTFUNC( thread2 )
 {
    PUSERSTRU pUStru = ( PUSERSTRU ) Cargo;
-   HB_ULONG  ulTmp, ulRecvLen = 0;
+   HB_ULONG  ulTmp;
+   volatile HB_ULONG ulRecvLen = 0;
 #ifdef LETO_CPU_STATISTIC
    HB_U64    llTimePoint;
    HB_U64    ullTimeElapse;
@@ -1615,6 +1619,11 @@ static HB_THREAD_STARTFUNC( thread2 )
 
    hb_vmThreadInit( NULL );
    leto_initSet();
+   if( ! leto_ConfineConnection( pUStru->iUserStru ) )
+   {
+      leto_writelog( NULL, 0, "ERROR: cannot confine connection to DataPath; connection refused" );
+      goto close_connection;
+   }
    leto_wUsLogDelete( pUStru->iUserStru );
 
    /* prepare and send initial answer for fresh connect */
@@ -2014,6 +2023,7 @@ static HB_THREAD_STARTFUNC( thread2 )
       }
    }
 
+close_connection:
    {
       jmp_buf jb3;
 
@@ -2024,9 +2034,10 @@ static HB_THREAD_STARTFUNC( thread2 )
          leto_writelog( NULL, -1, "ERROR closing connection %s:%d failed, user slot abandoned", pUStru->szAddr, pUStru->iPort );
       pUStru->pJmpBuf = NULL;
    }
-   hb_vmThreadQuit();
    if( ! *s_UDPServer )  /* HVM thread */
       hb_gcCollectAll( HB_FALSE );
+   hb_vmThreadQuit();
+   leto_ReleaseConfinedThread();
    HB_THREAD_END
 }
 

@@ -95,7 +95,11 @@ typedef struct
    void leto_BFExit( void )
    {
       if( s_BFData )
+      {
+         memset( s_BFData, 0, sizeof( LETO_BLOW2 ) );
          hb_xfree( s_BFData );
+         s_BFData = NULL;
+      }
    }
 #endif
 

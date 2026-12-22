@@ -64,7 +64,7 @@ function letoRead( $conn ) {
   return $awr;
 }
 
-function letoDataSend( $conn, $data, $datalen ) {
+function letoDataSend( $conn, $data, $datalen, $expectReply = true ) {
   if( $GLOBALS['leto_debug1'] ) {
     $debug = ( isset( $conn["crypto"] ) || preg_match( '/^[JZ];/', $data ) )
              ? substr( $data, 0, 2 )." [redacted]" : $data;
@@ -94,7 +94,7 @@ function letoDataSend( $conn, $data, $datalen ) {
       return false;
     }
   }
-  return letoRead( $conn );
+  return $expectReply ? letoRead( $conn ) : true;
 }
 
 function letoConnect( $addr, $port, $user, $passwd, $options = [] ) {
@@ -191,6 +191,26 @@ function letoConnect( $addr, $port, $user, $passwd, $options = [] ) {
   else {
     socket_close( $socket );
     return NULL;
+  }
+}
+
+/* Closing discards pending changes and rolls back any unsent transaction. */
+function letoClose( &$conn ) {
+  if( !is_array( $conn ) || !isset( $conn["sock"] ) )
+    return false;
+
+  $socket = $conn["sock"];
+  try {
+    if( letoInTransaction( $conn ) )
+      letoRollback( $conn, false );
+    if( isset( $conn["dbf"] ) )
+      foreach( array_values( $conn["dbf"]->areas ) as $table )
+        letoDbCloseTable( $table );
+    /* The server closes the connection without replying to Q. */
+    return letoDataSend( $conn, "Q;", 2, false ) !== false;
+  } finally {
+    socket_close( $socket );
+    $conn = null;
   }
 }
 
@@ -560,6 +580,18 @@ function letoDbfReadField( $record, $field ) {
     case "T":
     case "@":
     case "=":
+      if( $size === 8 ) {
+        $parts = unpack( "Vjulian/Vmillis", $record->take( 8 ) );
+        $julian = $parts["julian"];
+        $millis = $parts["millis"];
+        if( $julian === 0 && $millis === 0 )
+          return null;
+        if( $julian === 0 || $millis >= 86400000 || PHP_INT_SIZE < 8 )
+          throw new UnexpectedValueException( "Invalid or unsupported DBF timestamp" );
+        $seconds = ( $julian - 2440588 ) * 86400 + intdiv( $millis, 1000 );
+        $date = new DateTime( "@".$seconds );
+        return $date->modify( sprintf( "+%d milliseconds", $millis % 1000 ) );
+      }
       return $record->take( $size );
     default:
       throw new UnexpectedValueException( "Unsupported DBF field type" );

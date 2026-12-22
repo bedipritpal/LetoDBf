@@ -46,8 +46,25 @@
  *
  */
 
+#if defined( __linux__ ) && ! defined( _GNU_SOURCE )
+#define _GNU_SOURCE
+#endif
 #include <setjmp.h>
 #include "srvleto.h"
+#include "letotxid.h"
+#if defined( __linux__ )
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <sys/prctl.h>
+#include <linux/landlock.h>
+#endif
+#if defined( HB_OS_UNIX )
+#include <sys/stat.h>
+#include <errno.h>
+#elif defined( HB_OS_WIN )
+#include <windows.h>
+#endif
 #if defined( LETO_SQLITE )
 #include "letosqlt.h"
 extern HB_BOOL leto_SqltEnabled( PUSERSTRU user );
@@ -84,6 +101,7 @@ static HB_UINT    s_uiTablesAlloc = 999;  /* Number of allocated table structure
 static HB_UINT    s_uiTablesMax = 0;      /* Highest index of table structure, which was busy */
 static HB_UINT    s_uiTablesCurr = 0;     /* Current number of opened tables */
 static HB_UINT    s_uiTablesFree = 0;     /* first free table structure */
+static HB_U64 s_ullTableIdentity = 0;     /* protected by the table lock */
 static PGLOBESTRU s_globes = NULL;        /* global values for s_tables, n to 1 relation for s_bNoSaveWA */
 static HB_UINT    s_uiGlobesCurr = 0;     /* used with s_bNoSaveWA: current number of active globes */
 static HB_UINT    s_uiIndexMax = 0;       /* Higher index of index structure, which was busy */
@@ -352,6 +370,14 @@ HB_BOOL leto_CheckPass( int iType )
       return HB_FALSE;
 }
 
+extern HB_BOOL leto_ConfinedThread( void );
+
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+static __thread int s_iConfinedThread = 0;
+static __thread HB_FHANDLE s_hConfinedLog = FS_ERROR;
+static __thread HB_FHANDLE s_hConfinedUserLog = FS_ERROR;
+#endif
+
 static HB_BOOL s_bLogStarted = HB_FALSE;  /* blank line before the first letodbf.log entry of a server start */
 
 void leto_writelog( const char * sFile, int n, const char * s, ... )
@@ -360,6 +386,8 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
    char       sFileDef[ HB_PATH_MAX ];
    int        iMsgLen;
 
+   if( leto_ConfinedThread() && sFile )
+      return;
    if( n != 0 )
       iMsgLen = n;
    else
@@ -381,7 +409,11 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
 
    HB_GC_LOCKF();
 
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+   handle = s_iConfinedThread ? s_hConfinedLog : hb_fsOpen( sFileDef, FO_WRITE | FO_EXCLUSIVE | FO_CREAT );
+#else
    handle = hb_fsOpen( sFileDef, FO_WRITE | FO_EXCLUSIVE | FO_CREAT );
+#endif
    if( handle != FS_ERROR )  /* ToDo: how else to inform, quit */
    {
       int  iYear, iMonth, iDay;
@@ -422,7 +454,8 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
 #else
       hb_fsWrite( handle, "\r\n", 2 );
 #endif
-      hb_fsClose( handle );
+      if( ! leto_ConfinedThread() )
+         hb_fsClose( handle );
    }
 
    HB_GC_UNLOCKF();
@@ -550,6 +583,8 @@ HB_BOOL leto_wUsLogDelete( int iUserStru )
    char    szName[ HB_PATH_MAX ];
    HB_BOOL bErased = HB_FALSE;
 
+   if( leto_ConfinedThread() )
+      return HB_FALSE;
    if( iUserStru > 0 )
    {
       strcpy( szName, s_szDirBase );
@@ -586,7 +621,11 @@ void leto_wUsLog( PUSERSTRU pUStru, int iMsgLen, const char * s, ... )
 
       HB_GC_LOCKF();
 
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+      handle = s_iConfinedThread ? s_hConfinedUserLog : hb_fsOpen( szName, FO_WRITE | FO_CREAT );
+#else
       handle = hb_fsOpen( szName, FO_WRITE | FO_CREAT );
+#endif
       if( handle != FS_ERROR )
       {
          int  iYear, iMonth, iDay;
@@ -622,7 +661,8 @@ void leto_wUsLog( PUSERSTRU pUStru, int iMsgLen, const char * s, ... )
 #else
          hb_fsWrite( handle, "\r\n", 2 );
 #endif
-         hb_fsClose( handle );
+         if( ! leto_ConfinedThread() )
+            hb_fsClose( handle );
       }
 
       HB_GC_UNLOCKF();
@@ -913,7 +953,7 @@ static HB_BOOL leto_DetachArea( PAREASTRU pAStru )
          if( ulAreaID )
             pArea = ( AREAP ) hb_rddGetWorkAreaPointer( ( int ) ulAreaID );
          else
-            leto_writelog( NULL, -1, "ERROR leto_DetachArea! hb_rddGetAliasNumber! %s[&s:%lu]",
+            leto_writelog( NULL, -1, "ERROR leto_DetachArea! hb_rddGetAliasNumber! %s[%s:%lu]",
                            pAStru->szAlias, pAStru->pTStru->szLetoAlias, ulAreaID );
       }
 
@@ -1474,6 +1514,230 @@ static void leto_StrTran( char * szText, char cSearch, char cReplace, HB_SIZE nL
    }
 }
 
+/* Linux request threads are confined by the kernel. The rule pins the
+ * configured directory, so a concurrent rename or symlink swap cannot
+ * redirect an open outside it. No filesystem access outside DataPath is
+ * granted. Logging from these threads is suppressed below.
+ */
+HB_BOOL leto_ConfinedThread( void )
+{
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+   return s_iConfinedThread != 0;
+#else
+   return HB_FALSE;
+#endif
+}
+
+HB_BOOL leto_ConfineConnection( int iUserStru )
+{
+#if defined( __linux__ )
+#if defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+   struct landlock_ruleset_attr rules = { 0 };
+   struct landlock_path_beneath_attr path = { 0 };
+   int abi, rulesfd, rootfd, ok;
+   __u64 access;
+
+   abi = ( int ) syscall( SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION );
+   if( abi < 3 || ! s_pDataPath || ! *s_pDataPath )
+      return HB_FALSE;  /* fail closed: ABI 3 includes truncate protection */
+
+   access = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+            LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
+            LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE |
+            LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR |
+            LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK |
+            LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+            LANDLOCK_ACCESS_FS_MAKE_SYM | LANDLOCK_ACCESS_FS_REFER |
+            LANDLOCK_ACCESS_FS_TRUNCATE;
+#ifdef LANDLOCK_ACCESS_FS_IOCTL_DEV
+   if( abi >= 5 )
+      access |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+#endif
+   rules.handled_access_fs = access;
+   rulesfd = ( int ) syscall( SYS_landlock_create_ruleset, &rules, sizeof( rules.handled_access_fs ), 0 );
+   if( rulesfd < 0 )
+      return HB_FALSE;
+   rootfd = open( s_pDataPath, O_PATH | O_DIRECTORY | O_CLOEXEC );
+   if( rootfd < 0 )
+   {
+      close( rulesfd );
+      return HB_FALSE;
+   }
+   path.allowed_access = access;
+   path.parent_fd = rootfd;
+   /* Log descriptors are opened before confinement in the server-owned
+    * log directory. O_NOFOLLOW protects the final component. */
+   {
+      char name[ HB_PATH_MAX ];
+      if( strlen( s_szDirBase ) + 40 >= sizeof( name ) )
+      {
+         close( rootfd );
+         close( rulesfd );
+         return HB_FALSE;
+      }
+      strcpy( name, s_szDirBase );
+      strcat( name, "letodbf.log" );
+      s_hConfinedLog = open( name, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600 );
+      strcpy( name, s_szDirBase );
+      hb_snprintf( name + strlen( name ), sizeof( name ) - strlen( name ),
+                   "letodbf_%0*d.log", leto_log10Len( s_uiUsersAlloc ), iUserStru - 1 );
+      s_hConfinedUserLog = open( name, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600 );
+   }
+   ok = syscall( SYS_landlock_add_rule, rulesfd, LANDLOCK_RULE_PATH_BENEATH, &path, 0 ) == 0 &&
+        prctl( PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0 ) == 0 &&
+        syscall( SYS_landlock_restrict_self, rulesfd, 0 ) == 0;
+   close( rootfd );
+   close( rulesfd );
+   if( ok )
+      s_iConfinedThread = 1;
+   else
+   {
+      if( s_hConfinedLog != FS_ERROR ) close( s_hConfinedLog );
+      if( s_hConfinedUserLog != FS_ERROR ) close( s_hConfinedUserLog );
+      s_hConfinedLog = s_hConfinedUserLog = FS_ERROR;
+   }
+   return ok ? HB_TRUE : HB_FALSE;
+#else
+   return HB_FALSE;
+#endif
+#else
+   /* Non-Linux platforms retain the lexical/link checks. */
+   HB_SYMBOL_UNUSED( iUserStru );
+   return HB_TRUE;
+#endif
+}
+
+void leto_ReleaseConfinedThread( void )
+{
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+   if( s_iConfinedThread )
+   {
+      if( s_hConfinedLog != FS_ERROR ) close( s_hConfinedLog );
+      if( s_hConfinedUserLog != FS_ERROR ) close( s_hConfinedUserLog );
+      s_hConfinedLog = s_hConfinedUserLog = FS_ERROR;
+   }
+#endif
+}
+
+/* Reject links and reparse points anywhere below the configured data root.
+ * Check existing ancestors as well as the leaf, including dangling links.
+ * This is a path check, not an atomic OS-level sandbox against concurrent
+ * filesystem changes by another local process.
+ */
+static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
+{
+   char szFull[ HB_PATH_MAX ];
+   HB_SIZE nRoot, nRel, i;
+
+   if( ! s_pDataPath || ! *s_pDataPath || ! *szRelative )
+      return HB_TRUE;
+
+   nRoot = strlen( s_pDataPath );
+   nRel = strlen( szRelative );
+   if( nRoot + nRel + 2 >= sizeof( szFull ) )
+      return HB_FALSE;
+
+   memcpy( szFull, s_pDataPath, nRoot );
+   if( nRoot && szFull[ nRoot - 1 ] != DEF_SEP )
+      szFull[ nRoot++ ] = DEF_SEP;
+   memcpy( szFull + nRoot, szRelative, nRel + 1 );
+   if( s_bLowerPath )
+      hb_strLower( szFull + nRoot, nRel );
+
+   for( i = 0; i <= nRel; ++i )
+   {
+      char c = szFull[ nRoot + i ];
+      if( c != DEF_SEP && c != '\0' )
+         continue;
+      szFull[ nRoot + i ] = '\0';
+#if defined( HB_OS_UNIX )
+      {
+         struct stat st;
+         if( lstat( szFull, &st ) == 0 )
+         {
+            if( S_ISLNK( st.st_mode ) )
+               return HB_FALSE;
+         }
+         else if( errno != ENOENT )
+            return HB_FALSE;
+      }
+#elif defined( HB_OS_WIN )
+      {
+         HB_WCHAR * szWide = hb_fsNameConvU16( szFull );
+         DWORD attr, err;
+         if( ! szWide )
+            return HB_FALSE;
+         attr = GetFileAttributesW( ( LPCWSTR ) szWide );
+         err = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+         hb_xfree( szWide );
+         if( attr == INVALID_FILE_ATTRIBUTES )
+         {
+            if( err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND )
+               return HB_FALSE;
+         }
+         else if( attr & FILE_ATTRIBUTE_REPARSE_POINT )
+            return HB_FALSE;
+      }
+#else
+      return HB_FALSE;
+#endif
+      szFull[ nRoot + i ] = c;
+      if( c == '\0' )
+         break;
+   }
+   return HB_TRUE;
+}
+
+/* Check the final name too, after RDD default extensions and paths have
+ * been added. A configured data root is trusted; client names are not. */
+static HB_BOOL leto_ResolvedPathOk( const char * szFull )
+{
+   HB_SIZE nRoot;
+
+   if( ! s_pDataPath || ! *s_pDataPath )
+      return HB_FALSE;
+   nRoot = strlen( s_pDataPath );
+   while( nRoot > 1 && s_pDataPath[ nRoot - 1 ] == DEF_SEP )
+      --nRoot;
+#if defined( HB_OS_WIN )
+   if( hb_strnicmp( szFull, s_pDataPath, nRoot ) != 0 )
+#else
+   if( strncmp( szFull, s_pDataPath, nRoot ) != 0 )
+#endif
+      return HB_FALSE;
+   szFull += nRoot;
+   if( nRoot != 1 && *szFull && *szFull != DEF_SEP )
+      return HB_FALSE;
+   while( *szFull == DEF_SEP )
+      ++szFull;
+   return leto_PathHasNoLinks( szFull );
+}
+
+/* DBF drivers may open companion memo and production index files. */
+static HB_BOOL leto_TablePathOk( const char * szFull )
+{
+   static const char * const extensions[] = { ".cdx", ".ntx", ".nsx", ".idx", ".fpt", ".dbt", NULL };
+   char szCompanion[ HB_PATH_MAX ];
+   const char * pDot = strrchr( szFull, '.' );
+   const char * pSep = strrchr( szFull, DEF_SEP );
+   int i;
+
+   if( ! leto_ResolvedPathOk( szFull ) )
+      return HB_FALSE;
+   if( ! pDot || ( pSep && pDot < pSep ) )
+      return HB_TRUE;
+   if( ( HB_SIZE ) ( pDot - szFull ) + 5 >= sizeof( szCompanion ) )
+      return HB_FALSE;
+   memcpy( szCompanion, szFull, pDot - szFull );
+   for( i = 0; extensions[ i ]; ++i )
+   {
+      strcpy( szCompanion + ( pDot - szFull ), extensions[ i ] );
+      if( ! leto_ResolvedPathOk( szCompanion ) )
+         return HB_FALSE;
+   }
+   return HB_TRUE;
+}
+
 /* Data jail: rewrites a client path in place to a clean path below DataPath.
    - "mem:" names are left alone (HbMemIO, no disk access)
    - a drive letter ("C:") and leading separators are dropped
@@ -1571,6 +1835,8 @@ static HB_BOOL leto_PathJail( char * szPath )
          src++;
    }
    szOut[ nOut ] = '\0';
+   if( ! leto_PathHasNoLinks( szOut ) )
+      return HB_FALSE;
 
    if( fAbs )
    {
@@ -3274,6 +3540,8 @@ static PGLOBESTRU leto_InitGlobe( const char * szTable, HB_U32 uiCrc, HB_UINT ui
 
    if( pGStru->ulAreas == 1 )
    {
+      /* Assigned under HB_GC_LOCKT; never expose an address to clients. */
+      pGStru->ullTableIdentity = ++s_ullTableIdentity;
       pGStru->szTable = ( HB_BYTE * ) hb_xgrab( uiLen + 1 );
       memcpy( pGStru->szTable, szTable, uiLen );
       pGStru->szTable[ uiLen ] = '\0';
@@ -6285,8 +6553,10 @@ static void leto_VfFunc( PUSERSTRU pUStru, char * szData )
          nRes = hb_fileLink( szPath1, szPath2 );
          break;
 
-      case LETOVF_LINKSYM:  /* target, new: the target is the jailed full path */
-         nRes = hb_fileLinkSym( szPath1, szPath2 );
+      case LETOVF_LINKSYM:
+         /* Links are not usable through the jailed file API. */
+         uiErr = 5;
+         nRes = 0;
          break;
 
       case LETOVF_LINKREAD:
@@ -7954,7 +8224,7 @@ static int leto_UpdateRecord( PUSERSTRU pUStru, const char * szData, HB_BOOL bAp
 
             if( iRes )
             {
-               leto_wUsLog( pUStru, -1, "ERROR leto_UpdateRecord( %%s:lu:%d ) put value invalid",
+               leto_wUsLog( pUStru, -1, "ERROR leto_UpdateRecord( %s:%lu:%d ) put value invalid",
                                         pAStru->szAlias, ulRecNo, uiField );
                break;
             }
@@ -10623,8 +10893,10 @@ static void leto_Dbeval( PUSERSTRU pUStru, char * szData )
       nPos = 0;
       while( ++nPos <= hb_arrayLen( pEvalInfo.dbsci.lpstrFor ) )
       {
-         if( hb_arrayGetType( pEvalInfo.dbsci.lpstrFor, 3 ) & HB_IT_BLOCK )
-            hb_vmDestroyBlockOrMacro( hb_arrayGetItemPtr( pEvalInfo.dbsci.lpstrFor, 3 ) );
+         PHB_ITEM pJoin = hb_arrayGetItemPtr( pEvalInfo.dbsci.lpstrFor, nPos );
+
+         if( hb_arrayGetType( pJoin, 3 ) & HB_IT_BLOCK )
+            hb_vmDestroyBlockOrMacro( hb_arrayGetItemPtr( pJoin, 3 ) );
       }
       hb_itemRelease( pEvalInfo.dbsci.lpstrFor );
    }
@@ -10770,7 +11042,7 @@ HB_FUNC( LETO_DBLOCATE )
          dbScopeInfo.itmCobFor   = hb_param( 1, HB_IT_BLOCK );
          dbScopeInfo.lpstrFor    = hb_param( 1, HB_IT_STRING );
       }
-      if( hb_parinfa( 1, 0 ) == 2 )
+      if( hb_parinfa( 2, 0 ) == 2 )
       {
          if( ( hb_itemType( hb_arrayGetItemPtr( hb_stackItemFromBase( 2 ), 1 ) ) & HB_IT_BLOCK ) )
             dbScopeInfo.itmCobWhile = hb_arrayGetItemPtr( hb_stackItemFromBase( 2 ), 1 );
@@ -10873,7 +11145,7 @@ HB_FUNC( LETO_DBTOTAL )
       hb_vmPushNil();
       hb_vmPushString( szFile, strlen( szFile ) );
       hb_vmPush( pBlock );
-      hb_vmPush( hb_param( 2, HB_IT_ARRAY ) );
+      hb_vmPush( hb_param( 3, HB_IT_ARRAY ) );
       hb_vmPush( pFor );
       hb_vmPush( pWhile );
 
@@ -10962,12 +11234,14 @@ HB_FUNC( LETO_DBUPDATE )
          char *   szAliasTranslate;
          HB_ULONG ulLen;
 
-         SELF_ALIAS( pSArea, szAlias );
+         SELF_ALIAS( pMArea, szAlias );
          ulLen = strlen( szAlias );
          strcpy( szAlias + ulLen, "->" );
          ulLen += 2;
          szAliasTranslate = leto_AliasTranslate( pUStru, szAlias, &ulLen );
+         szAliasTranslate[ ulLen - 2 ] = '\0';  /* strip the trailing arrow */
          hb_strncpy( szAlias, szAliasTranslate, HB_RDD_MAX_ALIAS_LEN );
+         hb_xfree( szAliasTranslate );
 
          strcpy( szBlock, "{||" );
          iPos = 3;
@@ -10981,6 +11255,7 @@ HB_FUNC( LETO_DBUPDATE )
                                                                     iSArea, hb_arrayGetCPtr( pExpres, n ) );
             iPos += iLen;
          }
+         iPos -= 2;  /* remove the final comma and space */
          strcpy( szBlock + iPos++, "}" );
 
          hb_xvmSeqBegin();
@@ -10989,8 +11264,11 @@ HB_FUNC( LETO_DBUPDATE )
 
          nNeedSize = hb_parclen( 2 ) + 6;
          if( nNeedSize > nBlockSize )
+         {
+            nBlockSize = nNeedSize;
             szBlock = ( char * ) hb_xrealloc( szBlock, nBlockSize );
-         iLen = eprintf( szBlock, "{||%s}", iSArea, hb_parc( 2 ) );
+         }
+         iLen = eprintf( szBlock, "{||%s}", hb_parc( 2 ) );
          pKey = leto_mkCodeBlock( pUStru, szBlock, iLen, HB_FALSE );
 
          hb_xvmSeqEnd();
@@ -11026,7 +11304,7 @@ HB_FUNC( LETO_DBUPDATE )
       while( ! fEof && bValid )
       {
          hb_rddSelectWorkAreaNumber( iSArea );
-         pKeyValue = hb_vmEvalBlock( pKey );  /* in slave ! */
+         pKeyValue = hb_itemNew( hb_vmEvalBlock( pKey ) );  /* preserve across evaluations */
          hb_rddSelectWorkAreaNumber( iMArea );
          if( bRandom && fFirst)  /* check type */
          {
@@ -11036,7 +11314,10 @@ HB_FUNC( LETO_DBUPDATE )
             bValid = hb_itemCompare( pOrderInfo.itmResult, pKeyValue, HB_TRUE, &iResult );
             hb_itemRelease( pOrderInfo.itmResult );
             if( ! bValid )
+            {
+               hb_itemRelease( pKeyValue );
                continue;  /* -> break of different type */
+            }
          }
          if( bRandom )
          {
@@ -11066,6 +11347,7 @@ HB_FUNC( LETO_DBUPDATE )
             }
          }
 
+         hb_itemRelease( pKeyValue );
          SELF_SKIP( pSArea, 1 );
          SELF_EOF( pSArea, &fEof );
       }
@@ -11200,6 +11482,8 @@ HB_FUNC( LETO_DBJOIN )  /* ( cSlaveAlias, cDestAlias, aFields(*) , cFor ) - (*) 
                   leto_wUsLog( pUStru, -1, "ERROR LETO_DBJOIN fail to create block %u: %s", ui, szExpr );
                hb_itemRelease( pFields );
                pFields = NULL;
+               if( pBlock )
+                  hb_itemRelease( pBlock );
                if( szExpr )
                   hb_xfree( szExpr );
             }
@@ -11821,6 +12105,8 @@ static void leto_Ordfunc( PUSERSTRU pUStru, char * szData )
                else
                   ui++;
             }
+            if( szMultiTags )
+               hb_xfree( szMultiTags );
          }
          if( ! pData )
          {
@@ -15565,8 +15851,7 @@ static void leto_TransNoSort( PUSERSTRU pUStru, char * szData )
 static HB_THREAD_STARTFUNC( threadX )
 {
    PUSERSTRU pUStru = ( PUSERSTRU ) Cargo;
-   PHB_ITEM  pArray = NULL;
-   HB_SIZE   nPCount = 0;
+   PHB_ITEM volatile pArray = NULL;
    PHB_DYNS  pSym = hb_dynsymFindName( pUStru->szLastRequest );
    jmp_buf   jbX;
    volatile HB_BOOL fDamaged = HB_FALSE;
@@ -15618,6 +15903,7 @@ static HB_THREAD_STARTFUNC( threadX )
       hb_xvmSeqBegin();
       if( hb_vmRequestReenter() )
       {
+         HB_SIZE nPCount = 0;
 
          hb_vmPushDynSym( pSym );
          hb_vmPushNil();
@@ -15640,7 +15926,7 @@ static HB_THREAD_STARTFUNC( threadX )
       if( ! pUStru->iHbError && s_iDebugMode > 1 )
          leto_writelog( NULL, -1, "INFO: task %s() SUCCESSFUL", ( const char * ) pUStru->szLastRequest );
       else if( pUStru->iHbError )
-         leto_writelog( NULL, -1, "ERROR task %s() ended with ERROR: ", ( const char * ) pUStru->szLastRequest,
+         leto_writelog( NULL, -1, "ERROR task %s() ended with ERROR: %s", ( const char * ) pUStru->szLastRequest,
                         pUStru->szHbError ? pUStru->szHbError : "??" );
       pUStru->bBeQuiet = HB_FALSE;
       break;
@@ -15949,6 +16235,25 @@ static void leto_Info( PUSERSTRU pUStru, char * szData )
 
       switch( uiCommand )
       {
+         case LETO_TXID_DBI:
+         {
+            HB_U64 id;
+            char reply[ 32 ];
+            int len;
+            if( ! pUStru->pCurAStru || ! pUStru->pCurAStru->pTStru ||
+                ! pUStru->pCurAStru->pTStru->pGlobe )
+            {
+               leto_SendAnswer( pUStru, szErr4, 4 );
+               break;
+            }
+            id = pUStru->pCurAStru->pTStru->pGlobe->ullTableIdentity;
+            len = sprintf( reply, "+%08lx%08lx;",
+                               ( unsigned long ) ( id >> 32 ),
+                               ( unsigned long ) ( id & 0xffffffffUL ) );
+            leto_SendAnswer( pUStru, reply, len );
+            break;
+         }
+
          case DBI_ISENCRYPTED:
          {
             PHB_ITEM pItem = hb_itemNew( NULL );
@@ -16790,7 +17095,7 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
          }
       }
 
-      if( ! szFileName[ 0 ] )
+      if( ! szFileName[ 0 ] || ( ! bMemIO && ! leto_TablePathOk( szFileName ) ) )
       {
          pData = szErr1;
          errcode = HB_FAILURE;
@@ -17535,7 +17840,8 @@ static void leto_CreateTable( PUSERSTRU pUStru, char * szRawData )
       if( ulRecordSize >= 0xFFFF || uiFieldCount > 2047 )  /* no errcode, let Harbour even try it ;-) */
          leto_wUsLog( pUStru, -1, "ERROR leto_CreateTable DBF %s oversized: record size %lu, fields %lu",
                                   szFile, ulRecordSize, uiFieldCount );
-      if( ! uiFieldCount || ! szFileName[ 0 ] || ( ( s_bNoSaveWA && ! bMemIO ) && ! ulSelectID ) )
+      if( ! uiFieldCount || ! szFileName[ 0 ] || ( ! bMemIO && ! leto_TablePathOk( szFileName ) ) ||
+          ( ( s_bNoSaveWA && ! bMemIO ) && ! ulSelectID ) )
          errcode = HB_FAILURE;
 
       HB_GC_LOCKT();
@@ -18065,7 +18371,7 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
       }
 
       pArea = leto_SelectArea( pUStru, ulAreaID );
-      if( ! pArea )
+      if( ! pArea || ( ! bMemIO && ! leto_ResolvedPathOk( szFileName ) ) )
          errcode = HB_FAILURE;  /* ups, call Houston ... */
 
       // HB_GC_LOCKT();
@@ -18461,7 +18767,8 @@ static void leto_CreateIndex( PUSERSTRU pUStru, char * szRawData )
          }
       }
 
-      if( ! szFileName[ 0 ] && ! szTagName[ 0 ] )
+      if( ( ! szFileName[ 0 ] && ! szTagName[ 0 ] ) ||
+          ( ! bMemIO && szFileName[ 0 ] && ! leto_ResolvedPathOk( szFileName ) ) )
          errcode = HB_FAILURE;
 
       if( errcode != HB_SUCCESS )
@@ -20048,6 +20355,13 @@ void leto_CommandSetInit( void )
 HB_BOOL leto_ParseCommand( PUSERSTRU pUStru )
 {
    const unsigned int iCmd = *pUStru->pBuffer - LETOCMD_OFFSET;
+   if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
+       pUStru->ulDataLen == sizeof( LETO_TXID_PROBE ) - 1 &&
+       ! memcmp( pUStru->pBuffer, LETO_TXID_PROBE, sizeof( LETO_TXID_PROBE ) - 1 ) )
+   {
+      leto_SendAnswer( pUStru, LETO_TXID_REPLY, sizeof( LETO_TXID_REPLY ) - 1 );
+      return HB_TRUE;
+   }
 #if defined( LETO_SQLITE )
    if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
        pUStru->ulDataLen == sizeof( LETO_SQLT_PROBE ) - 1 &&

@@ -5,7 +5,12 @@ REQUEST LETO
 STATIC nOk := 0, nBad := 0
 PROCEDURE Main( cAddr )
    LOCAL h1, h2, h3, c := Space( 5 )
-   hb_default( @cAddr, "//127.0.0.1:2812/" )
+   hb_default( @cAddr, GetEnv( "LETO_TEST_ADDR" ) )
+   IF Empty( cAddr )
+      ? "Set LETO_TEST_ADDR to a disposable server."
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
    IF leto_Connect( cAddr ) == -1
       ? "connect failed", leto_Connect_Err() ; QUIT
    ENDIF

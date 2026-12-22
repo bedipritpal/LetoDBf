@@ -6,7 +6,12 @@ STATIC s_nOk := 0, s_nBad := 0
 PROCEDURE Main( cAddr )
    /* LETOF_VF*() make every name a server name; a local side needs plain hb_vf*() */
    LOCAL h, h2, cBig, cBuf, n, aDir, tTime, nAttr, cTmp, cName, i
-   hb_default( @cAddr, "//127.0.0.1:2812/" )
+   hb_default( @cAddr, GetEnv( "LETO_TEST_ADDR" ) )
+   IF Empty( cAddr )
+      ? "Set LETO_TEST_ADDR to a disposable server."
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
    IF leto_Connect( cAddr ) == -1
       ? "connect failed", leto_Connect_Err() ; QUIT
    ENDIF
@@ -68,9 +73,8 @@ PROCEDURE Main( cAddr )
    chk( AScan( aDir, {| a | a[ 1 ] == "r.txt" .AND. a[ 2 ] == 11 } ) > 0, "directory entry" )
    chk( AScan( LETOF_VFDIRECTORY( "letof:", "D" ), {| a | a[ 1 ] == "vft" } ) > 0, "directory of DataPath" )
    chk( LETOF_VFDIRSPACE( "letof:vft" ) > 0, "dirspace" )
-   chk( LETOF_VFLINKSYM( "letof:vft/r.txt", "letof:vft/sym.txt" ) == 0, "linksym " + hb_ntos( FError() ) )
-   chk( LETOF_VFLINKREAD( "letof:vft/sym.txt" ) == "vft/r.txt", "linkread " + LETOF_VFLINKREAD( "letof:vft/sym.txt" ) )
-   chk( LETOF_VFLOAD( "letof:vft/sym.txt" ) == LETOF_VFLOAD( "letof:vft/r.txt" ), "read through symlink" )
+   chk( LETOF_VFLINKSYM( "letof:vft/r.txt", "letof:vft/sym.txt" ) != 0, "linksym refused" )
+   chk( ! LETOF_VFEXISTS( "letof:vft/sym.txt" ), "no symlink created" )
    chk( LETOF_VFLINK( "letof:vft/r.txt", "letof:vft/hard.txt" ) == 0, "hard link" )
    chk( LETOF_VFERASE( "letof:vft/hard.txt" ) == 0 .AND. ! LETOF_VFEXISTS( "letof:vft/hard.txt" ), "erase" )
    chk( LETOF_VFNAMEEXISTS( "letof:vft/r.txt" ), "nameexists (prg)" )

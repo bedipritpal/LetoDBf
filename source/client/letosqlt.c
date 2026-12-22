@@ -22,6 +22,18 @@ static HB_GARBAGE_FUNC( leto_SqltRelease )
 
 static const HB_GC_FUNCS s_sqltGc = { leto_SqltRelease, hb_gcDummyMark };
 
+/* Protect the entire operation, including handle state and column access.
+   The connection mutex is recursive for the current thread. */
+#define LETO_SQLT_LOCKED( name ) \
+   static void name##_impl( void ); \
+   HB_FUNC( name ) \
+   { \
+      leto_mtxLockCurrent(); \
+      name##_impl(); \
+      leto_mtxUnlockArea(); \
+   } \
+   static void name##_impl( void )
+
 static LETOSQLTHANDLE * leto_SqltHandle( void )
 {
    LETOSQLTHANDLE * handle = ( LETOSQLTHANDLE * ) hb_parptrGC( &s_sqltGc, 1 );
@@ -30,10 +42,17 @@ static LETOSQLTHANDLE * leto_SqltHandle( void )
 
 static HB_BOOL leto_SqltSupported( LETOCONNECTION * connection )
 {
-   return connection &&
-          leto_DataSendRecv( connection, LETO_SQLT_PROBE, sizeof( LETO_SQLT_PROBE ) - 1 ) ==
-             sizeof( LETO_SQLT_REPLY ) - 1 &&
-          ! memcmp( connection->szBuffer, LETO_SQLT_REPLY, sizeof( LETO_SQLT_REPLY ) - 1 );
+   HB_BOOL fSupported = HB_FALSE;
+
+   if( connection )
+   {
+      leto_mtxLock();
+      fSupported = leto_DataSendRecv( connection, LETO_SQLT_PROBE, sizeof( LETO_SQLT_PROBE ) - 1 ) ==
+                      sizeof( LETO_SQLT_REPLY ) - 1 &&
+                   ! memcmp( connection->szBuffer, LETO_SQLT_REPLY, sizeof( LETO_SQLT_REPLY ) - 1 );
+      leto_mtxUnlock();
+   }
+   return fSupported;
 }
 
 static PHB_ITEM leto_SqltRequest( LETOCONNECTION * connection, char action, int mode,
@@ -41,6 +60,7 @@ static PHB_ITEM leto_SqltRequest( LETOCONNECTION * connection, char action, int 
 {
    char * request;
    long received;
+   PHB_ITEM result = NULL;
 
    if( size > LETO_SQLT_LIMIT )
       return NULL;
@@ -54,6 +74,7 @@ static PHB_ITEM leto_SqltRequest( LETOCONNECTION * connection, char action, int 
    if( size )
       memcpy( request + LETO_SQLT_HEADER, value, size );
 
+   leto_mtxLock();
    received = leto_DataSendRecv( connection, request, ( HB_ULONG ) ( LETO_SQLT_HEADER + size ) );
    hb_xfree( request );
    if( received > 1 && received <= LETO_SQLT_LIMIT + 32768 &&
@@ -61,9 +82,10 @@ static PHB_ITEM leto_SqltRequest( LETOCONNECTION * connection, char action, int 
    {
       const char * response = connection->szBuffer + 1;
       HB_SIZE length = ( HB_SIZE ) received - 1;
-      return hb_itemDeserialize( &response, &length );
+      result = hb_itemDeserialize( &response, &length );
    }
-   return NULL;
+   leto_mtxUnlock();
+   return result;
 }
 
 static void leto_SqltOpen( int mode )
@@ -93,11 +115,17 @@ static void leto_SqltOpen( int mode )
       hb_itemRelease( result );
 }
 
-HB_FUNC( LETO_SQLT_SUPPORTED ) { hb_retl( leto_SqltSupported( letoGetCurrConn() ) ); }
-HB_FUNC( LETO_SQLT_CREATE ) { leto_SqltOpen( LETO_SQLT_READWRITE | LETO_SQLT_CREATE ); }
-HB_FUNC( LETO_SQLT_OPEN ) { leto_SqltOpen( hb_parni( 2 ) ); }
+LETO_SQLT_LOCKED( LETO_SQLT_SUPPORTED ) { hb_retl( leto_SqltSupported( letoGetCurrConn() ) ); }
+/* LETO_SQLT_CREATE is also an open-mode macro, so keep its export direct. */
+HB_FUNC( LETO_SQLT_CREATE )
+{
+   leto_mtxLockCurrent();
+   leto_SqltOpen( LETO_SQLT_READWRITE | LETO_SQLT_CREATE );
+   leto_mtxUnlockArea();
+}
+LETO_SQLT_LOCKED( LETO_SQLT_OPEN ) { leto_SqltOpen( hb_parni( 2 ) ); }
 
-HB_FUNC( LETO_SQLT_DB_ID )
+LETO_SQLT_LOCKED( LETO_SQLT_DB_ID )
 {
    LETOSQLTHANDLE * handle = leto_SqltHandle();
    hb_retnint( handle ? handle->id : -1 );
@@ -132,9 +160,9 @@ static void leto_SqltNumeric( char action )
    hb_retni( status );
 }
 
-HB_FUNC( LETO_SQLT_CLOSE ) { leto_SqltNumeric( 'C' ); }
-HB_FUNC( LETO_SQLT_EXEC ) { leto_SqltNumeric( 'E' ); }
-HB_FUNC( LETO_SQLT_CHANGES ) { leto_SqltNumeric( 'H' ); }
+LETO_SQLT_LOCKED( LETO_SQLT_CLOSE ) { leto_SqltNumeric( 'C' ); }
+LETO_SQLT_LOCKED( LETO_SQLT_EXEC ) { leto_SqltNumeric( 'E' ); }
+LETO_SQLT_LOCKED( LETO_SQLT_CHANGES ) { leto_SqltNumeric( 'H' ); }
 
 static void leto_SqltReadRow( char action )
 {
@@ -176,16 +204,16 @@ static void leto_SqltReadRow( char action )
    hb_retni( status );
 }
 
-HB_FUNC( LETO_SQLT_SELECT ) { leto_SqltReadRow( 'S' ); }
-HB_FUNC( LETO_SQLT_NEXTROW ) { leto_SqltReadRow( 'N' ); }
+LETO_SQLT_LOCKED( LETO_SQLT_SELECT ) { leto_SqltReadRow( 'S' ); }
+LETO_SQLT_LOCKED( LETO_SQLT_NEXTROW ) { leto_SqltReadRow( 'N' ); }
 
-HB_FUNC( LETO_SQLT_EOF )
+LETO_SQLT_LOCKED( LETO_SQLT_EOF )
 {
    LETOSQLTHANDLE * handle = leto_SqltHandle();
    hb_retl( handle && handle->eof );
 }
 
-HB_FUNC( LETO_SQLT_COLUMN_COUNT )
+LETO_SQLT_LOCKED( LETO_SQLT_COLUMN_COUNT )
 {
    LETOSQLTHANDLE * handle = leto_SqltHandle();
    hb_retni( handle ? handle->columns : -1 );
@@ -199,25 +227,25 @@ static PHB_ITEM leto_SqltColumn( void )
           hb_arrayGetItemPtr( handle->row, column ) : NULL;
 }
 
-HB_FUNC( LETO_SQLT_COLUMN_TYPE )
+LETO_SQLT_LOCKED( LETO_SQLT_COLUMN_TYPE )
 {
    PHB_ITEM column = leto_SqltColumn();
    hb_retni( column ? hb_arrayGetNI( column, 1 ) : -1 );
 }
 
-HB_FUNC( LETO_SQLT_COLUMN_INT )
+LETO_SQLT_LOCKED( LETO_SQLT_COLUMN_INT )
 {
    PHB_ITEM column = leto_SqltColumn();
    hb_retnint( column ? hb_arrayGetNInt( column, 2 ) : -1 );
 }
 
-HB_FUNC( LETO_SQLT_COLUMN_DOUBLE )
+LETO_SQLT_LOCKED( LETO_SQLT_COLUMN_DOUBLE )
 {
    PHB_ITEM column = leto_SqltColumn();
    hb_retnd( column ? hb_arrayGetND( column, 2 ) : -1 );
 }
 
-HB_FUNC( LETO_SQLT_COLUMN_TEXT )
+LETO_SQLT_LOCKED( LETO_SQLT_COLUMN_TEXT )
 {
    PHB_ITEM column = leto_SqltColumn();
    PHB_ITEM value = column ? hb_arrayGetItemPtr( column, 2 ) : NULL;

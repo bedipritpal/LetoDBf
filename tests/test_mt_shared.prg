@@ -1,4 +1,4 @@
-/* Vouch-like MT use: worker threads without leto_Connect() open the same table and alias,
+/* MT application use: worker threads without leto_Connect() open the same table and alias,
    seek on a REVERSE() index key built at server, append, detach and request areas. */
 REQUEST LETO
 REQUEST DBFCDX
@@ -8,7 +8,15 @@ PROCEDURE Main()
    s_mx := hb_mutexCreate()
    ErrorBlock( {|e| Break(e) } )
    rddSetDefault( "LETO" )
-   ? "connect:", leto_Connect( "//127.0.0.1:2812/" )
+   IF Empty( GetEnv( "LETO_TEST_ADDR" ) )
+      ? "Set LETO_TEST_ADDR to a disposable server."
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
+   IF leto_Connect( GetEnv( "LETO_TEST_ADDR" ) ) == -1
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
    dbCreate( "vl_acc", { {"F1","C",10,0}, {"N1","N",8,0} } )
    USE vl_acc ALIAS ACC NEW SHARED
    FOR i := 1 TO 20

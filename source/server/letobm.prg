@@ -74,7 +74,7 @@ FUNCTION LBM_DbSetFilterArrayAdd( aFilterRec )
 
    IF ValType( aFilterRec ) == "A" .AND. LEN( aFilterRec ) > 0
       leto_BMRestore()
-      BM_DbSetFilterArrayAdd(  )
+      BM_DbSetFilterArrayAdd( aFilterRec )
       xRet := leto_BMSave()
    ENDIF
 

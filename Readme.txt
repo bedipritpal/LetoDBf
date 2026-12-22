@@ -1974,6 +1974,12 @@ A. Internals
 
       7.6 File functions
 
+DataPath security: on Linux, connection threads require Landlock ABI 3 or
+newer. Connections are refused if confinement cannot be established.
+On other platforms, symbolic links and Windows reparse points are checked
+during path validation. These checks do not prevent concurrent changes by
+local filesystem users. Restrict write access to DataPath accordingly.
+
  IMPORTANT: all file commands start at server with the DataPath, so <cFileName> is a relative path
  to the root path defined in letodb.ini with DataPath.  Only ONE ( 1 ) single ".." is allowed.
  Exception: filenames starting with "mem:" redirects into the RAM of server (virtual HbNetIO FS )
