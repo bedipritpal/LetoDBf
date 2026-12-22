@@ -208,6 +208,7 @@ typedef struct _LETOTABLE
    unsigned char *   ptrBuf;            /* pointer into Buffer */
    unsigned int      uiRecInBuf;
    signed char       BufDirection;
+   HB_BOOL           fBufDeleted;       /* SET DELETED the skip buffer was read with */
    unsigned long     lLastUpdate;       /* from dbf header: last update */
    int               iBufRefreshTime;   /* cache refresh time in 1/1000 sec */
    HB_BOOL           fTemporary;        /* temporary file */

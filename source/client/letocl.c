@@ -6072,10 +6072,15 @@ HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
    HB_ULONG         ulDataLen;
    const char *     ptr;
    char             sData[ 42 ];
+   const HB_BOOL    fBof = pTable->fBof, fEof = pTable->fEof;
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
    Leto_VarExprSync( pConnection, pTable->pFilterVar, HB_FALSE );
+
+   /* read ahead with another SET DELETED: the buffer holds the wrong records to skip to */
+   if( lToSkip && pTable->ptrBuf && pTable->fBufDeleted != hb_setGetDeleted() )
+      pTable->ptrBuf = NULL;
 
    if( pTable->ptrBuf && leto_HotBuffer( pTable ) )
    {
@@ -6147,10 +6152,14 @@ HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
    {
       leto_setSkipBuf( pTable, ptr, ulDataLen );
       pTable->BufDirection = ( lToSkip > 0 ? 1 : -1 );
+      pTable->fBufDeleted = hb_setGetDeleted();
       pTable->uiRecInBuf = 0;
    }
    else
    {
+      /* only refreshes the record: DBFCDX keeps both flags */
+      pTable->fBof = fBof;
+      pTable->fEof = fEof;
       pTable->ptrBuf = NULL;
       if( pTable->fAutoRefresh )
          pTable->llCentiSec = leto_MilliSec();
@@ -7048,8 +7057,11 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
             pTable->llCentiSec = leto_MilliSec();
          leto_TopKeep( pConnection, pTable );
       }
-      else
+      else  /* DBFCDX goes to an empty record and back when it opens the bag */
+      {
+         pTable->fBof = pTable->fEof;
          pTable->fFound = HB_FALSE;
+      }
       leto_BottomKeep( pConnection, pTable, ptr, ulLen );
    }
    pTable->ptrBuf = NULL;
@@ -7283,7 +7295,16 @@ HB_ERRCODE LetoDbOrderFocus( LETOTABLE * pTable, const char * szTagName, unsigne
                     pTable->pTagCurrent ? pTable->pTagCurrent->TagName : "", pTable->ulRecNo );
    if( ! leto_SendRecv( pConnection, szData, ulLen, 1021 ) )
       return 1;
-   leto_ParseRecord( pConnection, pTable, leto_firstchar( pConnection ) );
+   else
+   {
+      /* no move: the flags stay as they are, as in DBFCDX */
+      const HB_BOOL fBof = pTable->fBof, fEof = pTable->fEof, fFound = pTable->fFound;
+
+      leto_ParseRecord( pConnection, pTable, leto_firstchar( pConnection ) );
+      pTable->fBof = fBof;
+      pTable->fEof = fEof;
+      pTable->fFound = fFound;
+   }
    pTable->ptrBuf = NULL;
    if( pTable->fAutoRefresh )
       pTable->llCentiSec = leto_MilliSec();

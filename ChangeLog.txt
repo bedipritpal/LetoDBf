@@ -3,6 +3,18 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/leto1.c
+  * source/server/letofunc.c
+    ! moves as in DBFCDX:
+      dbSkip( 0 ), ordSetFocus() and ordListAdd() keep Bof() and Eof();
+      dbSkip() after a change of SET DELETED does not use records read ahead
+      with the old setting; dbSkip() with a filter starts at the current
+      record also if that does not match the filter; ordKeyGoto() without an
+      order goes to the record, with a filter it counts the visible records.
+      One more round trip for the first dbSkip() after SET DELETED changed
+      and for ordKeyGoto() with a filter.
   * include/rddleto.ch
   * include/letocl.h
   * source/client/letocl.c

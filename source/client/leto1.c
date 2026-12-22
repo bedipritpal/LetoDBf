@@ -838,7 +838,17 @@ static HB_ERRCODE letoSkipRaw( LETOAREAP pArea, HB_LONG lToSkip )
       leto_PutRec( pArea );
 
    if( LetoDbSkip( pTable, lToSkip ) == HB_SUCCESS )
+   {
+      /* no move: keep also flags only set in the workarea, by a filter done at client */
+      const HB_BOOL fBof = pArea->area.fBof, fEof = pArea->area.fEof;
+
       leto_SetAreaFlags( pArea );
+      if( ! lToSkip )
+      {
+         pArea->area.fBof = fBof;
+         pArea->area.fEof = fEof;
+      }
+   }
    else
    {
       LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
@@ -4865,9 +4875,22 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
          {
             HB_ULONG ulLen;
 
-            if( ! pTagInfo || ! HB_IS_NUMBER( pOrderInfo->itmNewVal ) )
+            /* as DBFCDX: with a filter count the visible records, the server may not know
+             * it or SET DELETED; without a tag the position is the record number */
+            if( ! pTagInfo || ( uiIndex == DBOI_POSITION && pArea->area.dbfi.fFilter ) )
             {
-               hb_itemPutL( pOrderInfo->itmResult, HB_FALSE );
+               HB_LONG    lKeyNo = hb_itemGetNL( pOrderInfo->itmNewVal );
+               HB_ERRCODE errCode;
+
+               if( lKeyNo && uiIndex == DBOI_POSITION && pArea->area.dbfi.fFilter )
+               {
+                  errCode = SELF_GOTOP( ( AREAP ) pArea );
+                  if( errCode == HB_SUCCESS && --lKeyNo )
+                     errCode = SELF_SKIP( ( AREAP ) pArea, lKeyNo );
+               }
+               else
+                  errCode = SELF_GOTO( ( AREAP ) pArea, lKeyNo );
+               hb_itemPutL( pOrderInfo->itmResult, errCode == HB_SUCCESS );
                break;
             }
 

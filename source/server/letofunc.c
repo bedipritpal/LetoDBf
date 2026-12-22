@@ -9052,19 +9052,6 @@ static void leto_Skip( PUSERSTRU pUStru, char * szData )
       if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
          leto_SetAreaEnv( pAStru, pArea, pUStru );
       leto_GotoIf( pArea, ulRecNo );
-      if( pArea->dbfi.fFilter )  /* adjust to next valid record one down, one up if EOF */
-      {
-         HB_BOOL  bFlag;
-
-         SELF_EOF( pArea, &bFlag );
-         if( ! bFlag )
-         {
-            SELF_SKIPFILTER( pArea, 1 );
-            SELF_EOF( pArea, &bFlag );
-            if( bFlag )
-               SELF_SKIP( pArea, -1 );
-         }
-      }
 
       /* Note: this is paradox: if *multiple* threads simultanous consecutive skip in same WA with filter condition,
        * it drastically improves performance to NOT let them do that simultanous */
