@@ -1903,6 +1903,17 @@ A. Internals
  Like the skip buffer, such a DbGoBottom() does not see records appended by other applications within
  that time. An older server ignores the request, then DbGoBottom() asks the server as before.
 
+      RddInfo( RDDI_DEFERMOVES[, <lSet> ] )                    ==> lOldSet
+
+ By default .F.; can also be switched on for a test with environment LETO_DEFER_MOVES=1 on the client.
+ If set, a change of the active order ( OrdSetFocus(), SET ORDER ) and a DbGoto() are not sent at once:
+ the order change travels with the next request, the record is fetched when it is first needed ( a field,
+ Deleted(), a lock .. ), as DBFCDX also does. If another move follows, the record is never fetched.
+ A lookup: set order, seek, set order back, DbGoto() back, then needs one instead of four requests.
+ Not deferred: during a transaction, with relations, and a DbGoto() outside the known count of records.
+ Consequence: an error of these two, e.g. a lost connection, is not raised by them but by the next
+ request or the first access to the record.
+
       RddInfo( RDDI_BUFKEYNO[, <lSet> ] )                      ==> lOldSet
 
  Only use this if you need to very often query for OrdKeyNo(), e.g. during browsing to actualize the scrolbar.

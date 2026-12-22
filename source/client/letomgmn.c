@@ -3955,6 +3955,12 @@ static void LETO_FTS_impl( void )
    HB_BOOL     bCaseI;
    HB_SIZE     nPos = 0;
 
+   if( pTable && pTable->fGoPending )
+   {
+      HB_BOOL fDeleted;
+
+      SELF_DELETED( ( AREAP ) pArea, &fDeleted );  /* fetches the record of a deferred DbGoto() */
+   }
    if( pTable && ! pTable->fEof )
    {
       uiRecordLen = ( HB_USHORT ) pTable->uiRecordLen;

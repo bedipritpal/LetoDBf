@@ -157,6 +157,14 @@ typedef struct _LETOTAGINFO
    struct _LETOTAGINFO * pNext;
 } LETOTAGINFO;                        /* 112 */
 
+#define LETO_DEFER_MAX  8
+
+typedef struct _LETODEFER
+{
+   unsigned long     hTable;
+   char              szTag[ 11 ];          /* LETO_MAX_TAGNAME + 1 */
+} LETODEFER;
+
 typedef struct _LETOTABLE
 {
    unsigned long     hTable;            /* workarea */
@@ -218,6 +226,7 @@ typedef struct _LETOTABLE
    HB_ULONG          ulBottomSend;      /* connection request count when it arrived */
    LETOTAGINFO *     pBottomTag;        /* order it belongs to */
    HB_BOOL           fBottomDeleted;    /* SET DELETED it was taken with */
+   HB_BOOL           fGoPending;        /* DbGoto( ulRecNo ) not yet asked, see LetoDbGoToDefer() */
 } LETOTABLE;                            /* 344 */
 
 typedef struct
@@ -317,6 +326,10 @@ typedef struct _LETOCONNECTION_
    PHB_ITEM          whoCares;             /* temporary tasks, e.g. collect WA relations for Leto_ReConnect() */
    HB_BOOL           fBottomPrefetch;      /* ask for the bottom record with USE and ordListAdd */
    HB_ULONG          ulSendCount;          /* requests sent, to tell if anything was asked since */
+   HB_BOOL           fDeferMoves;          /* DbGoto() and order changes wait for the next request */
+   LETODEFER         aDefer[ LETO_DEFER_MAX ];  /* order changes to send before the next request */
+   HB_USHORT         uiDefer;              /* used elements in aDefer */
+   HB_USHORT         uiDeferUnread;        /* order changes sent, answer not yet read */
 } LETOCONNECTION;                          /* 408 */
 
 
@@ -355,6 +368,7 @@ extern HB_EXPORT const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int ui
 extern HB_EXPORT HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount );
 extern HB_EXPORT HB_ERRCODE LetoDbHot( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo );
+extern HB_EXPORT HB_BOOL LetoDbGoToDefer( LETOTABLE * pTable, unsigned long ulRecNo );
 extern HB_EXPORT HB_ERRCODE LetoDbGoTop( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip );

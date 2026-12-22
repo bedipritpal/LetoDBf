@@ -3,6 +3,17 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * include/rddleto.ch
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/leto1.c
+  * source/client/letomgmn.c
+  * Readme.txt
+    + RDDI_DEFERMOVES, default .F. ( environment LETO_DEFER_MOVES=1 for a
+      test ): an order change travels with the next request, DbGoto() asks
+      for the record when it is first needed, as DBFCDX does. No change of
+      the protocol. "order, seek, order back, goto back" needs 1 instead of
+      4 round trips. An error of these two is raised by the next request.
   * source/server/letofunc.c
     % leto_Skip(): shared table, no filter: one index read lock over the
       whole read-ahead block instead of lock, check and unlock per record

@@ -867,7 +867,9 @@ static PHB_ITEM leto_cloneError( PHB_ITEM pSourceError )
    return pDestError;
 }
 
-static HB_BOOL leto_BottomPrefetchDefault( void );
+static HB_BOOL leto_EnvSwitch( const char * szName );
+static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable );
+static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 
 #if ! defined( __LETO_C_API__ ) && ! defined( LETO_NO_MT )
 
@@ -2086,10 +2088,46 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
    return ( long ) ulSent;
 }
 
+/* send the noted order changes before a request; their answers are read by leto_DeferRecv() */
+static HB_BOOL leto_DeferSend( LETOCONNECTION * pConnection )
+{
+   HB_USHORT ui;
+
+   for( ui = 0; ui < pConnection->uiDefer; ui++ )
+   {
+      char          szData[ 42 + LETO_MAX_TAGNAME ];
+      unsigned long ulLen;
+
+      ulLen = eprintf( szData, "%c;%lu;11;%s;0;", LETOCMD_ord, pConnection->aDefer[ ui ].hTable,
+                       pConnection->aDefer[ ui ].szTag );
+      if( ! leto_Send( pConnection, szData, ulLen ) )
+         return HB_FALSE;
+      pConnection->uiDeferUnread++;
+   }
+   pConnection->uiDefer = 0;
+
+   return HB_TRUE;
+}
+
+/* returns HB_FALSE for a connection error; *pfFailed is set if the server refused an order change */
+static HB_BOOL leto_DeferRecv( LETOCONNECTION * pConnection, HB_BOOL * pfFailed )
+{
+   while( pConnection->uiDeferUnread )
+   {
+      if( leto_Recv( pConnection ) <= 0 )
+         return HB_FALSE;
+      pConnection->uiDeferUnread--;
+      if( *pConnection->szBuffer == '-' )
+         *pfFailed = HB_TRUE;
+   }
+   return HB_TRUE;
+}
+
 /* splitted send and receive -- this func calls both after another */
 long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
 {
-   long lRecv;
+   long    lRecv;
+   HB_BOOL fDeferFailed = HB_FALSE;
 
       /* Do not send requests through an invalid connection */
       if( pConnection->hSocket == HB_NO_SOCKET ||
@@ -2103,7 +2141,10 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    if( ! ulLen )
       ulLen = strlen( szData );
 
-   lRecv = leto_Send( pConnection, szData, ulLen );
+   if( pConnection->uiDefer && ! leto_DeferSend( pConnection ) )
+      lRecv = 0;
+   else
+      lRecv = leto_Send( pConnection, szData, ulLen );
 #ifndef LETO_NO_THREAD
 #if defined( LETO_CONNECTION_LOCKING )
    /* Read the reply before releasing the slot; dispatch errors afterward. */
@@ -2132,7 +2173,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 
    if( lRecv > 0 )  /* only receive in case of no above send errors */
    {
-      if( ! pConnection->fMustResync )
+      if( ! pConnection->fMustResync && leto_DeferRecv( pConnection, &fDeferFailed ) )
          lRecv = leto_Recv( pConnection );
       else
          lRecv = 0;
@@ -2148,6 +2189,11 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
          lRecv = 0;
          pConnection->fMustResync = HB_TRUE;
          pConnection->iError = 1000;
+      }
+      else if( fDeferFailed )  /* the request was done with a wrong order */
+      {
+         lRecv = 0;
+         pConnection->iError = 1021;
       }
    }
 #ifdef LETO_CLIENTLOG
@@ -2178,7 +2224,10 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
 
    if( pConnection->hSocketErr != HB_NO_SOCKET )
    {
-      ulRet = leto_Send( pConnection, szData, ulLen );
+      if( pConnection->uiDefer && ! leto_DeferSend( pConnection ) )
+         ulRet = 0;
+      else
+         ulRet = leto_Send( pConnection, szData, ulLen );
 
 #ifndef LETO_NO_THREAD
       /* also check for deleayed error */
@@ -3200,6 +3249,7 @@ void leto_ParseRecord( LETOCONNECTION * pConnection, LETOTABLE * pTable, const c
       pTable->fFound = ( *ptr & LETO_FLG_FOUND );
    }
    pTable->ulRecNo = HB_GET_LE_UINT32( ( const HB_BYTE * ) ( ptr + 1 ) );
+   pTable->fGoPending = HB_FALSE;
    ptr += 6;  /* data above + ';' */
 
    if( pConnection->iZipRecord >= 0 )
@@ -3889,7 +3939,9 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->fDbEvalCompat = HB_TRUE;
       pConnection->fRefreshCount = HB_TRUE;
       pConnection->iBufRefreshTime = 1000;
-      pConnection->fBottomPrefetch = leto_BottomPrefetchDefault();
+      pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH" );
+      pConnection->fDeferMoves = leto_EnvSwitch( "LETO_DEFER_MOVES" );
+      pConnection->uiDefer = pConnection->uiDeferUnread = 0;
       memset( pConnection->cDopcode, 0, LETO_DOPCODE_LEN + 1 );
       pConnection->hSockPipe[ 0 ] = FS_ERROR;
       pConnection->hSockPipe[ 1 ] = FS_ERROR;
@@ -4986,9 +5038,9 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
      the same rule by which a skip is answered from buffered records.
    OFF by default: RDDI_BOTTOMPREFETCH, or environment LETO_BOTTOM_PREFETCH=1
    on the client for a test without changing the application. */
-static HB_BOOL leto_BottomPrefetchDefault( void )
+static HB_BOOL leto_EnvSwitch( const char * szName )
 {
-   char *  szEnv = hb_getenv( "LETO_BOTTOM_PREFETCH" );
+   char *  szEnv = hb_getenv( szName );
    HB_BOOL fOn = HB_FALSE;
 
    if( szEnv )
@@ -5199,6 +5251,7 @@ HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable )
    {
       char szData[ 32 ];
 
+      leto_DeferForget( pConnection, pTable->hTable );
       if( ! pConnection->fCloseAll )
       {
          HB_ULONG ulLen = eprintf( szData, "%c;%lu;", LETOCMD_close, pTable->hTable );
@@ -5765,12 +5818,10 @@ HB_ERRCODE LetoDbHot( LETOTABLE * pTable )
       return HB_FAILURE;
 }
 
-HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
+/* look for ulRecNo in the hot skip buffer, and make it the current record */
+static HB_BOOL leto_GoToBuffer( LETOCONNECTION * pConnection, LETOTABLE * pTable, unsigned long ulRecNo )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
-   HB_BOOL          fFound = HB_FALSE;
-
-   Leto_VarExprSync( pConnection, pTable->pFilterVar, HB_FALSE );
+   HB_BOOL fFound = HB_FALSE;
 
    /* check hotbuffer also for same ulRecno */
    if( ulRecNo && ulRecNo <= pTable->ulRecCount && pTable->ptrBuf && leto_HotBuffer( pTable ) )
@@ -5807,7 +5858,16 @@ HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
 
    }
 
-   if( ! fFound )
+   return fFound;
+}
+
+HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
+{
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+
+   Leto_VarExprSync( pConnection, pTable->pFilterVar, HB_FALSE );
+
+   if( ! leto_GoToBuffer( pConnection, pTable, ulRecNo ) )
    {
       char     szData[ 32 ];
       HB_ULONG ulLen;
@@ -5823,6 +5883,76 @@ HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
    }
 
    return 0;
+}
+
+/* Deferred moves, with RDDI_DEFERMOVES.
+   DBFCDX does not read the record at DbGoto(), but at the first access to it,
+   and does not read it at all at an order change. The same here:
+   - DbGoto() to an existing record only notes the record number. The RDD methods
+     that need the record ask for it ( leto_LockArea() in leto1.c ); a seek, skip,
+     top, bottom, other goto or close that comes first makes that request needless.
+   - an order change is sent together with the next request of the connection,
+     see leto_DeferSend(), so the server gets all requests in the same sequence.
+   Returns HB_FALSE if the record must be asked for now. */
+HB_BOOL LetoDbGoToDefer( LETOTABLE * pTable, unsigned long ulRecNo )
+{
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+
+   if( ! pConnection->fDeferMoves || pConnection->fTransActive || pTable->uiUpdated ||
+       ! ulRecNo || ulRecNo > pTable->ulRecCount )
+      return HB_FALSE;
+
+   if( ! leto_GoToBuffer( pConnection, pTable, ulRecNo ) )
+   {
+      pTable->ulRecNo = ulRecNo;
+      pTable->fBof = pTable->fEof = pTable->fFound = HB_FALSE;
+      pTable->ptrBuf = NULL;
+      if( pTable->pTagCurrent )
+         pTable->pTagCurrent->ulKeyNo = 0;
+      pTable->fGoPending = HB_TRUE;
+   }
+   return HB_TRUE;
+}
+
+/* note an order change for the next request; a former one for the same table is obsolete */
+static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   HB_USHORT ui;
+
+   if( ! pConnection->fDeferMoves || pConnection->fTransActive ||
+       pConnection->uiDeferUnread >= LETO_DEFER_MAX )
+      return HB_FALSE;
+
+   for( ui = 0; ui < pConnection->uiDefer; ui++ )
+   {
+      if( pConnection->aDefer[ ui ].hTable == pTable->hTable )
+         break;
+   }
+   if( ui == LETO_DEFER_MAX )
+      return HB_FALSE;
+   if( ui == pConnection->uiDefer )
+      pConnection->uiDefer++;
+   pConnection->aDefer[ ui ].hTable = pTable->hTable;
+   leto_strncpy( pConnection->aDefer[ ui ].szTag,
+                 pTable->pTagCurrent ? pTable->pTagCurrent->TagName : "", LETO_MAX_TAGNAME );
+   return HB_TRUE;
+}
+
+static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable )
+{
+   HB_USHORT ui;
+
+   for( ui = 0; ui < pConnection->uiDefer; ui++ )
+   {
+      if( pConnection->aDefer[ ui ].hTable == hTable )
+      {
+         pConnection->uiDefer--;
+         if( ui < pConnection->uiDefer )
+            memmove( &pConnection->aDefer[ ui ], &pConnection->aDefer[ ui + 1 ],
+                     ( pConnection->uiDefer - ui ) * sizeof( LETODEFER ) );
+         break;
+      }
+   }
 }
 
 HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable )
@@ -6965,6 +7095,12 @@ HB_ERRCODE LetoDbOrderFocus( LETOTABLE * pTable, const char * szTagName, unsigne
          }
          pTable->pTagCurrent = pTagInfo;
       }
+   }
+
+   if( leto_DeferOrder( pConnection, pTable ) )
+   {
+      pTable->ptrBuf = NULL;
+      return 0;
    }
 
    ulLen = eprintf( szData, "%c;%lu;11;%s;%lu;", LETOCMD_ord, pTable->hTable,
