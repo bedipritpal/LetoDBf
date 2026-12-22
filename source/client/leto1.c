@@ -921,8 +921,7 @@ static HB_ERRCODE letoAppend( LETOAREAP pArea, HB_BOOL fUnLockAll )
       return HB_FAILURE;
    }
 
-   if( pArea->area.lpdbRelations )
-      return leto_SyncChildren( ( AREAP ) pArea );
+   /* as in DBFCDX the children are not moved */
    return HB_SUCCESS;
 }
 
