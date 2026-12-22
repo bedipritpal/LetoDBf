@@ -3,6 +3,10 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * source/client/leto1.c
+    ! closing a table with a relation, also by dbCloseAll(), crashed if the
+      child was not read since the last move of the parent: the pending
+      relation was evaluated after the parent was closed.
   * source/client/letocl.c
   * source/client/leto1.c
     % MT client: a field of the record buffer is read without the connection

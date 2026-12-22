@@ -2179,6 +2179,10 @@ static HB_ERRCODE letoClose( LETOAREAP pArea )
       if( pTable->uiUpdated )
          leto_PutRec( pArea );
 
+      /* a child with a pending relation evaluates it now and needs the open parent */
+      if( pArea->area.lpdbRelations )
+         SUPER_CLEARREL( ( AREAP ) pArea );
+
       if( LetoDbCloseTable( pTable ) != HB_SUCCESS )  /* includes letoDbClearTagInfos() */
       {
          commonError( pArea, EG_SYNTAX, pConnection->iError, 0, NULL, 0, NULL );
