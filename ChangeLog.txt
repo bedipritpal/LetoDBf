@@ -4,6 +4,8 @@
 
 2026-12-22  Pritpal Bedi
   * source/client/leto1.c
+    ! LETOF_DEFERMOVES(): Found() of a child related by record number was .F.
+  * source/client/leto1.c
     ! dbGoTop(), dbGoBottom(), dbSeek(): a filter evaluated at the client that
       uses fields of a related child was tested with the child still at its
       old record, so the first records could be missed or wrongly shown.

@@ -6583,7 +6583,12 @@ static void leto_GoForce( AREAP area )
       if( LetoDbGoTo( pTable, pTable->ulRecNo ) )
          commonError( pArea, EG_DATATYPE, 1021, 0, NULL, 0, "GOTO FAILED" );
       else
+      {
+         const HB_BOOL fFound = pArea->area.fFound;  /* set by a relation after the DbGoto() */
+
          leto_SetAreaFlags( pArea );
+         pArea->area.fFound = fFound && ! pArea->area.fEof;
+      }
    }
 }
 
