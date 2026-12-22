@@ -526,15 +526,10 @@ static HB_ERRCODE letoGoBottom( LETOAREAP pArea )
    else
    {
       leto_SetAreaFlags( pArea );
-      if( SELF_SKIPFILTER( ( AREAP ) pArea, -1 ) == HB_SUCCESS )
-      {
-         if( pArea->area.lpdbRelations )
-            return leto_SyncChildren( ( AREAP ) pArea );
-      }
-      else
+      /* before the filter, as its expression may use fields of a child */
+      if( pArea->area.lpdbRelations && leto_SyncChildren( ( AREAP ) pArea ) != HB_SUCCESS )
          return HB_FAILURE;
-
-      return HB_SUCCESS;
+      return SELF_SKIPFILTER( ( AREAP ) pArea, -1 );
    }
 }
 
@@ -593,16 +588,11 @@ static HB_ERRCODE letoGoTop( LETOAREAP pArea )
    else
    {
       leto_SetAreaFlags( pArea );
-      if( SELF_SKIPFILTER( ( AREAP ) pArea, 1 ) == HB_SUCCESS )
-      {
-         if( pArea->area.lpdbRelations )
-            return leto_SyncChildren( ( AREAP ) pArea );
-      }
-      else
+      /* before the filter, as its expression may use fields of a child */
+      if( pArea->area.lpdbRelations && leto_SyncChildren( ( AREAP ) pArea ) != HB_SUCCESS )
          return HB_FAILURE;
+      return SELF_SKIPFILTER( ( AREAP ) pArea, 1 );
    }
-
-   return HB_SUCCESS;
 }
 
 #ifdef __XHARBOUR__
@@ -795,6 +785,10 @@ static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, H
    }
    leto_SetAreaFlags( pArea );
 
+   /* before the filter, as its expression may use fields of a child */
+   if( pArea->area.lpdbRelations && leto_SyncChildren( ( AREAP ) pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
+
    if( pArea->area.dbfi.itmCobExpr && ! pArea->area.dbfi.fOptimized )
    {
       if( SELF_SKIPFILTER( ( AREAP ) pArea, ( fFindLast ? -1 : 1 ) ) == HB_SUCCESS )
@@ -808,8 +802,6 @@ static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, H
          return HB_FAILURE;
    }
 
-   if( pArea->area.lpdbRelations )
-      return leto_SyncChildren( ( AREAP ) pArea );
    return HB_SUCCESS;
 }
 
