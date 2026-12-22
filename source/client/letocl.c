@@ -2274,7 +2274,7 @@ static _HB_INLINE_ unsigned long leto_SendRecv( LETOCONNECTION * pConnection, co
 
 HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szCommand )
 {
-   char          szData[ 32 ];
+   char          szData[ 32 + HB_RDD_MAX_DRIVERNAME_LEN ];
    unsigned long ulLen;
 
    ulLen = eprintf( szData, "%c;%d;%s;", LETOCMD_set, iCommand, szCommand );
@@ -2287,6 +2287,8 @@ HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szC
       return HB_FAILURE;
    if( iCommand == 1000 + HB_SET_AUTOPEN )
       pConnection->fAutOpen = ( *szCommand == 'T' );
+   else if( iCommand == 1000 + HB_SET_AUTORDER )
+      pConnection->iAutOrder = atoi( szCommand );
 
    return HB_SUCCESS;
 }
@@ -4024,6 +4026,8 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          *ptr++ = ';';
 
          pConnection->fAutOpen = hb_setGetAutOpen();
+         pConnection->iAutOrder = hb_setGetAutOrder();
+         pConnection->szOrdBagExt[ 0 ] = '\0';
          ptr += eprintf( ptr, "%s;%c%c%c%d;%s;%d;",
 #if defined( __LETO_C_API__ )
                        leto_GetServerCdp( pConnection, s_pLetoSetGet->id ),
@@ -5170,9 +5174,14 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    }
 #endif
 
-   /* SET AUTOPEN changed by plain Set(), or different in this thread; not waiting for an answer */
+   /* SET AUTOPEN/ AUTORDER changed by plain Set(), or different in this thread; not waiting for an answer */
    if( pConnection->fAutOpen != hb_setGetAutOpen() )
       LetoSet( pConnection, 1000 + HB_SET_AUTOPEN, hb_setGetAutOpen() ? "T" : "F" );
+   if( pConnection->iAutOrder != hb_setGetAutOrder() )
+   {
+      eprintf( szData, "%d", hb_setGetAutOrder() );
+      LetoSet( pConnection, 1000 + HB_SET_AUTORDER, szData );
+   }
 
    ulLen = eprintf( szData, "%c;%s;%s;%c%c;%s;%s;%d;%s;", LETOCMD_open, szFile, szAlias,
                     ( fShared ) ? 'T' : 'F', ( fReadOnly ) ? 'T' : 'F',

@@ -2185,6 +2185,67 @@ static HB_ERRCODE letoClose( LETOAREAP pArea )
    return HB_SUCCESS;
 }
 
+/* Default index extension: RDDI_ORDBAGEXT, as in Harbour RDDs own value for each thread.
+   It belongs to the driver active when set, or to any if set before the connect. */
+typedef struct
+{
+   char szExt[ HB_MAX_FILE_EXT + 1 ];
+   char szDriver[ HB_RDD_MAX_DRIVERNAME_LEN + 1 ];
+} LETOBAGEXT;
+
+static HB_TSD_NEW( s_ordBagExt, sizeof( LETOBAGEXT ), NULL, NULL );
+
+static HB_BOOL leto_OrdBagExtValid( const char * szExt )
+{
+   return szExt[ 0 ] == '.' && szExt[ 1 ] && strlen( szExt ) <= HB_MAX_FILE_EXT &&
+          strpbrk( szExt + 1, "./\\:*?;" ) == NULL;
+}
+
+static void leto_OrdBagExtSet( LETOCONNECTION * pConnection, const char * szExt )
+{
+   LETOBAGEXT * pExt = ( LETOBAGEXT * ) hb_stackGetTSD( &s_ordBagExt );
+
+   strcpy( pExt->szExt, szExt );
+   hb_strncpy( pExt->szDriver, pConnection ? pConnection->szDriver : "", HB_RDD_MAX_DRIVERNAME_LEN );
+}
+
+static const char * leto_OrdBagExt( LETOCONNECTION * pConnection )
+{
+   LETOBAGEXT * pExt = ( LETOBAGEXT * ) hb_stackGetTSD( &s_ordBagExt );
+
+   if( pExt->szExt[ 0 ] && ( ! pConnection || ! pExt->szDriver[ 0 ] ||
+                             ! leto_stricmp( pExt->szDriver, pConnection->szDriver ) ) )
+      return pExt->szExt;
+   else if( ! pConnection || ! pConnection->szDriver[ 0 ] )
+      return "";
+   else if( strstr( pConnection->szDriver, "NTX" ) != NULL )
+      return ".ntx";
+   else if( strstr( pConnection->szDriver, "NSX" ) != NULL )
+      return ".nsx";
+   else if( strstr( pConnection->szDriver, "FPT" ) == NULL )
+      return ".cdx";
+   else
+      return "";
+}
+
+/* tell the server the extension if it knows another; not waiting for an answer.
+   An older server ignores it, then USE opens only a bag with its own extension. */
+static void leto_OrdBagExtSend( LETOCONNECTION * pConnection )
+{
+   LETOBAGEXT * pExt = ( LETOBAGEXT * ) hb_stackGetTSD( &s_ordBagExt );
+
+   if( pExt->szExt[ 0 ] || pConnection->szOrdBagExt[ 0 ] )
+   {
+      const char * szExt = leto_OrdBagExt( pConnection );
+      char         szNew[ sizeof( pConnection->szOrdBagExt ) ];
+
+      eprintf( szNew, "%s;%s", szExt, pConnection->szDriver );
+      if( *szExt && *pConnection->szDriver && strcmp( szNew, pConnection->szOrdBagExt ) &&
+          LetoSet( pConnection, 5, szNew ) == HB_SUCCESS )
+         strcpy( pConnection->szOrdBagExt, szNew );
+   }
+}
+
 static LETOCONNECTION * leto_OpenConn( LETOCONNECTION * pConnection, const char * szParam, char * szFile )
 {
    HB_USHORT        uiPathLen;
@@ -3159,6 +3220,7 @@ static HB_ERRCODE letoOpen( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
    {
       while( HB_TRUE )
       {
+         leto_OrdBagExtSend( pConnection );
          /* sets pTable->pTagCurrent */
          pTable = LetoDbOpenTable( pConnection, szFile, szSendAlias,
                                    pOpenInfo->fShared, pOpenInfo->fReadonly,
@@ -4193,6 +4255,7 @@ static HB_ERRCODE letoOrderListAdd( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
       leto_PutRec( pArea );
 
    leto_OpenConn( pConnection, leto_RemoveIpFromPath( hb_itemGetCPtr( pOrderInfo->atomBagName ) ), szIFileName );
+   leto_OrdBagExtSend( pConnection );
    if( LetoDbOrderListAdd( pTable, szIFileName ) != HB_SUCCESS )
       return HB_FAILURE;
 
@@ -4214,6 +4277,7 @@ static HB_ERRCODE letoOrderListClear( LETOAREAP pArea )  /* OrdListClear() */
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
+   leto_OrdBagExtSend( letoGetConnPool( pTable->uiConnection ) );
    if( LetoDbOrderListClear( pTable ) != HB_SUCCESS )
       return HB_FAILURE;
    leto_OrdKeyExpr( pArea, pTable );
@@ -4237,6 +4301,7 @@ static HB_ERRCODE letoOrderListDelete( LETOAREAP pArea, LPDBORDERINFO pOrderInfo
    else
    {
       leto_OpenConn( pConnection, leto_RemoveIpFromPath( hb_itemGetCPtr( pOrderInfo->atomBagName ) ), szBagName );
+      leto_OrdBagExtSend( pConnection );
       if( LetoDbOrderListDelete( pTable, szBagName ) != HB_SUCCESS )
          return HB_FAILURE;
 
@@ -4325,6 +4390,7 @@ static HB_ERRCODE letoOrderCreate( LETOAREAP pArea, LPDBORDERCREATEINFO pOrderIn
       return HB_FAILURE;
    }
    szKey = hb_itemGetCPtr( pOrderInfo->abExpr );
+   leto_OrdBagExtSend( pConnection );
 
    if( pOrderInfo->abBagName )
    {
@@ -4522,20 +4588,7 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
    }
    else if( uiIndex == DBOI_BAGEXT )
    {
-      pConnection = letoGetCurrConn();
-      if( pConnection && *( pConnection->szDriver ) )
-      {
-         if( strstr( pConnection->szDriver, "NTX" ) != NULL )
-            hb_itemPutC( pOrderInfo->itmResult, ".ntx" );
-         else if( strstr( pConnection->szDriver, "NSX" ) != NULL )
-            hb_itemPutC( pOrderInfo->itmResult, ".nsx" );
-         else if( strstr( pConnection->szDriver, "FPT" ) == NULL )
-            hb_itemPutC( pOrderInfo->itmResult, ".cdx" );
-         else
-            hb_itemPutC( pOrderInfo->itmResult, "" );
-      }
-      else
-         hb_itemPutC( pOrderInfo->itmResult, "" );
+      hb_itemPutC( pOrderInfo->itmResult, leto_OrdBagExt( letoGetCurrConn() ) );
       return HB_SUCCESS;
    }
    else
@@ -5744,7 +5797,10 @@ static HB_ERRCODE letoDrop( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pItemI
    hb_rddSetNetErr( HB_FALSE );
    if( pConnection != NULL )
    {
-      HB_ERRCODE errCode = LetoDbDrop( pConnection, szTFileName, szIFileName );
+      HB_ERRCODE errCode;
+
+      leto_OrdBagExtSend( pConnection );
+      errCode = LetoDbDrop( pConnection, szTFileName, szIFileName );
 
       if( pConnection->iError == EDBF_SHARED )
          hb_rddSetNetErr( HB_TRUE );
@@ -5772,7 +5828,10 @@ static HB_ERRCODE letoExists( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pIte
    pConnection = leto_OpenConn( NULL, szTableFile, szTFileName );
    pConnection = leto_OpenConn( pConnection, szIndexFile, szIFileName );
    if( pConnection != NULL )
+   {
+      leto_OrdBagExtSend( pConnection );
       return LetoDbExists( pConnection, szTFileName, szIFileName );
+   }
 
    return HB_FAILURE;
 }
@@ -5801,7 +5860,10 @@ static HB_ERRCODE letoRename( LPRDDNODE pRDD, PHB_ITEM pItemTable, PHB_ITEM pIte
 
    if( pConnection != NULL )
    {
-      HB_ULONG ulLen = eprintf( szData, "%c;%s;%s;%s;", LETOCMD_rename, szTFileName, szIFileName, szFileNameNew );
+      HB_ULONG ulLen;
+
+      leto_OrdBagExtSend( pConnection );
+      ulLen = eprintf( szData, "%c;%s;%s;%s;", LETOCMD_rename, szTFileName, szIFileName, szFileNameNew );
 
       if( leto_SendRecv( pConnection, NULL, szData, ulLen, 0 ) )
       {
@@ -6133,20 +6195,16 @@ static HB_ERRCODE letoRddInfo( LPRDDNODE pRDD, HB_USHORT uiIndex, HB_ULONG ulCon
       case RDDI_ORDBAGEXT:      /* multi-TAG default */
       case RDDI_ORDEREXT:       /* single-TAG default */
       case RDDI_ORDSTRUCTEXT:   /* single-TAG default */
-         if( pConnection && *( pConnection->szDriver ) )
-         {
-            if( strstr( pConnection->szDriver, "NTX" ) != NULL )
-               hb_itemPutC( pItem, ".ntx" );
-            else if( strstr( pConnection->szDriver, "NSX" ) != NULL )
-               hb_itemPutC( pItem, ".nsx" );
-            else if( strstr( pConnection->szDriver, "FPT" ) == NULL )
-               hb_itemPutC( pItem, ".cdx" );
-            else
-               hb_itemPutC( pItem, "" );
-         }
-         else
-            hb_itemPutC( pItem, "" );
+      {
+         char szNewExt[ HB_MAX_FILE_EXT + 1 ] = { 0 };
+
+         if( leto_OrdBagExtValid( hb_itemGetCPtr( pItem ) ) )
+            strcpy( szNewExt, hb_itemGetCPtr( pItem ) );
+         hb_itemPutC( pItem, leto_OrdBagExt( pConnection ) );
+         if( *szNewExt )
+            leto_OrdBagExtSet( pConnection, szNewExt );
          break;
+      }
 
       case RDDI_MEMOEXT:  /* by intention not setable ! */
       {

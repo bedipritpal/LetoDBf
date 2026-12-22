@@ -331,6 +331,8 @@ typedef struct _LETOCONNECTION_
    HB_USHORT         uiDefer;              /* used elements in aDefer */
    HB_USHORT         uiDeferUnread;        /* order changes sent, answer not yet read */
    HB_BOOL           fAutOpen;             /* SET AUTOPEN as the server knows it */
+   int               iAutOrder;            /* SET AUTORDER as the server knows it */
+   char              szOrdBagExt[ HB_MAX_FILE_EXT + HB_RDD_MAX_DRIVERNAME_LEN + 2 ];  /* "ext;driver" the server knows */
 } LETOCONNECTION;                          /* 408 */
 
 

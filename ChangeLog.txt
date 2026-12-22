@@ -23,6 +23,18 @@
       needs rddleto.ch. Changed later by plain Set() it was ignored, and USE
       looked for and opened a production index with AUTOPEN OFF. Now sent
       before USE if the server does not know the setting; no extra wait.
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/leto1.c
+  * source/server/letofunc.c
+  * Readme.txt
+    ! RDDI_ORDBAGEXT, RDDI_ORDEREXT, RDDI_ORDSTRUCTEXT can be set; before a new
+      value was silently ignored and ".cdx" used. Per thread as in Harbour, at
+      the server per connection; sent before USE/ index functions if the
+      server has another value ( LETOCMD_set 5 ), without waiting. So with
+      SET AUTOPEN ON a USE opens e.g. "table.z01" in the same request.
+      Older servers ignore it.
+    ! SET AUTORDER changed by plain Set() is now also sent before USE.
   * source/server/letofunc.c
     % leto_Skip(): shared table, no filter: one index read lock over the
       whole read-ahead block instead of lock, check and unlock per record

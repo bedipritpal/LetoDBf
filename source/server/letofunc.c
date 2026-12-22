@@ -14275,6 +14275,25 @@ static void leto_Set( PUSERSTRU pUStru, char * szData )
             }
             break;
 
+         case 5:  /* RDDI_ORDBAGEXT: extension; driver. Harbour RDDs keep it per thread, here per connection */
+            if( nParam >= 3 && pAreaID[ 0 ] == '.' && pAreaID[ 1 ] &&
+                strlen( pAreaID ) <= HB_MAX_FILE_EXT && ! strpbrk( pAreaID + 1, "./\\:*?" ) )
+            {
+               HB_USHORT uiRddID;
+               LPRDDNODE pRDDNode = hb_rddFindNode( pSkipBuf, &uiRddID );
+
+               if( pRDDNode )
+               {
+                  PHB_ITEM pItem = hb_itemPutC( NULL, pAreaID );
+
+                  SELF_RDDINFO( pRDDNode, RDDI_ORDBAGEXT, 0, pItem );
+                  hb_itemRelease( pItem );
+                  if( s_iDebugMode >= 10 )
+                     leto_wUsLog( pUStru, -1, "DEBUG leto_Set: index extension %s for %s", pAreaID, pSkipBuf );
+               }
+            }
+            break;
+
          case 1000 + HB_SET_PATH:
          case 1000 + HB_SET_DEFAULT:
             {

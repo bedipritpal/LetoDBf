@@ -1903,6 +1903,14 @@ A. Internals
  Like the skip buffer, such a DbGoBottom() does not see records appended by other applications within
  that time. An older server ignores the request, then DbGoBottom() asks the server as before.
 
+      RddInfo( RDDI_ORDBAGEXT[, <cExt> ] )                     ==> cOldExt
+
+ Default extension of index bags, e.g. ".z01" instead of ".cdx", same as for DBFCDX. As there each thread has
+ its own value, and a new thread starts with the default of the driver. It is used for a bag name without
+ extension, and with SET AUTOPEN ON it names the bag which USE opens together with the table, in the same
+ request. With SET AUTORDER TO 1 the first order is then active as after OrdListAdd(). A damaged bag let USE
+ fail. Setting it needs no extra request; an older server ignores it and looks for its own default.
+
       RddInfo( RDDI_DEFERMOVES[, <lSet> ] )                    ==> lOldSet
 
  By default .F.; can also be switched on for a test with environment LETO_DEFER_MOVES=1 on the client.
