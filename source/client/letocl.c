@@ -151,6 +151,7 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
 static HB_BOOL leto_EnvSwitch( const char * szName );
 static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable );
 static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable );
+static void leto_TopKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 
 /* LETO_POOL_TSD: old behaviour, connection list per thread. Default now: one list per process,
    shared by all threads (as DBFCDX workareas are usable by every thread of a process). */
@@ -2088,7 +2089,7 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
    return ( long ) ulSent;
 }
 
-/* send the noted order changes before a request; their answers are read by leto_DeferRecv() */
+/* send the noted order [list] changes before a request; their answers are read by leto_DeferRecv() */
 static HB_BOOL leto_DeferSend( LETOCONNECTION * pConnection )
 {
    HB_USHORT ui;
@@ -2098,11 +2099,21 @@ static HB_BOOL leto_DeferSend( LETOCONNECTION * pConnection )
       char          szData[ 42 + LETO_MAX_TAGNAME ];
       unsigned long ulLen;
 
-      ulLen = eprintf( szData, "%c;%lu;11;%s;0;", LETOCMD_ord, pConnection->aDefer[ ui ].hTable,
-                       pConnection->aDefer[ ui ].szTag );
-      if( ! leto_Send( pConnection, szData, ulLen ) )
-         return HB_FALSE;
-      pConnection->uiDeferUnread++;
+      if( pConnection->aDefer[ ui ].fClear )
+      {
+         ulLen = eprintf( szData, "%c;%lu;04;", LETOCMD_ord, pConnection->aDefer[ ui ].hTable );
+         if( ! leto_Send( pConnection, szData, ulLen ) )
+            return HB_FALSE;
+         pConnection->uiDeferUnread++;
+      }
+      if( pConnection->aDefer[ ui ].fOrder )
+      {
+         ulLen = eprintf( szData, "%c;%lu;11;%s;0;", LETOCMD_ord, pConnection->aDefer[ ui ].hTable,
+                          pConnection->aDefer[ ui ].szTag );
+         if( ! leto_Send( pConnection, szData, ulLen ) )
+            return HB_FALSE;
+         pConnection->uiDeferUnread++;
+      }
    }
    pConnection->uiDefer = 0;
 
@@ -3033,10 +3044,8 @@ static void LetoDbFreeTag( LETOTAGINFO * pTagInfo )
    hb_xfree( pTagInfo );
 }
 
-static void letoDbClearTagInfos( LETOTABLE * pTable )
+static void leto_FreeTagList( LETOTAGINFO * pTagInfo )
 {
-   LETOTAGINFO * pTagInfo = pTable->pTagInfo;
-
    while( pTagInfo )
    {
       LETOTAGINFO * pTagNext = pTagInfo->pNext;
@@ -3044,7 +3053,11 @@ static void letoDbClearTagInfos( LETOTABLE * pTable )
       LetoDbFreeTag( pTagInfo );
       pTagInfo = pTagNext;
    }
+}
 
+static void letoDbClearTagInfos( LETOTABLE * pTable )
+{
+   leto_FreeTagList( pTable->pTagInfo );
    pTable->uiOrders = 0;
    pTable->pTagInfo = NULL;
    pTable->pTagCurrent = NULL;
@@ -5033,7 +5046,7 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
 }
 
 /* Bottom record prefetch.
-   A client that sets RDDI_BOTTOMPREFETCH asks the server to add the bottom
+   A client that sets LETOF_BOTTOMPREFETCH() asks the server to add the bottom
    record of the active order to the USE and ordListAdd answers, so a
    dbGoBottom() that follows can be answered without a round trip.
    The answer is used once, and only while all of these hold:
@@ -5043,7 +5056,7 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
    - no transaction is active,
    - the skip buffer would still be hot (RDDI_BUFREFRESHTIME, default 1 s):
      the same rule by which a skip is answered from buffered records.
-   OFF by default: RDDI_BOTTOMPREFETCH, or environment LETO_BOTTOM_PREFETCH=1
+   OFF by default: LETOF_BOTTOMPREFETCH(), or environment LETO_BOTTOM_PREFETCH=1
    on the client for a test without changing the application. */
 static HB_BOOL leto_EnvSwitch( const char * szName )
 {
@@ -5107,6 +5120,12 @@ static HB_BOOL leto_BottomValid( LETOCONNECTION * pConnection, LETOTABLE * pTabl
       return HB_TRUE;
 #endif
    return iRefresh == 0 || ( iRefresh > 0 && ( int ) leto_MilliDiff( pTable->llBottomTime ) < iRefresh );
+}
+
+static void leto_AutOpenSend( LETOCONNECTION * pConnection )
+{
+   if( pConnection->fAutOpen != hb_setGetAutOpen() )
+      LetoSet( pConnection, 1000 + HB_SET_AUTOPEN, hb_setGetAutOpen() ? "T" : "F" );
 }
 
 LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
@@ -5175,8 +5194,7 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
 #endif
 
    /* SET AUTOPEN/ AUTORDER changed by plain Set(), or different in this thread; not waiting for an answer */
-   if( pConnection->fAutOpen != hb_setGetAutOpen() )
-      LetoSet( pConnection, 1000 + HB_SET_AUTOPEN, hb_setGetAutOpen() ? "T" : "F" );
+   leto_AutOpenSend( pConnection );
    if( pConnection->iAutOrder != hb_setGetAutOrder() )
    {
       eprintf( szData, "%d", hb_setGetAutOrder() );
@@ -5250,6 +5268,8 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    ptr = leto_ParseTagInfo( pTable, ptr );
    leto_ParseRecord( pConnection, pTable, ptr );
    leto_BottomKeep( pConnection, pTable, ptr, ( unsigned long ) ulRecv );
+   if( pTable->pTagCurrent )  /* SET AUTORDER */
+      leto_TopKeep( pConnection, pTable );
 
    return pTable;
 }
@@ -5332,6 +5352,7 @@ HB_ERRCODE LetoDbCloseTable( LETOTABLE * pTable )
    }
    if( pTable->pTagInfo )
       letoDbClearTagInfos( pTable );
+   leto_FreeTagList( pTable->pTagClosed );
 
    hb_xfree( pTable );
    return HB_SUCCESS;
@@ -5901,13 +5922,13 @@ HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
    return 0;
 }
 
-/* Deferred moves, with RDDI_DEFERMOVES.
+/* Deferred moves, with LETOF_DEFERMOVES().
    DBFCDX does not read the record at DbGoto(), but at the first access to it,
    and does not read it at all at an order change. The same here:
    - DbGoto() to an existing record only notes the record number. The RDD methods
      that need the record ask for it ( leto_LockArea() in leto1.c ); a seek, skip,
      top, bottom, other goto or close that comes first makes that request needless.
-   - an order change is sent together with the next request of the connection,
+   - an order change ( and, also without the switch, OrdListClear() ) is sent together with the next request of the connection,
      see leto_DeferSend(), so the server gets all requests in the same sequence.
    Returns HB_FALSE if the record must be asked for now. */
 HB_BOOL LetoDbGoToDefer( LETOTABLE * pTable, unsigned long ulRecNo )
@@ -5930,14 +5951,13 @@ HB_BOOL LetoDbGoToDefer( LETOTABLE * pTable, unsigned long ulRecNo )
    return HB_TRUE;
 }
 
-/* note an order change for the next request; a former one for the same table is obsolete */
-static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+/* element to note a change for the next request, NULL if it must be sent now */
+static LETODEFER * leto_DeferNote( LETOCONNECTION * pConnection, LETOTABLE * pTable )
 {
    HB_USHORT ui;
 
-   if( ! pConnection->fDeferMoves || pConnection->fTransActive ||
-       pConnection->uiDeferUnread >= LETO_DEFER_MAX )
-      return HB_FALSE;
+   if( pConnection->fTransActive || pConnection->uiDeferUnread >= LETO_DEFER_MAX )
+      return NULL;
 
    for( ui = 0; ui < pConnection->uiDefer; ui++ )
    {
@@ -5945,12 +5965,25 @@ static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable
          break;
    }
    if( ui == LETO_DEFER_MAX )
-      return HB_FALSE;
+      return NULL;
    if( ui == pConnection->uiDefer )
+   {
+      memset( &pConnection->aDefer[ ui ], 0, sizeof( LETODEFER ) );
+      pConnection->aDefer[ ui ].hTable = pTable->hTable;
       pConnection->uiDefer++;
-   pConnection->aDefer[ ui ].hTable = pTable->hTable;
-   leto_strncpy( pConnection->aDefer[ ui ].szTag,
-                 pTable->pTagCurrent ? pTable->pTagCurrent->TagName : "", LETO_MAX_TAGNAME );
+   }
+   return &pConnection->aDefer[ ui ];
+}
+
+/* note an order change for the next request; a former one for the same table is obsolete */
+static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   LETODEFER * pDefer = pConnection->fDeferMoves ? leto_DeferNote( pConnection, pTable ) : NULL;
+
+   if( ! pDefer )
+      return HB_FALSE;
+   pDefer->fOrder = HB_TRUE;
+   leto_strncpy( pDefer->szTag, pTable->pTagCurrent ? pTable->pTagCurrent->TagName : "", LETO_MAX_TAGNAME );
    return HB_TRUE;
 }
 
@@ -6782,7 +6815,6 @@ HB_ERRCODE LetoDbOrderCreate( LETOTABLE * pTable, const char * szBagName, const 
    const char *  ptr;
    char *        pUseIndex = NULL;
 
-   pTable->fOrdListCleared = HB_FALSE;
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
    if( ! ( uiFlags & ( LETO_INDEX_REST | LETO_INDEX_CUST | LETO_INDEX_FILT ) )
@@ -6849,7 +6881,6 @@ HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const
       LetoDbPutRecord( pTable );
 
    leto_strncpy( szTag, szTagName, LETO_MAX_TAGNAME );
-   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;13;%s;%s;", LETOCMD_ord, pTable->hTable, szTag, szBagName );
    ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
    if( ! ulLen || *pConnection->szBuffer != '+' )
@@ -6861,12 +6892,10 @@ HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const
    return HB_SUCCESS;
 }
 
-/* HB_TRUE when szBag names a bag whose tags are already registered for pTable.
+/* HB_TRUE when szBag names a bag with tags in the given list.
    Leading separators are ignored, case too where the server folds paths. */
-static HB_BOOL leto_BagIsOpen( LETOTABLE * pTable, const char * szBag )
+static HB_BOOL leto_BagInList( LETOCONNECTION * pConnection, LETOTAGINFO * pTagInfo, const char * szBag )
 {
-   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
-   LETOTAGINFO *    pTagInfo = pTable->pTagInfo;
    HB_BOOL          fFold = pConnection->fLowerCase;
 
 #if defined( HB_OS_WIN )
@@ -6907,6 +6936,70 @@ static HB_BOOL leto_BagIsOpen( LETOTABLE * pTable, const char * szBag )
    return HB_FALSE;
 }
 
+/* USE or OrdListAdd() just made the first tag active and came with its top record */
+static void leto_TopKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   pTable->fAtTop = ( pTable->pTagCurrent && pTable->pTagCurrent == pTable->pTagInfo &&
+                      ! pTable->fBof && ! pTable->fEof );
+   pTable->fTopDeleted = hb_setGetDeleted();
+   pTable->ulTopSend = pConnection->ulSendCount;
+   pTable->ulTopRecNo = pTable->ulRecNo;
+   pTable->llTopTime = leto_MilliSec();
+}
+
+/* OrdListAdd() of the bag which OrdListClear() has just closed.
+   DBFCDX opens the bag again, makes its first tag active and goes to its top.
+   If that is the state before the clear, and the clear was not yet sent, then
+   the clear is forgotten and both need no request. Only while all of these hold:
+   - no request went to the server on this connection since USE or OrdListAdd()
+     answered with that top record ( any write, lock, filter, scope or order
+     change sends one ), and the table is still at this record,
+   - SET DELETED is the same, no transaction is active,
+   - the skip buffer would still be hot ( RDDI_BUFREFRESHTIME, default 1 s ),
+   - the bag was the only one, without scopes.
+   The bag never got closed at the server, so its existence is not assumed. */
+static HB_BOOL leto_ReopenBag( LETOCONNECTION * pConnection, LETOTABLE * pTable, const char * szBag )
+{
+   LETOTAGINFO * pList = pTable->pTagClosed ? pTable->pTagClosed : pTable->pTagInfo;
+   LETOTAGINFO * pTagInfo;
+   int           iRefresh = pTable->iBufRefreshTime;
+   HB_USHORT     ui;
+
+   if( ! pTable->fAtTop || ! pList || pTable->pTagCurrent || ( pTable->pTagClosed && pTable->pTagInfo ) ||
+       pTable->ulTopSend != pConnection->ulSendCount || pConnection->fTransActive ||
+       pTable->ulTopRecNo != pTable->ulRecNo || pTable->fBof || pTable->fEof || pTable->fGoPending ||
+       pTable->fTopDeleted != hb_setGetDeleted() )
+      return HB_FALSE;
+   if( iRefresh < 0 || ( iRefresh > 0 && ( int ) leto_MilliDiff( pTable->llTopTime ) >= iRefresh ) )
+      return HB_FALSE;
+   for( pTagInfo = pList; pTagInfo; pTagInfo = pTagInfo->pNext )
+   {
+      if( ! pTagInfo->BagName || strcmp( pTagInfo->BagName, pList->BagName ) ||
+          pTagInfo->pTopScopeAsString || pTagInfo->pBottomScopeAsString )
+         return HB_FALSE;
+   }
+   if( ! leto_BagInList( pConnection, pList, szBag ) )
+      return HB_FALSE;
+   for( ui = 0; ui < pConnection->uiDefer; ui++ )
+   {
+      if( pConnection->aDefer[ ui ].hTable == pTable->hTable && pConnection->aDefer[ ui ].fClear )
+         break;
+   }
+   if( ui == pConnection->uiDefer )
+      return HB_FALSE;
+
+   leto_DeferForget( pConnection, pTable->hTable );
+   if( pTable->pTagClosed )
+   {
+      pTable->pTagInfo = pTable->pTagClosed;
+      pTable->uiOrders = pTable->uiTagsClosed;
+      pTable->pTagClosed = NULL;
+   }
+   pTable->pTagCurrent = pTable->pTagInfo;
+   pTable->fFound = HB_FALSE;
+   return HB_TRUE;
+}
+
 HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
 {
    LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
@@ -6914,6 +7007,7 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
    char          szData[ HB_PATH_MAX + 24 ];
    char          szBagName[ HB_PATH_MAX ];
    const char *  ptr;
+   HB_BOOL       fActive;
 
    if( ! szIFileName || ! *szIFileName )
       return HB_FAILURE;
@@ -6925,10 +7019,15 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
 
    /* Bag already open with an active order: DBFCDX does nothing here, so save
       the round trip (a repeated add also made the server register the tags twice). */
-   if( pTable->pTagCurrent && leto_BagIsOpen( pTable, szBagName ) )
+   if( pTable->pTagCurrent && leto_BagInList( pConnection, pTable->pTagInfo, szBagName ) )
+      return HB_SUCCESS;
+   if( leto_ReopenBag( pConnection, pTable, szBagName ) )
       return HB_SUCCESS;
 
-   pTable->fOrdListCleared = HB_FALSE;
+   leto_FreeTagList( pTable->pTagClosed );
+   pTable->pTagClosed = NULL;
+   pTable->fAtTop = HB_FALSE;
+   fActive = ( pTable->pTagCurrent != NULL );
    leto_BottomForget( pTable );
    ulLen = eprintf( szData, "%c;%lu;%s;", LETOCMD_open_i, pTable->hTable, szBagName );
    if( pConnection->fBottomPrefetch )
@@ -6940,10 +7039,18 @@ HB_ERRCODE LetoDbOrderListAdd( LETOTABLE * pTable, const char * szIFileName )
    ptr = leto_ParseTagInfo( pTable, leto_firstchar( pConnection ) );
    if( ulLen >= 4 && ulLen - 4 > ( unsigned long ) ( ptr - pConnection->szBuffer ) )
    {
-      leto_ParseRecord( pConnection, pTable, ptr );
+      /* with an active order the record stays; the one the server sends may be
+         another, as it does not know of moves inside the skip buffer */
+      if( ! fActive )
+      {
+         leto_ParseRecord( pConnection, pTable, ptr );
+         if( pTable->fAutoRefresh )
+            pTable->llCentiSec = leto_MilliSec();
+         leto_TopKeep( pConnection, pTable );
+      }
+      else
+         pTable->fFound = HB_FALSE;
       leto_BottomKeep( pConnection, pTable, ptr, ulLen );
-      if( pTable->fAutoRefresh )
-         pTable->llCentiSec = leto_MilliSec();
    }
    pTable->ptrBuf = NULL;
 
@@ -6965,7 +7072,6 @@ HB_ERRCODE LetoDbOrderListDelete( LETOTABLE * pTable, const char * szIFileName )
    leto_strncpy( szBagName, szIFileName, HB_PATH_MAX - 1 );
    leto_BeautifyPath( szBagName, 0 );
 
-   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;10;%s;", LETOCMD_ord, pTable->hTable, szBagName );
    ulLen = leto_SendRecv( pConnection, szData, ulLen, 0 );
    if( ! ulLen || *pConnection->szBuffer != '+' )
@@ -6977,48 +7083,103 @@ HB_ERRCODE LetoDbOrderListDelete( LETOTABLE * pTable, const char * szIFileName )
    return HB_SUCCESS;
 }
 
+/* the bag which OrdListClear() leaves open, as DBFCDX: with SET AUTOPEN ON the
+   first one, if it has the name of the table and the default extension */
+static const char * leto_BagToKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   LETOTAGINFO * pTagInfo = pTable->pTagInfo;
+   char          szExt[ sizeof( pConnection->szOrdBagExt ) ];
+   const char *  ptr;
+
+   if( ! pTagInfo || ! pTagInfo->fProduction || ! pTagInfo->BagName || pTable->uiDriver == 1 || ! hb_setGetAutOpen() )
+      return NULL;
+   if( pConnection->szOrdBagExt[ 0 ] )  /* "ext;driver" */
+   {
+      strcpy( szExt, pConnection->szOrdBagExt );
+      *strchr( szExt, ';' ) = '\0';
+   }
+   else
+      strcpy( szExt, strstr( pTable->szDriver, "NSX" ) != NULL ? ".nsx" : ".cdx" );
+   if( ( ptr = strrchr( pTagInfo->BagName, '.' ) ) == NULL || leto_stricmp( ptr, szExt ) )
+      return NULL;
+
+   return pTagInfo->BagName;
+}
+
+/* As DBFCDX: no order is active, the record stays, bags are closed but a production one, see above.
+   Not waiting for an answer: sent with the next request, see leto_DeferSend(). */
 HB_ERRCODE LetoDbOrderListClear( LETOTABLE * pTable )
 {
    LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   LETOTAGINFO *    pTagInfo, * pTagLast = NULL;
+   LETODEFER *      pDefer;
+   const char *     szKeep;
+   HB_BOOL          fActive = ( pTable->pTagCurrent != NULL );
+   HB_USHORT        uiKeep = 0;
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
+   if( ! pTable->pTagInfo )
+      return HB_SUCCESS;
+   leto_AutOpenSend( pConnection );
 
-   /* nothing changed since the last clear, which left only production tags:
-      a second clear gives the same result, so skip the round trip */
-   if( pTable->pTagInfo && ! pTable->fOrdListCleared )
+   szKeep = leto_BagToKeep( pConnection, pTable );
+   pTagInfo = pTable->pTagInfo;
+   while( szKeep && pTagInfo && pTagInfo->BagName && ! strcmp( pTagInfo->BagName, szKeep ) )
+   {
+      uiKeep++;
+      pTagLast = pTagInfo;
+      pTagInfo = pTagInfo->pNext;
+   }
+   if( ! pTagInfo && ! fActive )  /* nothing to close, no active order */
+      return HB_SUCCESS;
+
+   if( ( pDefer = leto_DeferNote( pConnection, pTable ) ) != NULL )
+   {
+      pDefer->fClear = HB_TRUE;
+      if( fActive )
+         pDefer->fOrder = HB_TRUE;  /* needed for older servers only, these kept the active order */
+      pDefer->szTag[ 0 ] = '\0';
+   }
+   else
    {
       char          szData[ 32 ];
-      unsigned long ulLen;
-      LETOTAGINFO * pTagInfo;
-      HB_BOOL       fAllProd = HB_TRUE;
+      unsigned long ulLen = eprintf( szData, "%c;%lu;04;", LETOCMD_ord, pTable->hTable );
 
-      /* only production tags open (the server marks a bag with the table's base
-         name, whatever its extension): the server keeps them and the active
-         order, its answer would be the list we have, so skip the round trip */
-      for( pTagInfo = pTable->pTagInfo; pTagInfo; pTagInfo = pTagInfo->pNext )
-      {
-         if( ! pTagInfo->fProduction )
-            fAllProd = HB_FALSE;
-      }
-      if( fAllProd )
-      {
-         pTable->fOrdListCleared = HB_TRUE;
-         return HB_SUCCESS;
-      }
-
-      ulLen = eprintf( szData, "%c;%lu;04;", LETOCMD_ord, pTable->hTable );
       if( ! leto_SendRecv( pConnection, szData, ulLen, 0 ) || *pConnection->szBuffer != '+' )
          return HB_FAILURE;
-      leto_ParseTagInfo( pTable, leto_firstchar( pConnection ) );
-      pTable->ptrBuf = NULL;
-      for( pTagInfo = pTable->pTagInfo; pTagInfo; pTagInfo = pTagInfo->pNext )
+      if( fActive )
       {
-         if( ! pTagInfo->fProduction )
-            fAllProd = HB_FALSE;
+         ulLen = eprintf( szData, "%c;%lu;11;;0;", LETOCMD_ord, pTable->hTable );
+         if( ! leto_SendRecv( pConnection, szData, ulLen, 1021 ) )
+            return HB_FAILURE;
       }
-      pTable->fOrdListCleared = fAllProd;
    }
+
+   leto_FreeTagList( pTable->pTagClosed );
+   pTable->pTagClosed = NULL;
+   if( pTagLast )
+   {
+      if( pTagInfo )
+      {
+         pTagLast->pNext = NULL;
+         leto_FreeTagList( pTagInfo );
+         pTable->uiOrders = uiKeep;
+         pTable->fAtTop = HB_FALSE;
+      }
+   }
+   else if( pTable->fAtTop && pTable->pTagCurrent == pTable->pTagInfo )
+   {
+      pTable->pTagClosed = pTable->pTagInfo;
+      pTable->uiTagsClosed = pTable->uiOrders;
+      pTable->pTagInfo = NULL;
+      pTable->uiOrders = 0;
+   }
+   else
+      letoDbClearTagInfos( pTable );
+   if( pTable->pTagCurrent )
+      pTable->pTagCurrent = NULL;
+   pTable->ptrBuf = NULL;
 
    return HB_SUCCESS;
 }
@@ -7078,7 +7239,6 @@ HB_ERRCODE LetoDbOrderFocus( LETOTABLE * pTable, const char * szTagName, unsigne
    }
    if( pTagWant && pTagWant == pTable->pTagCurrent )
       return 0;
-   pTable->fOrdListCleared = HB_FALSE;
 
    pTagInfo = pTable->pTagInfo;
    if( pTable->pTagCurrent )
@@ -7449,7 +7609,6 @@ HB_ERRCODE LetoDbReindex( LETOTABLE * pTable )
       return 1;
    }
 
-   pTable->fOrdListCleared = HB_FALSE;
    ulLen = eprintf( szData, "%c;%lu;03;", LETOCMD_ord, pTable->hTable );
    if( ! leto_SendRecv( pConnection, szData, ulLen, 1006 ) )
       return 1; /* 2; */

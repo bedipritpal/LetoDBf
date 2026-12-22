@@ -754,6 +754,15 @@ static PHB_ITEM leto_KeyEval( LETOAREAP pArea, LETOTAGINFO * pTagInfo )
    return pItem;
 }
 
+/* to EOF, but as DBFCDX without BOF */
+static HB_ERRCODE leto_SeekFailed( LETOAREAP pArea )
+{
+   HB_ERRCODE errCode = SELF_GOTO( ( AREAP ) pArea, 0 );
+
+   pArea->pTable->fBof = pArea->area.fBof = HB_FALSE;
+   return errCode;
+}
+
 static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, HB_BOOL fFindLast )
 {
    LETOTABLE *   pTable = pArea->pTable;
@@ -775,7 +784,7 @@ static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, H
    /* ToDo timestamp behaviour for '0' and "" */
    cType = leto_ItemType( pKey );
    if( cType != pTagInfo->cKeyType )
-      return SELF_GOTO( ( AREAP ) pArea, 0 );
+      return leto_SeekFailed( pArea );
    else
    {
       char      szKey[ LETO_MAX_KEY ];
@@ -793,7 +802,7 @@ static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, H
          PHB_ITEM pItem = leto_KeyEval( pArea, pTagInfo );
 
          if( ! fSoftSeek && leto_ItmCompare( pItem, pKey, HB_FALSE ) != 0 )
-            SELF_GOTO( ( AREAP ) pArea, 0 );
+            leto_SeekFailed( pArea );
       }
       else
          return HB_FAILURE;
@@ -2217,7 +2226,7 @@ static const char * leto_OrdBagExt( LETOCONNECTION * pConnection )
                              ! leto_stricmp( pExt->szDriver, pConnection->szDriver ) ) )
       return pExt->szExt;
    else if( ! pConnection || ! pConnection->szDriver[ 0 ] )
-      return "";
+      return ".cdx";  /* not connected yet: the default of LETO */
    else if( strstr( pConnection->szDriver, "NTX" ) != NULL )
       return ".ntx";
    else if( strstr( pConnection->szDriver, "NSX" ) != NULL )
@@ -4256,8 +4265,25 @@ static HB_ERRCODE letoOrderListAdd( LETOAREAP pArea, LPDBORDERINFO pOrderInfo )
 
    leto_OpenConn( pConnection, leto_RemoveIpFromPath( hb_itemGetCPtr( pOrderInfo->atomBagName ) ), szIFileName );
    leto_OrdBagExtSend( pConnection );
-   if( LetoDbOrderListAdd( pTable, szIFileName ) != HB_SUCCESS )
-      return HB_FAILURE;
+   while( LetoDbOrderListAdd( pTable, szIFileName ) != HB_SUCCESS )
+   {
+      const char * ptr = pConnection->szBuffer;
+      HB_ULONG     uiGenCode = 0, uiSubCode = 0, uiOsCode = 0, uiFlags = 0;
+
+      if( ! szIFileName[ 0 ] || pConnection->iError || *ptr != '-' )
+         return HB_FAILURE;
+      /* as DBFCDX: missing bag EG_OPEN/ 1003, damaged one EG_CORRUPTION/ 1012 */
+      if( ptr[ 4 ] == ':' )
+         sscanf( ptr + 5, "%lu-%lu-%lu-%lu", &uiGenCode, &uiSubCode, &uiOsCode, &uiFlags );
+      if( ! uiGenCode || ! uiSubCode )
+      {
+         uiGenCode = EG_OPEN;
+         uiSubCode = EDBF_OPEN_INDEX;
+      }
+      if( commonError( pArea, ( HB_ERRCODE ) uiGenCode, ( HB_ERRCODE ) uiSubCode, ( HB_USHORT ) uiOsCode,
+                       szIFileName, ( HB_USHORT ) uiFlags, NULL ) != E_RETRY )
+         return HB_FAILURE;
+   }
 
    leto_OrdKeyExpr( pArea, pTable );
    leto_SetAreaFlags( pArea );
@@ -6433,20 +6459,6 @@ static HB_ERRCODE letoRddInfo( LPRDDNODE pRDD, HB_USHORT uiIndex, HB_ULONG ulCon
 
             if( HB_IS_LOGICAL( pItem ) )
                pConnection->fBottomPrefetch = hb_itemGetL( pItem );
-
-            hb_itemPutL( pItem, fSet );
-         }
-         else
-            hb_itemPutL( pItem, HB_FALSE );
-         break;
-
-      case RDDI_DEFERMOVES:
-         if( pConnection )
-         {
-            HB_BOOL fSet = pConnection->fDeferMoves;
-
-            if( HB_IS_LOGICAL( pItem ) )
-               pConnection->fDeferMoves = hb_itemGetL( pItem );
 
             hb_itemPutL( pItem, fSet );
          }
@@ -11001,6 +11013,52 @@ static void LETO_SETSKIPBUFFER_impl( void )
    }
    else
       hb_retni( 0 );
+}
+
+static void leto_SwitchFn( HB_BOOL * pfSwitch )
+{
+   if( pfSwitch )
+   {
+      HB_BOOL fOld = *pfSwitch;
+
+      if( HB_ISLOG( 1 ) )
+         *pfSwitch = hb_parl( 1 );
+      hb_retl( fOld );
+   }
+   else
+      hb_retl( HB_FALSE );
+}
+
+/* LETOF_BOTTOMPREFETCH( [ lSet ] ) --> lOldSet */
+static void LETOF_BOTTOMPREFETCH_impl( void );
+HB_FUNC( LETOF_BOTTOMPREFETCH )
+{
+   leto_mtxLock();
+   LETOF_BOTTOMPREFETCH_impl();
+   leto_TraceFn( "letof_bottomprefetch" );
+   leto_mtxUnlock();
+}
+static void LETOF_BOTTOMPREFETCH_impl( void )
+{
+   LETOCONNECTION * pConnection = letoGetCurrConn();
+
+   leto_SwitchFn( pConnection ? &pConnection->fBottomPrefetch : NULL );
+}
+
+/* LETOF_DEFERMOVES( [ lSet ] ) --> lOldSet */
+static void LETOF_DEFERMOVES_impl( void );
+HB_FUNC( LETOF_DEFERMOVES )
+{
+   leto_mtxLock();
+   LETOF_DEFERMOVES_impl();
+   leto_TraceFn( "letof_defermoves" );
+   leto_mtxUnlock();
+}
+static void LETOF_DEFERMOVES_impl( void )
+{
+   LETOCONNECTION * pConnection = letoGetCurrConn();
+
+   leto_SwitchFn( pConnection ? &pConnection->fDeferMoves : NULL );
 }
 
 /* deprecated */

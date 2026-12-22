@@ -163,6 +163,8 @@ typedef struct _LETODEFER
 {
    unsigned long     hTable;
    char              szTag[ 11 ];          /* LETO_MAX_TAGNAME + 1 */
+   HB_BOOL           fClear;               /* OrdListClear(), comes before the order change */
+   HB_BOOL           fOrder;               /* change the active order to szTag */
 } LETODEFER;
 
 typedef struct _LETOTABLE
@@ -220,7 +222,13 @@ typedef struct _LETOTABLE
    HB_USHORT         uiLockScheme;      /* elch new */
    HB_U64            llCentiSec;        /* timepoint last access record[-buffer] data in 1/ 1000 s */
    PHB_ITEM          pFilterVar;        /* PHB_ITEM array with LETO_VAR in filter expression to sync */
-   HB_BOOL           fOrdListCleared;   /* last order request was a clear that left only production tags */
+   LETOTAGINFO *     pTagClosed;        /* tags just closed by OrdListClear(), see leto_ReopenBag() */
+   HB_USHORT         uiTagsClosed;
+   HB_BOOL           fAtTop;            /* USE/ OrdListAdd() came with the top record of the first tag */
+   HB_BOOL           fTopDeleted;       /* SET DELETED it was taken with */
+   HB_ULONG          ulTopSend;         /* connection request count when it arrived */
+   unsigned long     ulTopRecNo;
+   HB_U64            llTopTime;
    char *            pBottomRec;        /* bottom record sent with USE or ordListAdd, see LetoDbGoBottom() */
    HB_U64            llBottomTime;      /* when it arrived */
    HB_ULONG          ulBottomSend;      /* connection request count when it arrived */
@@ -327,7 +335,7 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fBottomPrefetch;      /* ask for the bottom record with USE and ordListAdd */
    HB_ULONG          ulSendCount;          /* requests sent, to tell if anything was asked since */
    HB_BOOL           fDeferMoves;          /* DbGoto() and order changes wait for the next request */
-   LETODEFER         aDefer[ LETO_DEFER_MAX ];  /* order changes to send before the next request */
+   LETODEFER         aDefer[ LETO_DEFER_MAX ];  /* order [list] changes to send before the next request */
    HB_USHORT         uiDefer;              /* used elements in aDefer */
    HB_USHORT         uiDeferUnread;        /* order changes sent, answer not yet read */
    HB_BOOL           fAutOpen;             /* SET AUTOPEN as the server knows it */

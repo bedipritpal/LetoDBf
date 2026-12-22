@@ -9,7 +9,7 @@
   * source/client/leto1.c
   * source/client/letomgmn.c
   * Readme.txt
-    + RDDI_DEFERMOVES, default .F. ( environment LETO_DEFER_MOVES=1 for a
+    + LETOF_DEFERMOVES(), default .F. ( environment LETO_DEFER_MOVES=1 for a
       test ): an order change travels with the next request, DbGoto() asks
       for the record when it is first needed, as DBFCDX does. No change of
       the protocol. "order, seek, order back, goto back" needs 1 instead of
@@ -40,6 +40,29 @@
       whole read-ahead block instead of lock, check and unlock per record
       ( DBOI_READLOCK ). Walk of 20000 records, Linux loopback: about 20 %
       faster; other processes write to the index between two blocks.
+  * include/letocl.h
+  * include/rddleto.ch
+  * source/client/letocl.c
+  * source/client/leto1.c
+  * source/server/letofunc.c
+  * Readme.txt
+    ! OrdListClear(), SET INDEX TO as DBFCDX: a bag with the name of the table
+      but another extension than the default stayed open, and also with
+      AUTOPEN OFF, together with the active order; a following OrdListAdd()
+      or SET INDEX TO then kept the old order and record. Now no order is
+      active after it, and only the production bag stays with AUTOPEN ON.
+      The request is sent with the next one ( no wait ), and not at all if
+      the just opened bag is cleared and added again.
+    ! server, No_Save_WA = 1: OrdListClear() left the bag open in the own area
+      while another user had it open.
+    ! server, No_Save_WA = 0: OrdListAdd() of a bag known to the table did not
+      go to the top of the new active order.
+    ! OrdListAdd() raises an error for a missing ( 1003 ) or damaged ( 1012 )
+      bag, before it was silent. With an active order it does not move the
+      record any more to where the server stood, but clears Found().
+    ! DbSeek() with a key of a wrong type: EOF without BOF.
+    + LETOF_BOTTOMPREFETCH(), LETOF_DEFERMOVES(): switches as functions, so the
+      RDD layer is used only with what Harbour has. RDDI_BOTTOMPREFETCH stays.
   * source/client/letocl.c
     + -DLETO_NO_CONNECTION_LOCKING builds the client with the single
       process-wide lock instead of connection-scoped locking, to compare.

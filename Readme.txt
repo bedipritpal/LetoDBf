@@ -1893,7 +1893,8 @@ A. Internals
  If not set, with record data transmitted values are used and are maybe slightly out-timed.
  If other applications are appending records to the table, new records count won't be immediately seen.
 
-      RddInfo( RDDI_BOTTOMPREFETCH[, <lSet> ] )                ==> lOldSet
+      LETOF_BOTTOMPREFETCH( [ <lSet> ] )                       ==> lOldSet
+      RddInfo( RDDI_BOTTOMPREFETCH[, <lSet> ] )                ==> lOldSet   ( older form )
 
  By default .F.; can also be switched on for a test with environment LETO_BOTTOM_PREFETCH=1 on the client.
  If set, USE and OrdListAdd() ask the server to send, with their answer, also the bottom record of the
@@ -1908,10 +1909,16 @@ A. Internals
  Default extension of index bags, e.g. ".z01" instead of ".cdx", same as for DBFCDX. As there each thread has
  its own value, and a new thread starts with the default of the driver. It is used for a bag name without
  extension, and with SET AUTOPEN ON it names the bag which USE opens together with the table, in the same
- request. With SET AUTORDER TO 1 the first order is then active as after OrdListAdd(). A damaged bag let USE
+ request. With _SET_AUTORDER 1 the first order is then active as after OrdListAdd(). A damaged bag let USE
  fail. Setting it needs no extra request; an older server ignores it and looks for its own default.
+ No driver needs to be named in the application: without third parameter it is set for the default driver.
+ With drivers mixed per table pass the variable which is used for the table: RddInfo( RDDI_ORDBAGEXT, cExt, cDriver ).
 
-      RddInfo( RDDI_DEFERMOVES[, <lSet> ] )                    ==> lOldSet
+ OrdListClear(), OrdListAdd() and SET INDEX TO act as with DBFCDX: after a clear no order is active, only a bag
+ with the name of the table and the default extension stays open with SET AUTOPEN ON. A missing bag raises
+ error 1003, a damaged one 1012. OrdListClear() is sent with the next request.
+
+      LETOF_DEFERMOVES( [ <lSet> ] )                           ==> lOldSet
 
  By default .F.; can also be switched on for a test with environment LETO_DEFER_MOVES=1 on the client.
  If set, a change of the active order ( OrdSetFocus(), SET ORDER ) and a DbGoto() are not sent at once:
