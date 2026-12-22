@@ -1619,15 +1619,37 @@ void leto_ReleaseConfinedThread( void )
 #endif
 }
 
+/* Folders a connection has already walked: each connection runs in its own
+ * thread, so a small per-thread list of checked folders spares the walk on the
+ * next names in the same folder. The leaf is checked on every call. Folders
+ * that were missing are not remembered. */
+#define LETO_LINKDIR_CACHE  4
+
+typedef struct
+{
+   int  iNext;
+   char szDir[ LETO_LINKDIR_CACHE ][ HB_PATH_MAX ];
+} LETO_LINKDIRS;
+
+static HB_TSD_NEW( s_TSDlinkDirs, sizeof( LETO_LINKDIRS ), NULL, NULL );
+
+static LETO_LINKDIRS * leto_LinkDirs( void )
+{
+   return hb_stackId() ? ( LETO_LINKDIRS * ) hb_stackGetTSD( &s_TSDlinkDirs ) : NULL;
+}
+
 /* Reject links and reparse points anywhere below the configured data root.
  * Check existing ancestors as well as the leaf, including dangling links.
  * This is a path check, not an atomic OS-level sandbox against concurrent
- * filesystem changes by another local process.
+ * filesystem changes by another local process; a folder this connection has
+ * checked before is not walked again (see LETO_LINKDIRS above).
  */
 static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
 {
    char szFull[ HB_PATH_MAX ];
-   HB_SIZE nRoot, nRel, i;
+   HB_SIZE nRoot, nRel, i, nLastSep = 0;
+   HB_BOOL fRemember = HB_TRUE;
+   LETO_LINKDIRS * pDirs;
 
    if( ! s_pDataPath || ! *s_pDataPath || ! *szRelative )
       return HB_TRUE;
@@ -1644,7 +1666,36 @@ static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
    if( s_bLowerPath )
       hb_strLower( szFull + nRoot, nRel );
 
-   for( i = 0; i <= nRel; ++i )
+   for( i = nRel; i > 0; --i )
+   {
+      if( szFull[ nRoot + i - 1 ] == DEF_SEP )
+      {
+         nLastSep = i - 1;
+         break;
+      }
+   }
+   if( strpbrk( szFull + nRoot, "*?" ) || ! nLastSep )
+      fRemember = HB_FALSE;
+   pDirs = fRemember ? leto_LinkDirs() : NULL;
+   i = 0;
+   if( pDirs )
+   {
+      int iDir;
+
+      szFull[ nRoot + nLastSep ] = '\0';
+      for( iDir = 0; iDir < LETO_LINKDIR_CACHE; ++iDir )
+      {
+         if( ! strcmp( pDirs->szDir[ iDir ], szFull ) )
+         {
+            i = nLastSep + 1;  /* folders known: check the leaf only */
+            fRemember = HB_FALSE;
+            break;
+         }
+      }
+      szFull[ nRoot + nLastSep ] = DEF_SEP;
+   }
+
+   for( ; i <= nRel; ++i )
    {
       char c = szFull[ nRoot + i ];
       if( c == '*' || c == '?' )
@@ -1664,6 +1715,8 @@ static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
          }
          else if( errno != ENOENT )
             return HB_FALSE;
+         else if( i < nLastSep )
+            fRemember = HB_FALSE;
       }
 #elif defined( HB_OS_WIN )
       {
@@ -1678,6 +1731,8 @@ static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
          {
             if( err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND )
                return HB_FALSE;
+            if( i < nLastSep )
+               fRemember = HB_FALSE;
          }
          else if( attr & FILE_ATTRIBUTE_REPARSE_POINT )
             return HB_FALSE;
@@ -1688,6 +1743,12 @@ static HB_BOOL leto_PathHasNoLinks( const char * szRelative )
       szFull[ nRoot + i ] = c;
       if( c == '\0' )
          break;
+   }
+   if( fRemember && pDirs )
+   {
+      szFull[ nRoot + nLastSep ] = '\0';
+      hb_strncpy( pDirs->szDir[ pDirs->iNext ], szFull, HB_PATH_MAX - 1 );
+      pDirs->iNext = ( pDirs->iNext + 1 ) % LETO_LINKDIR_CACHE;
    }
    return HB_TRUE;
 }
@@ -1783,7 +1844,7 @@ static HB_BOOL leto_TablePathOk( const char * szFull )
    - HB_FALSE when ".." would leave DataPath, or a segment holds ':'
    On success the result keeps a leading separator only if the client path was
    absolute, so callers can still tell "\x.cdx" from "x.cdx". */
-static HB_BOOL leto_PathJail( char * szPath )
+static HB_BOOL leto_PathJailEx( char * szPath, HB_BOOL fLinks )
 {
    char         szOut[ HB_PATH_MAX ];
    const char * src = szPath;
@@ -1871,7 +1932,7 @@ static HB_BOOL leto_PathJail( char * szPath )
          src++;
    }
    szOut[ nOut ] = '\0';
-   if( ! leto_PathHasNoLinks( szOut ) )
+   if( fLinks && ! leto_PathHasNoLinks( szOut ) )
       return HB_FALSE;
 
    if( fAbs )
@@ -1883,6 +1944,11 @@ static HB_BOOL leto_PathJail( char * szPath )
       memcpy( szPath, szOut, nOut + 1 );
 
    return HB_TRUE;
+}
+
+static HB_BOOL leto_PathJail( char * szPath )
+{
+   return leto_PathJailEx( szPath, HB_TRUE );
 }
 
 /* HB_TRUE when the first nLen chars of a client file name stay inside DataPath */
@@ -1897,7 +1963,7 @@ static HB_BOOL leto_PathJailOk( const char * szName, HB_SIZE nLen )
    return leto_PathJail( szJail );
 }
 
-static HB_USHORT leto_DataPath( const char * szFilename, char * szBuffer )
+static HB_USHORT leto_DataPathEx( const char * szFilename, char * szBuffer, HB_BOOL fLinks )
 {
    int iLen = 0;
 
@@ -1909,7 +1975,7 @@ static HB_USHORT leto_DataPath( const char * szFilename, char * szBuffer )
       HB_BOOL      bMemIO;
 
       hb_strncpy( szJail, szFilename, HB_PATH_MAX - 1 );
-      if( ! leto_PathJail( szJail ) )
+      if( ! leto_PathJailEx( szJail, fLinks ) )
          return 0;  /* outside DataPath: empty name, any file access fails */
 
       bMemIO = ! strncmp( szJail + ( szJail[ 0 ] == DEF_SEP ? 1 : 0 ), "mem:", 4 );
@@ -1935,6 +2001,11 @@ static HB_USHORT leto_DataPath( const char * szFilename, char * szBuffer )
    }
 
    return ( HB_USHORT ) iLen;
+}
+
+static HB_USHORT leto_DataPath( const char * szFilename, char * szBuffer )
+{
+   return leto_DataPathEx( szFilename, szBuffer, HB_TRUE );
 }
 
 /* creates multiple DIR in sequence to get the wanted [sub-dir] path */
@@ -3175,7 +3246,8 @@ static PINDEXSTRU leto_InitIndex( PUSERSTRU pUStru, const char * szTagName, cons
       if( s_uiIndexCurr > s_uiIndexMax )
          s_uiIndexMax = s_uiIndexCurr;
 
-      leto_DataPath( ( const char * ) pUStru->pCurAStru->pTStru->szTable, szTable );
+      /* the table name was confined and checked when the table was opened */
+      leto_DataPathEx( ( const char * ) pUStru->pCurAStru->pTStru->szTable, szTable, HB_FALSE );
 
       memset( &pOrderInfo, 0, sizeof( DBORDERINFO ) );
       pOrderInfo.itmOrder = hb_itemPutNI( NULL, uiOrder );
@@ -17005,7 +17077,7 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
       memcpy( szFileRaw, szRawData, nLen );
       szFileRaw[ nLen ] = '\0';
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, nLen );
-      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
+      leto_PathJailEx( szFileRaw, HB_FALSE );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       pFilePath = hb_fsFNameSplit( szFileRaw );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
@@ -17693,7 +17765,7 @@ static void leto_CreateTable( PUSERSTRU pUStru, char * szRawData )
          szFileRaw[ nLen ] = '\0';
       }
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, nLen );
-      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
+      leto_PathJailEx( szFileRaw, HB_FALSE );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       pFilePath = hb_fsFNameSplit( szFileRaw );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
@@ -18332,7 +18404,7 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
       memcpy( szFileRaw, szRawData, ( pp1 - szRawData ) );
       szFileRaw[ pp1 - szRawData ] = '\0';
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, strlen( szFileRaw ) );
-      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
+      leto_PathJailEx( szFileRaw, HB_FALSE );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );
 
@@ -18656,7 +18728,7 @@ static void leto_CreateIndex( PUSERSTRU pUStru, char * szRawData )
       szFileRaw[ nLen ] = '\0';
 
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, nLen );
-      leto_PathJail( szFileRaw );  /* checked above, rewrites in place */
+      leto_PathJailEx( szFileRaw, HB_FALSE );  /* checked above, rewrites in place */
       bLeadSep = ( szFileRaw[ 0 ] == DEF_SEP );
       pFilePath = hb_fsFNameSplit( szFileRaw );
       bMemIO = ! strncmp( szFileRaw + ( bLeadSep ? 1 : 0 ), "mem:", 4 );

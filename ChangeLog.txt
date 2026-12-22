@@ -8,6 +8,20 @@
       process-wide lock instead of connection-scoped locking, to compare.
     % leto_TraceOn(): no critical section once the setting is known.
   * source/server/letofunc.c
+    % DataPath jail link checks, measured on Windows: a report doing 6100
+      table opens spent 11.9 s of 28 s in 125600 link checks.
+      - leto_InitIndex() built the table's path with leto_DataPath(), which
+        walked every folder again for each tag of each opened index bag; the
+        table name was already confined and checked at open, so it is no
+        longer checked there ( 10 walks per open for a 10 tag bag ).
+      - open/create table and index: the client name is checked once; the
+        in-place rewrite after that check no longer repeats the link walk.
+      - leto_PathHasNoLinks(): each connection thread remembers the last 4
+        folders it walked without finding a link, and for a name in such a
+        folder checks only the name itself. Missing folders are not kept.
+        Limit: a folder replaced by a link by another local process while
+        a connection is open is not seen by that connection; new
+        connections walk it again.
     % leto_TablePathOk(): check the six companion names ( .cdx, .fpt ... )
       by their own name only; their folders are the table's, already walked.
       Per table open on Windows this is about 10 instead of 24
