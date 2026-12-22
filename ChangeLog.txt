@@ -17,6 +17,12 @@
   * source/client/letocl.c
     ! prototypes of static functions moved out of a section not compiled for
       the C-API: apileto.hbp failed to build since RDDI_BOTTOMPREFETCH.
+  * include/letocl.h
+  * source/client/letocl.c
+    ! SET AUTOPEN reached the server only at connect or by LETO_SET(), which
+      needs rddleto.ch. Changed later by plain Set() it was ignored, and USE
+      looked for and opened a production index with AUTOPEN OFF. Now sent
+      before USE if the server does not know the setting; no extra wait.
   * source/server/letofunc.c
     % leto_Skip(): shared table, no filter: one index read lock over the
       whole read-ahead block instead of lock, check and unlock per record

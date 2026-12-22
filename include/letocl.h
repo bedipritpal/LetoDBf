@@ -330,6 +330,7 @@ typedef struct _LETOCONNECTION_
    LETODEFER         aDefer[ LETO_DEFER_MAX ];  /* order changes to send before the next request */
    HB_USHORT         uiDefer;              /* used elements in aDefer */
    HB_USHORT         uiDeferUnread;        /* order changes sent, answer not yet read */
+   HB_BOOL           fAutOpen;             /* SET AUTOPEN as the server knows it */
 } LETOCONNECTION;                          /* 408 */
 
 

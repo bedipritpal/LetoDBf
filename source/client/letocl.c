@@ -2285,6 +2285,8 @@ HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szC
    }
    else if( ! leto_SendRecv2( pConnection, szData, ulLen, 0 ) )
       return HB_FAILURE;
+   if( iCommand == 1000 + HB_SET_AUTOPEN )
+      pConnection->fAutOpen = ( *szCommand == 'T' );
 
    return HB_SUCCESS;
 }
@@ -4021,6 +4023,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          }
          *ptr++ = ';';
 
+         pConnection->fAutOpen = hb_setGetAutOpen();
          ptr += eprintf( ptr, "%s;%c%c%c%d;%s;%d;",
 #if defined( __LETO_C_API__ )
                        leto_GetServerCdp( pConnection, s_pLetoSetGet->id ),
@@ -5166,6 +5169,10 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
       }
    }
 #endif
+
+   /* SET AUTOPEN changed by plain Set(), or different in this thread; not waiting for an answer */
+   if( pConnection->fAutOpen != hb_setGetAutOpen() )
+      LetoSet( pConnection, 1000 + HB_SET_AUTOPEN, hb_setGetAutOpen() ? "T" : "F" );
 
    ulLen = eprintf( szData, "%c;%s;%s;%c%c;%s;%s;%d;%s;", LETOCMD_open, szFile, szAlias,
                     ( fShared ) ? 'T' : 'F', ( fReadOnly ) ? 'T' : 'F',
