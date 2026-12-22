@@ -14,6 +14,9 @@
       for the record when it is first needed, as DBFCDX does. No change of
       the protocol. "order, seek, order back, goto back" needs 1 instead of
       4 round trips. An error of these two is raised by the next request.
+  * source/client/letocl.c
+    ! prototypes of static functions moved out of a section not compiled for
+      the C-API: apileto.hbp failed to build since RDDI_BOTTOMPREFETCH.
   * source/server/letofunc.c
     % leto_Skip(): shared table, no filter: one index read lock over the
       whole read-ahead block instead of lock, check and unlock per record

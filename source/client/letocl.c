@@ -148,6 +148,10 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
 
 #endif  /* __LETO_C_API__ */
 
+static HB_BOOL leto_EnvSwitch( const char * szName );
+static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable );
+static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable );
+
 /* LETO_POOL_TSD: old behaviour, connection list per thread. Default now: one list per process,
    shared by all threads (as DBFCDX workareas are usable by every thread of a process). */
 #if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && defined( LETO_TSD_POOL )
@@ -866,10 +870,6 @@ static PHB_ITEM leto_cloneError( PHB_ITEM pSourceError )
 
    return pDestError;
 }
-
-static HB_BOOL leto_EnvSwitch( const char * szName );
-static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable );
-static HB_BOOL leto_DeferOrder( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 
 #if ! defined( __LETO_C_API__ ) && ! defined( LETO_NO_MT )
 
