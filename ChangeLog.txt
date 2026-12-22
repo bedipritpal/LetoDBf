@@ -4,6 +4,10 @@
 
 2026-12-22  Pritpal Bedi
   * source/server/letofunc.c
+    % leto_TablePathOk(): check the six companion names ( .cdx, .fpt ... )
+      by their own name only; their folders are the table's, already walked.
+      Per table open on Windows this is about 10 instead of 24
+      GetFileAttributesW() calls for a path two folders deep.
     ! leto_PathHasNoLinks(): stop at a directory mask ( '*' or '?' ). On
       Windows GetFileAttributesW() fails a mask with ERROR_INVALID_NAME, so
       every directory listing with a mask through the DataPath jail was

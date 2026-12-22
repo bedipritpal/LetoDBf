@@ -1717,7 +1717,37 @@ static HB_BOOL leto_ResolvedPathOk( const char * szFull )
    return leto_PathHasNoLinks( szFull );
 }
 
-/* DBF drivers may open companion memo and production index files. */
+/* One name, no walk of its folders: HB_FALSE if it is a link or reparse
+ * point, or cannot be checked. A missing name is fine. */
+static HB_BOOL leto_LeafNotLink( const char * szFull )
+{
+#if defined( HB_OS_UNIX )
+   struct stat st;
+
+   if( lstat( szFull, &st ) == 0 )
+      return S_ISLNK( st.st_mode ) ? HB_FALSE : HB_TRUE;
+   return errno == ENOENT ? HB_TRUE : HB_FALSE;
+#elif defined( HB_OS_WIN )
+   HB_WCHAR * szWide = hb_fsNameConvU16( szFull );
+   DWORD attr, err;
+
+   if( ! szWide )
+      return HB_FALSE;
+   attr = GetFileAttributesW( ( LPCWSTR ) szWide );
+   err = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+   hb_xfree( szWide );
+   if( attr == INVALID_FILE_ATTRIBUTES )
+      return ( err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ) ? HB_TRUE : HB_FALSE;
+   return ( attr & FILE_ATTRIBUTE_REPARSE_POINT ) ? HB_FALSE : HB_TRUE;
+#else
+   HB_SYMBOL_UNUSED( szFull );
+   return HB_FALSE;
+#endif
+}
+
+/* DBF drivers may open companion memo and production index files.
+ * The companions share the folders of the table, which the first check
+ * walked, so only their own names are checked. */
 static HB_BOOL leto_TablePathOk( const char * szFull )
 {
    static const char * const extensions[] = { ".cdx", ".ntx", ".nsx", ".idx", ".fpt", ".dbt", NULL };
@@ -1736,7 +1766,9 @@ static HB_BOOL leto_TablePathOk( const char * szFull )
    for( i = 0; extensions[ i ]; ++i )
    {
       strcpy( szCompanion + ( pDot - szFull ), extensions[ i ] );
-      if( ! leto_ResolvedPathOk( szCompanion ) )
+      if( s_bLowerPath && strlen( szCompanion ) > strlen( s_pDataPath ) )  /* as leto_PathHasNoLinks() */
+         hb_strLower( szCompanion + strlen( s_pDataPath ), strlen( szCompanion + strlen( s_pDataPath ) ) );
+      if( ! leto_LeafNotLink( szCompanion ) )
          return HB_FALSE;
    }
    return HB_TRUE;
