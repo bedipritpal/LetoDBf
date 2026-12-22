@@ -11155,6 +11155,22 @@ static void LETOF_DEFERMOVES_impl( void )
    leto_SwitchFn( pConnection ? &pConnection->fDeferMoves : NULL );
 }
 
+/* LETOF_OPENBAG( [ lSet ] ) --> lOldSet */
+static void LETOF_OPENBAG_impl( void );
+HB_FUNC( LETOF_OPENBAG )
+{
+   leto_mtxLock();
+   LETOF_OPENBAG_impl();
+   leto_TraceFn( "letof_openbag" );
+   leto_mtxUnlock();
+}
+static void LETOF_OPENBAG_impl( void )
+{
+   LETOCONNECTION * pConnection = letoGetCurrConn();
+
+   leto_SwitchFn( pConnection ? &pConnection->fOpenBag : NULL );
+}
+
 /* deprecated */
 static void LETO_SETSEEKBUFFER_impl( void );
 HB_FUNC( LETO_SETSEEKBUFFER )

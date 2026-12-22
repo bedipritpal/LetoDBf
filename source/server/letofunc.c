@@ -11785,6 +11785,49 @@ static HB_ULONG leto_BottomAppend( PUSERSTRU pUStru, AREAP pArea, char ** pszRep
    return ulLenLen;
 }
 
+static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULONG ulDataLen, char ** pszReply );
+
+/* Index bag opened by USE: a client may name, with "I<ext>;" at the end of a USE
+   request, the extension of the bag it is expected to open next. If this bag is
+   beside the table, it is opened as for LETOCMD_open_i, and the answer for this
+   is added, marked with 'I' and its length; the client uses it for OrdListAdd(),
+   or closes the bag before its next request. If not opened, nothing is added.
+   Returns the new used length of *pszReply. */
+static HB_ULONG leto_BagAppend( PUSERSTRU pUStru, HB_ULONG ulAreaID, const char * szBag, int iBottom,
+                                char ** pszReply, unsigned int * puiBufLen, HB_ULONG ulLenLen )
+{
+   char *   szData = ( char * ) hb_xgrab( HB_PATH_MAX + 32 );
+   char *   szAnswer = NULL;
+   HB_ULONG ulLen = eprintf( szData, "%lu;%s;", ulAreaID, szBag );
+
+   if( iBottom >= 0 )
+      ulLen += eprintf( szData + ulLen, "B%c;", iBottom ? '1' : '0' );
+   ulLen = leto_OpenIndexAnswer( pUStru, szData, ulLen, &szAnswer );
+   if( *szAnswer == '+' && ulLen < 0xFFFFFF )
+   {
+      if( ulLenLen + ulLen + 4 > *puiBufLen )
+      {
+         *puiBufLen = ulLenLen + ulLen + 4;
+         *pszReply = ( char * ) hb_xrealloc( *pszReply, *puiBufLen + 1 );
+      }
+      ( *pszReply )[ ulLenLen++ ] = 'I';
+      HB_PUT_LE_UINT24( ( HB_BYTE * ) *pszReply + ulLenLen, ulLen );
+      ulLenLen += 3;
+      memcpy( *pszReply + ulLenLen, szAnswer, ulLen );
+      ulLenLen += ulLen;
+      ( *pszReply )[ ulLenLen ] = '\0';
+   }
+   else  /* the client gets the error, if it does ask for the bag */
+   {
+      pUStru->iHbError = 0;
+      hb_rddSetNetErr( HB_FALSE );
+   }
+   hb_xfree( szAnswer );
+   hb_xfree( szData );
+
+   return ulLenLen;
+}
+
 static void leto_Goto( PUSERSTRU pUStru, char * szData )
 {
    AREAP        pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
@@ -17159,6 +17202,7 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
    HB_ULONG     ulSelectID = 0;
    HB_ULONG     ulAreaID = 0;
    int          iBottom = -1;  /* -1 = not asked, else client SET DELETED */
+   char *       szBag = NULL;  /* index bag to open too, see leto_BagAppend() */
 
    szReply[ 0 ] = '\0';
    szDriver[ 0 ] = '\0';
@@ -17289,6 +17333,44 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
          if( ( ptr2 = strchr( pp5, ';' ) ) != NULL &&
              ptr2[ 1 ] == 'B' && ( ptr2[ 2 ] == '0' || ptr2[ 2 ] == '1' ) && ptr2[ 3 ] == ';' )
             iBottom = ptr2[ 2 ] - '0';  /* bottom record prefetch, see leto_BottomAppend() */
+         if( ptr2 )
+         {
+            char * szExt = ptr2 + ( iBottom >= 0 ? 4 : 1 );
+            char * ptrEnd = strchr( szExt, ';' );
+
+            if( ptrEnd && ptrEnd - szExt > 2 && ptrEnd - szExt <= HB_MAX_FILE_EXT + 1 &&
+                szExt[ 0 ] == 'I' && szExt[ 1 ] == '.' && bShared && ! bMemIO )
+            {
+               const char * szSep = strrchr( szFileName, DEF_SEP );
+               const char * szDot = strrchr( szFileName, '.' );
+               HB_SIZE      nBase = ( szDot && szDot > szSep ) ? ( HB_SIZE ) ( szDot - szFileName ) : strlen( szFileName );
+
+               szExt++;
+               *ptrEnd = '\0';
+               if( ! strchr( szExt, DEF_SEP ) && ! strchr( szExt, DEF_CH_SEP ) &&
+                   nBase + HB_MAX_FILE_EXT < HB_PATH_MAX - 1 )
+               {
+                  szBag = ( char * ) hb_xgrab( HB_PATH_MAX );
+                  memcpy( szBag, szFileName, nBase );
+                  strcpy( szBag + nBase, szExt );
+                  if( s_bLowerPath )
+                     hb_strLower( szBag, strlen( szBag ) );
+                  if( hb_fileExists( szBag, NULL ) )
+                  {
+                     szDot = strrchr( szFile, '.' );
+                     szSep = strrchr( szFile, DEF_SEP );
+                     nBase = ( szDot && ( ! szSep || szDot > szSep ) ) ? ( HB_SIZE ) ( szDot - szFile ) : strlen( szFile );
+                     memcpy( szBag, szFile, nBase );
+                     strcpy( szBag + nBase, szExt );
+                  }
+                  else
+                  {
+                     hb_xfree( szBag );
+                     szBag = NULL;
+                  }
+               }
+            }
+         }
          if( ptr2 && ptr2 - pp5 > 1 )
          {
             if( ! pUStru->szDateFormat || strncmp( pUStru->szDateFormat, pp5, ptr2 - pp5 ) ||
@@ -17674,7 +17756,9 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
                ptr += ulRealLen;
                *ptr = '\0';
                ulLenLen += ulRealLen;
-               if( iBottom >= 0 )
+               if( szBag && ! hb_setGetAutOpen() )
+                  ulLenLen = leto_BagAppend( pUStru, ulAreaID, szBag, iBottom, &szReply, &uiReplyBufLen, ulLenLen );
+               else if( iBottom >= 0 )
                   ulLenLen = leto_BottomAppend( pUStru, pArea, &szReply, &uiReplyBufLen, ulLenLen, iBottom == 1 );
             }
             else  /* should not happen */
@@ -17690,6 +17774,8 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
 
    if( ! pUStru->bBeQuiet )
       leto_SendAnswer( pUStru, szReply, ulLenLen );
+   if( szBag )
+      hb_xfree( szBag );
    hb_xfree( szReply );
    hb_xfree( szFile );
    hb_xfree( szFileName );
@@ -18454,7 +18540,8 @@ HB_FUNC( LETO_DBCREATE )
    hb_retl( bRet );
 }
 
-static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
+/* opens the bag; *pszReply is the answer for the client, to be freed, returns its length */
+static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULONG ulDataLen, char ** pszReply )
 {
    char *       szFileRaw = ( char * ) hb_xgrab( HB_PATH_MAX );
    char *       szFileName = ( char * ) hb_xgrab( HB_PATH_MAX );
@@ -18480,7 +18567,7 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
       errcode = HB_FAILURE;
    else
    {
-      HB_ULONG ulRawLen = pUStru->ulDataLen - 2 - ( ptr - szRawData );
+      HB_ULONG ulRawLen = ulDataLen - ( ptr - szRawData );
 
       szRawData = ptr;
       pp1 = szRawData;
@@ -18710,15 +18797,25 @@ static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
       }
    }
 
-   if( ! pUStru->bBeQuiet )
-      leto_SendAnswer( pUStru, szReply, ulLenLen );
-   hb_xfree( szReply );
    hb_xfree( szBagName );
    hb_xfree( szFile );
    hb_xfree( szFileName );
    hb_xfree( szFileRaw );
    if( errcode == HB_SUCCESS )
       pUStru->bLastAct = HB_TRUE;
+   *pszReply = szReply;
+
+   return ulLenLen;
+}
+
+static void leto_OpenIndex( PUSERSTRU pUStru, char * szRawData )
+{
+   char *   szReply;
+   HB_ULONG ulLen = leto_OpenIndexAnswer( pUStru, szRawData, pUStru->ulDataLen - 2, &szReply );
+
+   if( ! pUStru->bBeQuiet )
+      leto_SendAnswer( pUStru, szReply, ulLen );
+   hb_xfree( szReply );
 }
 
 /* leto_udf() leto_OrdListAdd( cBagName, ncWorkarea ) */

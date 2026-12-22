@@ -343,6 +343,17 @@ typedef struct _LETOCONNECTION_
    int               iAutOrder;            /* SET AUTORDER as the server knows it */
    char              szOrdBagExt[ HB_MAX_FILE_EXT + HB_RDD_MAX_DRIVERNAME_LEN + 2 ];  /* "ext;driver" the server knows */
    char              szKit[ 32 ];          /* build id of the server, empty if it does not send one */
+   HB_BOOL           fOpenBag;             /* let USE open the index bag too, see leto_BagHint() */
+   char              szBagExt[ HB_MAX_FILE_EXT + 1 ];  /* its extension, as learned from OrdListAdd() */
+   HB_USHORT         uiBagMiss;            /* bags opened by USE in vain, in a row */
+   char *            szBagUse;             /* last USE: table name as sent, */
+   unsigned long     hBagTable;            /* its workarea, */
+   HB_ULONG          ulBagSend;            /* and connection request count when it was answered */
+   HB_U64            llBagTime;            /* when it was answered */
+   HB_BOOL           fBagDeleted;          /* SET DELETED it was taken with */
+   unsigned long     ulBagRecNo;           /* record of the table after USE */
+   char *            pBagAnswer;           /* answer for OrdListAdd() that came with USE */
+   HB_ULONG          ulBagLen;
 } LETOCONNECTION;                          /* 408 */
 
 

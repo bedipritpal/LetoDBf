@@ -4,6 +4,18 @@
 
 2026-12-22  Pritpal Bedi
   * include/letocl.h
+  * source/client/leto1.c
+  * source/client/letocl.c
+  * source/server/letofunc.c
+  * Readme.txt
+    + LETOF_OPENBAG( [ lSet ] ), or environment LETO_OPEN_BAG=1, OFF by default:
+      USE lets the server open the index bag too, for applications which with
+      SET AUTOPEN OFF do it by themselves: USE t, dbExists( "t.z01" ),
+      ordListAdd( "t.z01" ). The extension is learned from ordListAdd(), and
+      asked with "I<ext>;" at the end of LETOCMD_open. dbExists() and
+      ordListAdd() of this bag then need no request, if no other was sent
+      meanwhile. Older servers ignore it, older clients do not ask for it.
+  * include/letocl.h
   * source/client/letocl.c
   * source/client/letomgmn.c
   * source/server/letofunc.c
