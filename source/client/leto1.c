@@ -139,6 +139,22 @@ static HB_ERRCODE leto_ForceRel( AREAP area )
    return errCode;
 }
 
+/* before an absolute move: the relation has no effect any more, except for the
+   new scope of a scoped one */
+static HB_ERRCODE leto_ResetRel( LETOAREAP pArea )
+{
+   HB_ERRCODE errCode = HB_SUCCESS;
+
+   if( pArea->lpdbPendingRel )
+   {
+      if( pArea->lpdbPendingRel->isScoped )
+         errCode = leto_ForceRel( ( AREAP ) pArea );
+      else
+         pArea->lpdbPendingRel = NULL;
+   }
+   return errCode;
+}
+
 static HB_ERRCODE leto_SyncChildren( AREAP area )
 {
    leto_mtxEnsureExclusive();
@@ -517,7 +533,8 @@ static HB_ERRCODE letoGoBottom( LETOAREAP pArea )
 
    HB_TRACE( HB_TR_DEBUG, ( "letoGoBottom(%p)", pArea ) );
 
-   pArea->lpdbPendingRel = NULL;
+   if( leto_ResetRel( pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
@@ -539,7 +556,8 @@ static HB_ERRCODE letoGoTo( LETOAREAP pArea, HB_ULONG ulRecNo )
 
    HB_TRACE( HB_TR_DEBUG, ( "letoGoTo(%p, %lu)", pArea, ulRecNo ) );
 
-   pArea->lpdbPendingRel = NULL;
+   if( leto_ResetRel( pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
@@ -579,7 +597,8 @@ static HB_ERRCODE letoGoTop( LETOAREAP pArea )
 
    HB_TRACE( HB_TR_DEBUG, ( "letoGoTop(%p)", pArea ) );
 
-   pArea->lpdbPendingRel = NULL;
+   if( leto_ResetRel( pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
@@ -761,7 +780,8 @@ static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, H
 
    HB_TRACE( HB_TR_DEBUG, ( "letoSeek(%p, %d, %p, %d)", pArea, ( int ) fSoftSeek, pKey, ( int ) fFindLast ) );
 
-   pArea->lpdbPendingRel = NULL;
+   if( leto_ResetRel( pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
@@ -905,7 +925,8 @@ static HB_ERRCODE letoAppend( LETOAREAP pArea, HB_BOOL fUnLockAll )
       commonError( pArea, EG_READONLY, EDBF_READONLY, 0, NULL, 0, NULL );
       return HB_FAILURE;
    }
-   pArea->lpdbPendingRel = NULL;
+   if( leto_ResetRel( pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
 
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
@@ -4682,6 +4703,9 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
       {
          HB_ULONG ul = 0;
 
+         if( pArea->lpdbPendingRel && pArea->lpdbPendingRel->isScoped &&
+             leto_ForceRel( ( AREAP ) pArea ) != HB_SUCCESS )
+            return HB_FAILURE;
          if( ! pTagInfo )
          {
             LetoDbRecCount( pTable, ( unsigned long * ) &ul );
@@ -4715,6 +4739,9 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
       case DBOI_SCOPETOPCLEAR:
       case DBOI_SCOPEBOTTOMCLEAR:
       case DBOI_SCOPECLEAR:
+         if( pArea->lpdbPendingRel && pArea->lpdbPendingRel->isScoped &&
+             leto_ForceRel( ( AREAP ) pArea ) != HB_SUCCESS )
+            return HB_FAILURE;
          if( pTagInfo )  // TOFIX: pTagInfo->fUsrAscend - inverted TOP and BOTTOM!!!
          {
             HB_BOOL fClearTop = ( ( uiIndex == DBOI_SCOPETOPCLEAR ) || ( uiIndex == DBOI_SCOPECLEAR ) );
@@ -4893,7 +4920,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                break;
             }
 
-            pArea->lpdbPendingRel = NULL;
+            if( leto_ResetRel( pArea ) != HB_SUCCESS )
+               return HB_FAILURE;
             if( pTable->uiUpdated )
                leto_PutRec( pArea );
 
@@ -4954,7 +4982,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
             return errCode;
          }
 
-         pArea->lpdbPendingRel = NULL;
+         if( leto_ResetRel( pArea ) != HB_SUCCESS )
+            return HB_FAILURE;
          if( pTable->uiUpdated )
             leto_PutRec( pArea );
 
@@ -4992,7 +5021,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
       case DBOI_SKIPWILDBACK:
       case DBOI_SKIPREGEX:
       case DBOI_SKIPREGEXBACK:
-         pArea->lpdbPendingRel = NULL;
+         if( leto_ResetRel( pArea ) != HB_SUCCESS )
+            return HB_FAILURE;
          if( pTable->uiUpdated )
             leto_PutRec( pArea );
 
