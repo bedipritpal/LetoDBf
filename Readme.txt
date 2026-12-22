@@ -1950,7 +1950,8 @@ A. Internals
  If the bag is missing or damaged, dbExists() and OrdListAdd() ask the server as before, with the same result.
  Together with LETOF_BOTTOMPREFETCH() a DbGoBottom() after OrdListAdd() needs no request, too.
  After three bags opened in vain in a row, USE does it no more until OrdListAdd() again follows a USE.
- The server has the bag open from USE until the next request of the client. An older server ignores this.
+ The server has the bag open from USE until the next request of the client. An older server ignores this, and
+ also one with No_Save_WA = 0 in letodb.ini, where the open bags of a table are shared by the users.
 
       RddInfo( RDDI_BUFKEYNO[, <lSet> ] )                      ==> lOldSet
 

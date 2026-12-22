@@ -11808,6 +11808,7 @@ static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULO
    beside the table, it is opened as for LETOCMD_open_i, and the answer for this
    is added, marked with 'I' and its length; the client uses it for OrdListAdd(),
    or closes the bag before its next request. If not opened, nothing is added.
+   Only with No_Save_WA = 1: else areas and open bags are shared by the users.
    Returns the new used length of *pszReply. */
 static HB_ULONG leto_BagAppend( PUSERSTRU pUStru, HB_ULONG ulAreaID, const char * szBag, int iBottom,
                                 char ** pszReply, unsigned int * puiBufLen, HB_ULONG ulLenLen )
@@ -17355,7 +17356,7 @@ static void leto_OpenTable( PUSERSTRU pUStru, char * szRawData )
             if( iDeleted >= 0 && ptr2[ 1 ] == 'B' )
                iBottom = iDeleted;  /* bottom record prefetch, see leto_BottomAppend() */
             if( ptrEnd && ptrEnd - szExt > 2 && ptrEnd - szExt <= HB_MAX_FILE_EXT + 1 &&
-                szExt[ 0 ] == 'I' && szExt[ 1 ] == '.' && bShared && ! bMemIO )
+                szExt[ 0 ] == 'I' && szExt[ 1 ] == '.' && bShared && ! bMemIO && s_bNoSaveWA )
             {
                const char * szSep = strrchr( szFileName, DEF_SEP );
                const char * szDot = strrchr( szFileName, '.' );
@@ -18615,6 +18616,9 @@ static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULO
    }
    else
    {
+      /* first of all, path and driver of its table are used below */
+      pArea = leto_SelectArea( pUStru, ulAreaID );
+
       memcpy( szFileRaw, szRawData, ( pp1 - szRawData ) );
       szFileRaw[ pp1 - szRawData ] = '\0';
       leto_StrTran( szFileRaw, DEF_CH_SEP, DEF_SEP, strlen( szFileRaw ) );
@@ -18669,7 +18673,7 @@ static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULO
          *ptr2 = '\0';
 
       /* add extension to filename if not given, for management */
-      if( strrchr( szFile, '.' ) == NULL )
+      if( pArea && strrchr( szFile, '.' ) == NULL )
       {
          char * szExt = ( char * ) hb_xgrab( HB_MAX_FILE_EXT + 1 );
 
@@ -18692,7 +18696,6 @@ static HB_ULONG leto_OpenIndexAnswer( PUSERSTRU pUStru, char * szRawData, HB_ULO
          hb_xfree( szFilePath );
       }
 
-      pArea = leto_SelectArea( pUStru, ulAreaID );
       if( ! pArea || ( ! bMemIO && ! leto_ResolvedPathOk( szFileName ) ) )
          errcode = HB_FAILURE;  /* ups, call Houston ... */
 
