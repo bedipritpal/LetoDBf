@@ -825,7 +825,9 @@ static HB_ERRCODE letoSkipRaw( LETOAREAP pArea, HB_LONG lToSkip )
 
    HB_TRACE( HB_TR_DEBUG, ( "letoSkipRaw(%p, %ld)", pArea, lToSkip ) );
 
-   pArea->lpdbPendingRel = NULL;
+   /* skip from the record the relation goes to */
+   if( pArea->lpdbPendingRel && leto_ForceRel( ( AREAP ) pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
 
