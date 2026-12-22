@@ -3,6 +3,10 @@
 */
 
 2026-12-22  Pritpal Bedi
+  * source/client/letocl.c
+    + -DLETO_NO_CONNECTION_LOCKING builds the client with the single
+      process-wide lock instead of connection-scoped locking, to compare.
+    % leto_TraceOn(): no critical section once the setting is known.
   * source/server/letofunc.c
     % leto_TablePathOk(): check the six companion names ( .cdx, .fpt ... )
       by their own name only; their folders are the table's, already walked.

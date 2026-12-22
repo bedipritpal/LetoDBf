@@ -159,7 +159,8 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
 #define LETO_POOL_CAPACITY  256
 
 #if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && \
-    ! defined( __LETO_C_API__ ) && ! defined( __XHARBOUR__ )
+    ! defined( __LETO_C_API__ ) && ! defined( __XHARBOUR__ ) && \
+    ! defined( LETO_NO_CONNECTION_LOCKING )
    #define LETO_CONNECTION_LOCKING
 #endif
 
@@ -374,7 +375,9 @@ static HB_CRITICAL_NEW( s_traceMtx );
 
 static int leto_TraceOn( void )
 {
-   int iTrace;
+   int iTrace = s_iTrace;
+   if( iTrace >= 0 )  /* decided once; no lock on every call */
+      return iTrace;
    hb_threadEnterCriticalSectionGC( &s_traceMtx );
    if( s_iTrace < 0 )
    {
