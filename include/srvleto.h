@@ -219,8 +219,6 @@ typedef struct
 #endif
 } AREASTRU, * PAREASTRU;                       /* 192 */
 
-#define LETO_HOLD_MAX  1024
-
 typedef struct                               /* requests of one kind of a connection */
 {
    HB_ULONG          ulCount;
@@ -270,9 +268,6 @@ typedef struct
    HB_ULONG          ulCurAreaID;             /* activ selected global area number (virtual) */
    PAREASTRU         pCurAStru;               /* activ AREASTRU */
    HB_ULONG          ulBytesSend;             /* bytes send with sendAnswer() */
-   HB_BOOL           bMayHold;                /* answer of this request may wait for the next one, if that is already here */
-   HB_USHORT         uiHeld;                  /* used length of szHeld */
-   char              szHeld[ LETO_HOLD_MAX ]; /* complete answers, waiting to be sent with the next one */
    char              szLastRequest[ 64 ];     /* first max. 63 bytes of the last request */
    HB_BOOL           bNoAnswer;               /* all fine, so no ACK sent -- used temporary */
    int               iHbError;                /* result of hb_errGetOsCode( pError ) or '1' in case of VM error */
