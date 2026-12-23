@@ -3,6 +3,10 @@
 */
 
 2026-12-23  Pritpal Bedi
+  * letodbsvc.hbp
+    ! the service build did not link: letotxjournal.c and letotxjournal_win.c
+      were only added to letodb.hbp
+
   * source/client/leto1.c
   + tests/test_currency.prg
     ! a value can be assigned to a currency field ( type Y ), as in DBFCDX
