@@ -3,6 +3,12 @@
 */
 
 2026-12-23  Pritpal Bedi
+  * include/srvleto.h
+  * source/server/leto_2.c
+    % the answers to order changes which came together with the next request
+      are sent with its answer in one send(), before each in its own small
+      network packet. An answer waits only if that request is already here.
+
   * include/letocl.h
   * source/client/letocl.c
     % LETOF_DEFERMOVES(): waiting order changes and the request go with one

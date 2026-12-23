@@ -794,6 +794,73 @@ void leto_SendAnswer2( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen, HB
    }
 }
 
+/* HB_TRUE if [ a part of ] a next request is already here */
+static HB_BOOL leto_NextIsHere( HB_SOCKET hSocket )
+{
+#if 1 && defined( HB_HAS_POLL )
+   struct pollfd pPoll[ 1 ];
+
+   pPoll[ 0 ].fd = hSocket;
+   pPoll[ 0 ].events = POLLIN | POLLRDNORM;
+   pPoll[ 0 ].revents = 0;
+   return poll( pPoll, 1, 0 ) > 0;
+#else
+   fd_set         readfds;
+   struct timeval tv = { 0, 0 };
+
+   FD_ZERO( &readfds );
+   FD_SET( hSocket, &readfds );
+   return select( ( int ) hSocket + 1, &readfds, NULL, NULL, &tv ) > 0;
+#endif
+}
+
+static void leto_SendPlain( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
+{
+#ifdef USE_LZ4
+   HB_ULONG ulSent = leto_SockSend( pUStru->hSocket, szData, ulLen, 0 );
+#else
+   HB_ULONG ulSent = leto_SockSend( pUStru->hSocket, szData, ulLen, NULL, 0 );
+#endif
+
+   if( ulSent != ulLen )
+      leto_writelog( NULL, -1, "ERROR leto_SendPlain() send %lu of %lu bytes (%d), client %s :%d %s",
+                     ulSent, ulLen, LETO_SOCK_GETERROR(), pUStru->szAddr, pUStru->iPort, pUStru->szExename );
+}
+
+static void leto_SendHeld( PUSERSTRU pUStru )
+{
+   if( pUStru->uiHeld )
+   {
+      HB_ULONG ulLen = pUStru->uiHeld;
+
+      pUStru->uiHeld = 0;
+      leto_SendPlain( pUStru, pUStru->szHeld, ulLen );
+   }
+}
+
+/* A client with deferred order changes sends these and its next request at once. Then the short answers are kept
+ * until the last request of them is done, to go all in one network packet. Only if that next request is already here,
+ * and thread2() sends them before it would wait for more. Returns HB_TRUE if this answer is done with. */
+static HB_BOOL leto_HoldAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
+{
+   HB_BOOL bHold = pUStru->bMayHold;
+
+   pUStru->bMayHold = HB_FALSE;
+   if( pUStru->zstream || ( ! bHold && ! pUStru->uiHeld ) )
+      return HB_FALSE;
+   if( pUStru->uiHeld + ulLen + LETO_MSGSIZE_LEN > LETO_HOLD_MAX )
+      return HB_FALSE;
+
+   HB_PUT_LE_UINT32( pUStru->szHeld + pUStru->uiHeld, ulLen );
+   memcpy( pUStru->szHeld + pUStru->uiHeld + LETO_MSGSIZE_LEN, szData, ulLen );
+   pUStru->uiHeld += ( HB_USHORT ) ( ulLen + LETO_MSGSIZE_LEN );
+   pUStru->ulBytesSend = ulLen + LETO_MSGSIZE_LEN;
+   if( ! bHold || ! leto_NextIsHere( pUStru->hSocket ) )
+      leto_SendHeld( pUStru );
+
+   return HB_TRUE;
+}
+
 void leto_SendAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
 {
 #if ! defined( MSG_MORE )
@@ -817,6 +884,10 @@ void leto_SendAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
       else
          leto_wUsLog( pUStru, ( ( ulLen > 2048 ) ? 1024 : ulLen ), szData );
    }
+
+   if( leto_HoldAnswer( pUStru, szData, ulLen ) )
+      return;
+   leto_SendHeld( pUStru );
 
    /* ensure buffer size for LETO_MSGSIZE_LEN(4), possible crypt(8)/ compress(8) plus reserve for non compressable */
    if( bUseBuffer )
@@ -1705,6 +1776,9 @@ static HB_THREAD_STARTFUNC( thread2 )
 
    while( ! leto_ExitGlobal( HB_FALSE ) && pUStru->hSocket != HB_NO_SOCKET )
    {
+      if( pUStru->uiHeld && ! leto_NextIsHere( pUStru->hSocket ) )
+         leto_SendHeld( pUStru );
+
 #ifndef USE_LZ4
       /* bCheckForNext used only for zLib! communication, as a maybe next request already read into buffer */
       if( ! bCheckForNext )
@@ -2001,6 +2075,7 @@ static HB_THREAD_STARTFUNC( thread2 )
          volatile HB_BOOL fParsed;
 
          pUStru->pJmpBuf = &jb;
+         pUStru->bMayHold = ( *pUStru->pBuffer == LETOCMD_ord );
          if( setjmp( jb ) == 0 )
             fParsed = leto_ParseCommand( pUStru );
          else  /* internal error (e.g. 9201, 1010) in this request: end only this connection, server goes on */
