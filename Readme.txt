@@ -1908,6 +1908,24 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  The server has the bag open from USE until the next request of the client. An older server ignores this, and
  also one with No_Save_WA = 0 in letodb.ini, where the open bags of a table are shared by the users.
 
+      LETOF_EXISTSUSE( [ <lSet> ] )                            ==> lOldSet
+
+ By default .F.; can also be switched on for a test with environment LETO_EXISTS_USE=1 on the client.
+ For applications which check a table before each USE: dbExists( "t.dbf" ), USE t. If set, the client notes how a
+ table is opened when USE follows its dbExists(), and the next dbExists() of this table lets the server open it in
+ the same request. A USE that follows then needs no request, but only if it is the same as before ( file, alias,
+ shared, readonly, codepage ), no other request was sent through the connection meanwhile, SET DELETED and the date
+ format are the same, no transaction is active, the connection is not lost, and the skip buffer refresh time
+ ( RDDI_BUFREFRESHTIME, here at most 1 s ) has not run out. Its first record and RecCount() are then as old as the
+ dbExists(). Else the server closes the table with the next request, and USE asks it as before.
+ The first open of a table asks as before, as does an exclusive one. If the table can not be opened, dbExists()
+ still tells if it exists, and USE asks the server, with the same error.
+ A dbExists() without USE leaves the table open at the server, shared, until the next request of the client: an
+ exclusive USE by others fails until then. It is noted, so it happens once for a table that is only checked.
+ A real close stays a real close, no table is held open after it.
+ Can be combined with LETOF_OPENBAG() and LETOF_BOTTOMPREFETCH(). An older server ignores it, and also one with
+ No_Save_WA = 0 in letodb.ini.
+
       RddInfo( RDDI_BUFKEYNO[, <lSet> ] )                      ==> lOldSet
 
  Only use this if you need to very often query for OrdKeyNo(), e.g. during browsing to actualize the scrolbar.

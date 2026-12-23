@@ -8,6 +8,27 @@
   * source/client/letocl.c
   * source/server/letofunc.c
   * Readme.txt
+  + tests/test_exists_use.prg
+  * tests/test_lost_connection.prg
+    + LETOF_EXISTSUSE( [ lSet ] ), or environment LETO_EXISTS_USE=1, OFF by
+      default: dbExists( "t.dbf" ) lets the server open the table too, for
+      applications which check a table before each USE. The way it is opened
+      is learned from the USE that follows a dbExists(), and is sent as third
+      part "U<open data>" of LETOCMD_exists. USE then needs no request, if it
+      is the same, no other was sent meanwhile and at most
+      RDDI_BUFREFRESHTIME ( 1 s ) passed. Else the table is closed at the
+      server before the next request. Nothing stays open after a close.
+      Shared tables and No_Save_WA = 1 only. Older servers ignore it, older
+      clients do not ask for it.
+    * leto_OpenTable() of the server split: leto_OpenTableAnswer() returns the
+      answer, no change for LETOCMD_open.
+
+2026-12-23  Pritpal Bedi
+  * include/letocl.h
+  * source/client/leto1.c
+  * source/client/letocl.c
+  * source/server/letofunc.c
+  * Readme.txt
   + tests/test_open.prg
     + LETOF_OPENBAG( [ lSet ] ), or environment LETO_OPEN_BAG=1, OFF by default:
       USE lets the server open the index bag too, for applications which with

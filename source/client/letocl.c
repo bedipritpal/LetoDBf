@@ -155,6 +155,8 @@ static void leto_BagForget( LETOCONNECTION * pConnection );
 static LETODEFER * leto_DeferNote( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable );
 static void leto_TopKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable );
+static HB_BOOL leto_UseRelease( LETOCONNECTION * pConnection );
+static void leto_UseFree( LETOCONNECTION * pConnection );
 
 /* LETO_POOL_TSD: old behaviour, connection list per thread. Default now: one list per process,
    shared by all threads (as DBFCDX workareas are usable by every thread of a process). */
@@ -165,6 +167,9 @@ static void leto_TopKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable );
    #define LETO_POOL_GLOBAL
 #endif
 #define LETO_POOL_CAPACITY  256
+
+/* the request for USE, see leto_UseRequest() */
+#define LETO_USEREQUEST_MAX  ( HB_PATH_MAX + HB_RDD_MAX_ALIAS_LEN + HB_RDD_MAX_DRIVERNAME_LEN + HB_MAX_FILE_EXT + 96 )
 
 #if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && ! defined( __LETO_C_API__ )
    #define LETO_CONNECTION_LOCKING
@@ -2228,6 +2233,9 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    if( ! ulLen )
       ulLen = strlen( szData );
 
+   if( pConnection->pUseAnswer && ! leto_UseRelease( pConnection ) )
+      return 0;
+
    if( pConnection->uiDefer )
       lRecv = leto_DeferSend( pConnection, szData, ulLen );
    else
@@ -2309,6 +2317,9 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
 
    if( ! ulLen )
       ulLen = strlen( szData );
+
+   if( pConnection->pUseAnswer && ! leto_UseRelease( pConnection ) )
+      return 0;
 
    if( pConnection->hSocketErr != HB_NO_SOCKET )
    {
@@ -4175,6 +4186,10 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->szBagExt[ 0 ] = '\0';
       pConnection->uiBagMiss = 0;
       pConnection->szBagUse = pConnection->pBagAnswer = NULL;
+      pConnection->fExistsUse = leto_EnvSwitch( "LETO_EXISTS_USE" );
+      pConnection->pUses = NULL;
+      pConnection->uiUses = pConnection->uiUseNext = 0;
+      pConnection->szExists = pConnection->pUseAnswer = pConnection->szUseRequest = NULL;
       pConnection->uiDefer = pConnection->uiDeferUnread = 0;
       pConnection->fDeferFailed = HB_FALSE;
       memset( pConnection->cDopcode, 0, LETO_DOPCODE_LEN + 1 );
@@ -4710,6 +4725,7 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
       pConnection->szBuffer = NULL;
    }
    leto_BagForget( pConnection );
+   leto_UseFree( pConnection );
 
    if( pConnection->pCdpTable )
    {
@@ -5237,6 +5253,21 @@ HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char * szTFileName, c
    return HB_FAILURE;
 }
 
+/* dbExists() was answered with .T.: LetoUseLearn() looks if a USE follows */
+static void leto_UseExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName )
+{
+   if( pConnection->szExists )
+   {
+      hb_xfree( pConnection->szExists );
+      pConnection->szExists = NULL;
+   }
+   if( pConnection->fExistsUse && szTFileName && *szTFileName && ! ( szIFileName && *szIFileName ) )
+   {
+      pConnection->szExists = hb_strdup( szTFileName );
+      pConnection->ulExistsSend = pConnection->ulSendCount;
+   }
+}
+
 HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName )
 {
    char     szData[ ( 2 * HB_PATH_MAX ) + 16 ];
@@ -5261,7 +5292,10 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
    if( leto_DataSendRecv( pConnection, szData, ulLen ) )
    {
       if( *( leto_firstchar( pConnection ) ) == 'T' )
+      {
+         leto_UseExists( pConnection, szTFileName, szIFileName );
          return HB_SUCCESS;
+      }
    }
 
    return HB_FAILURE;
@@ -5541,13 +5575,268 @@ static void leto_AutOpenSend( LETOCONNECTION * pConnection )
       LetoSet( pConnection, 1000 + HB_SET_AUTOPEN, hb_setGetAutOpen() ? "T" : "F" );
 }
 
+/* tell the server the settings that count for USE, if they differ; not waiting for an answer */
+static void leto_UseSetsSend( LETOCONNECTION * pConnection )
+{
+   /* SET AUTOPEN/ AUTORDER changed by plain Set(), or different in this thread */
+   leto_AutOpenSend( pConnection );
+   if( pConnection->iAutOrder != hb_setGetAutOrder() )
+   {
+      char szData[ 16 ];
+
+      eprintf( szData, "%d", hb_setGetAutOrder() );
+      LetoSet( pConnection, 1000 + HB_SET_AUTORDER, szData );
+   }
+}
+
+/* the request for USE, returns its length; *pfBagHint is set if it asks for the index bag too */
+static HB_ULONG leto_UseRequest( LETOCONNECTION * pConnection, char * szData, const char * szFile, const char * szAlias,
+                                 HB_BOOL fShared, HB_BOOL fReadOnly, const char * szCdp, const char * szDriver,
+                                 unsigned int uiArea, HB_BOOL fMemIO, HB_BOOL * pfBagHint )
+{
+   HB_ULONG ulLen = eprintf( szData, "%c;%s;%s;%c%c;%s;%s;%d;%s;", LETOCMD_open, szFile, szAlias,
+                             ( fShared ) ? 'T' : 'F', ( fReadOnly ) ? 'T' : 'F',
+                             szCdp, szDriver, uiArea, hb_setGetDateFormat() );
+
+   ulLen += eprintf( szData + ulLen, "%c%c;", pConnection->fBottomPrefetch ? 'B' : 'D', hb_setGetDeleted() ? '1' : '0' );
+   *pfBagHint = pConnection->fOpenBag && pConnection->szBagExt[ 0 ] && pConnection->uiBagMiss < 3 &&
+                fShared && ! fMemIO && ! pConnection->fTransActive && ! hb_setGetAutOpen() &&
+                pConnection->iBufRefreshTime >= 0;
+   if( *pfBagHint )
+      ulLen += eprintf( szData + ulLen, "I%s;", pConnection->szBagExt );
+
+   return ulLen;
+}
+
+/* dbExists() opens the table for the USE that follows.
+   An application often looks for a table before it opens it:
+      IF dbExists( "t.dbf" ) ; USE t ... ; ENDIF
+   and each of both is a request. With LETOF_EXISTSUSE() the client notes for
+   each table how the USE looked which directly followed its dbExists(). The next
+   dbExists() of this table names that USE to the server. If the table is there,
+   the server opens it as for USE and adds that answer, marked with 'U', to the
+   one for dbExists(). The USE is answered from it, only while all of these hold:
+   - no request went to the server on this connection since dbExists() was
+     answered, so the server has the table open: nothing is assumed,
+   - USE would send the very same request: same table, alias, shared, readonly,
+     codepage, driver, SET DATE FORMAT and SET DELETED,
+   - no transaction is active,
+   - less than RDDI_BUFREFRESHTIME passed, but at most 1 second.
+   Else the table is closed at the server before the next request is sent, and
+   this dbExists() asks for no USE until one directly followed it again. If the
+   server can not open the table, nothing is added: USE asks as before, and gets
+   the same NetErr() or error at the same place.
+   Only for shared USE, and not for an alias already used in this thread.
+   OFF by default: LETOF_EXISTSUSE(), or environment LETO_EXISTS_USE=1. */
+static void leto_UseForget( LETOUSE * pUse )
+{
+   if( pUse->szExists )
+      hb_xfree( pUse->szExists );
+   if( pUse->szFile )
+      hb_xfree( pUse->szFile );
+   if( pUse->szCdp )
+      hb_xfree( pUse->szCdp );
+   memset( pUse, 0, sizeof( LETOUSE ) );
+}
+
+/* free the answer for a USE; the table is still open at the server */
+static void leto_UseAnswerFree( LETOCONNECTION * pConnection )
+{
+   if( pConnection->pUseAnswer )
+   {
+      hb_xfree( pConnection->pUseAnswer );
+      pConnection->pUseAnswer = NULL;
+   }
+   if( pConnection->szUseRequest )
+   {
+      hb_xfree( pConnection->szUseRequest );
+      pConnection->szUseRequest = NULL;
+   }
+}
+
+/* the connection is closed */
+static void leto_UseFree( LETOCONNECTION * pConnection )
+{
+   leto_UseAnswerFree( pConnection );
+   if( pConnection->szExists )
+   {
+      hb_xfree( pConnection->szExists );
+      pConnection->szExists = NULL;
+   }
+   if( pConnection->pUses )
+   {
+      while( pConnection->uiUses )
+         leto_UseForget( pConnection->pUses + --pConnection->uiUses );
+      hb_xfree( pConnection->pUses );
+      pConnection->pUses = NULL;
+   }
+}
+
+/* another request than the expected USE is about to be sent: close the table first.
+   HB_FALSE if the connection is lost, or for a delayed error of an earlier request */
+static HB_BOOL leto_UseRelease( LETOCONNECTION * pConnection )
+{
+   char          szData[ 32 ];
+   unsigned long ulLen = eprintf( szData, "%c;%lu;", LETOCMD_close, strtoul( pConnection->pUseAnswer + 1, NULL, 10 ) );
+
+   leto_UseAnswerFree( pConnection );  /* first, as sending looks for it */
+   leto_UseForget( pConnection->pUses + pConnection->uiUse );
+   return leto_SendRecv2( pConnection, szData, ulLen, 1021 ) != 0;
+}
+
+/* the USE expected after this dbExists(), or NULL */
+const LETOUSE * LetoUseFind( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName )
+{
+   HB_USHORT ui;
+
+   if( pConnection->fExistsUse && pConnection->uiServerMode >= 3 && ! pConnection->fTransActive &&
+       pConnection->iBufRefreshTime >= 0 && szTFileName && ! ( szIFileName && *szIFileName ) )
+   {
+      for( ui = 0; ui < pConnection->uiUses; ui++ )
+      {
+         if( pConnection->pUses[ ui ].szExists && ! strcmp( pConnection->pUses[ ui ].szExists, szTFileName ) )
+            return pConnection->pUses + ui;
+      }
+   }
+   return NULL;
+}
+
+/* dbExists() which lets the server open the table too, in workarea uiArea with szAlias */
+HB_ERRCODE LetoDbExistsUse( LETOCONNECTION * pConnection, const char * szTFileName, const LETOUSE * pUse,
+                            const char * szAlias, unsigned int uiArea )
+{
+   char         szRequest[ LETO_USEREQUEST_MAX ];
+   char         szData[ HB_PATH_MAX + 16 + LETO_USEREQUEST_MAX ];
+   HB_USHORT    uiUse = ( HB_USHORT ) ( pUse - pConnection->pUses );
+   HB_BOOL      fBagHint;
+   HB_ULONG     ulLen;
+   long         lRecv;
+   const char * ptr;
+
+   leto_UseSetsSend( pConnection );
+   leto_BagForget( pConnection );
+   leto_UseRequest( pConnection, szRequest, pUse->szFile, szAlias, HB_TRUE, pUse->fReadonly, pUse->szCdp,
+                    pConnection->szDriver, uiArea, HB_FALSE, &fBagHint );
+   ulLen = eprintf( szData, "%c;%s;;U%s", LETOCMD_exists, szTFileName, szRequest + 2 );
+   lRecv = leto_DataSendRecv( pConnection, szData, ulLen );
+   if( lRecv <= 0 || *( leto_firstchar( pConnection ) ) != 'T' )
+      return HB_FAILURE;
+
+   leto_UseExists( pConnection, szTFileName, NULL );
+   ptr = pConnection->szBuffer + 5;
+   if( lRecv > 9 && *ptr == 'U' )
+   {
+      ulLen = HB_GET_LE_UINT24( ( const HB_BYTE * ) ptr + 1 );
+      ptr += 4;
+      if( ulLen + 9 == ( HB_ULONG ) lRecv && *ptr == '+' )
+      {
+         pConnection->pUseAnswer = ( char * ) hb_xgrab( ulLen + 1 );
+         memcpy( pConnection->pUseAnswer, ptr, ulLen );
+         pConnection->pUseAnswer[ ulLen ] = '\0';
+         pConnection->ulUseLen = ulLen;
+         pConnection->ulUseSend = pConnection->ulSendCount;
+         pConnection->llUseTime = leto_MilliSec();
+         pConnection->szUseRequest = hb_strdup( szRequest );
+         pConnection->uiUse = uiUse;
+         pConnection->uiUseArea = ( HB_USHORT ) uiArea;
+         leto_strncpy( pConnection->szUseAlias, szAlias, HB_RDD_MAX_ALIAS_LEN );
+      }
+   }
+   return HB_SUCCESS;
+}
+
+/* HB_TRUE if a USE with this alias is expected: gives the workarea and alias it has at the server */
+HB_BOOL LetoUseArea( LETOCONNECTION * pConnection, const char * szAlias, HB_USHORT * puiArea, char * szSendAlias )
+{
+   if( ! pConnection->pUseAnswer || leto_stricmp( pConnection->pUses[ pConnection->uiUse ].szAlias, szAlias ) )
+      return HB_FALSE;
+   *puiArea = pConnection->uiUseArea;
+   strcpy( szSendAlias, pConnection->szUseAlias );
+   return HB_TRUE;
+}
+
+/* USE: if the server has done just this request with dbExists(), put the answer into
+   the connection buffer as if it was received now, and return its length, else 0 */
+static long leto_UseTake( LETOCONNECTION * pConnection, const char * szRequest )
+{
+   int iRefresh = pConnection->iBufRefreshTime;
+
+   if( ! pConnection->pUseAnswer || pConnection->ulUseSend != pConnection->ulSendCount ||
+       pConnection->fTransActive || iRefresh < 0 ||
+       ( int ) leto_MilliDiff( pConnection->llUseTime ) >= ( iRefresh > 0 && iRefresh < 1000 ? iRefresh : 1000 ) ||
+       strcmp( pConnection->szUseRequest, szRequest ) )
+      return 0;
+
+   /* nothing is to come: readable means that the connection is lost, then USE must fail */
+   if( hb_socketSelectRead( pConnection->hSocket, 0 ) != 0 )
+      return 0;
+
+   if( pConnection->ulUseLen > pConnection->ulBufferLen )
+   {
+      pConnection->ulBufferLen = pConnection->ulUseLen;
+      pConnection->szBuffer = ( char * ) hb_xrealloc( pConnection->szBuffer, pConnection->ulBufferLen + 1 );
+   }
+   memcpy( pConnection->szBuffer, pConnection->pUseAnswer, pConnection->ulUseLen + 1 );
+   pConnection->iError = 0;
+   leto_UseAnswerFree( pConnection );
+
+   return ( long ) pConnection->ulUseLen;
+}
+
+/* a USE was done directly after a dbExists(): note it, or that it can not be expected */
+void LetoUseLearn( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
+                   HB_BOOL fShared, HB_BOOL fReadonly, const char * szCdp )
+{
+   LETOUSE * pUse = NULL;
+   HB_USHORT ui;
+
+   if( ! pConnection->szExists )
+      return;
+
+   if( pConnection->pUses == NULL )
+      pConnection->pUses = ( LETOUSE * ) hb_xgrabz( sizeof( LETOUSE ) * LETO_USE_MAX );
+   for( ui = 0; ui < pConnection->uiUses && ! pUse; ui++ )
+   {
+      if( pConnection->pUses[ ui ].szExists && ! strcmp( pConnection->pUses[ ui ].szExists, pConnection->szExists ) )
+         pUse = pConnection->pUses + ui;
+   }
+
+   if( ! fShared || strstr( szFile, "mem:" ) != NULL )
+   {
+      if( pUse )
+         leto_UseForget( pUse );
+      return;
+   }
+   if( pUse && pUse->fReadonly == fReadonly && ! strcmp( pUse->szFile, szFile ) &&
+       ! strcmp( pUse->szCdp, szCdp ) && ! strcmp( pUse->szAlias, szAlias ) )
+      return;
+
+   if( ! pUse )
+   {
+      if( pConnection->uiUses < LETO_USE_MAX )
+         pUse = pConnection->pUses + pConnection->uiUses++;
+      else
+      {
+         pUse = pConnection->pUses + pConnection->uiUseNext;
+         pConnection->uiUseNext = ( pConnection->uiUseNext + 1 ) % LETO_USE_MAX;
+      }
+   }
+   leto_UseForget( pUse );
+   pUse->szExists = hb_strdup( pConnection->szExists );
+   pUse->szFile = hb_strdup( szFile );
+   pUse->szCdp = hb_strdup( szCdp );
+   leto_strncpy( pUse->szAlias, szAlias, HB_RDD_MAX_ALIAS_LEN );
+   pUse->fReadonly = fReadonly;
+}
+
 LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,
                                        HB_BOOL fShared, HB_BOOL fReadOnly, const char * szCdp, unsigned int uiArea )
 {
    LETOCONNECTION * pCallerConn = pConnection;
    HB_BOOL      fMemIO = strstr( szFile, "mem:" ) != NULL;
-   char         szData[ HB_PATH_MAX + HB_RDD_MAX_ALIAS_LEN + HB_RDD_MAX_DRIVERNAME_LEN + HB_MAX_FILE_EXT + 32 ];
+   char         szData[ LETO_USEREQUEST_MAX ];
    HB_BOOL      fBagHint;
+   HB_U64       llUseTime = 0;
    const char * ptr;
    char *       ptrTmp;
    LETOTABLE *  pTable;
@@ -5607,25 +5896,13 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    }
 #endif
 
-   /* SET AUTOPEN/ AUTORDER changed by plain Set(), or different in this thread; not waiting for an answer */
-   leto_AutOpenSend( pConnection );
-   if( pConnection->iAutOrder != hb_setGetAutOrder() )
-   {
-      eprintf( szData, "%d", hb_setGetAutOrder() );
-      LetoSet( pConnection, 1000 + HB_SET_AUTORDER, szData );
-   }
-
-   ulLen = eprintf( szData, "%c;%s;%s;%c%c;%s;%s;%d;%s;", LETOCMD_open, szFile, szAlias,
-                    ( fShared ) ? 'T' : 'F', ( fReadOnly ) ? 'T' : 'F',
-                    szCdp, pCallerConn->szDriver, uiArea, hb_setGetDateFormat() );
-   ulLen += eprintf( szData + ulLen, "%c%c;", pConnection->fBottomPrefetch ? 'B' : 'D', hb_setGetDeleted() ? '1' : '0' );
+   leto_UseSetsSend( pConnection );
    leto_BagForget( pConnection );
-   fBagHint = pConnection->fOpenBag && pConnection->szBagExt[ 0 ] && pConnection->uiBagMiss < 3 &&
-              fShared && ! fMemIO && ! pConnection->fTransActive && ! hb_setGetAutOpen() &&
-              pConnection->iBufRefreshTime >= 0;
-   if( fBagHint )
-      ulLen += eprintf( szData + ulLen, "I%s;", pConnection->szBagExt );
-   if( ( ulRecv = leto_DataSendRecv( pConnection, szData, ulLen ) ) == 0 )
+   ulLen = leto_UseRequest( pConnection, szData, szFile, szAlias, fShared, fReadOnly, szCdp,
+                            pCallerConn->szDriver, uiArea, fMemIO, &fBagHint );
+   if( ( ulRecv = leto_UseTake( pConnection, szData ) ) != 0 )  /* opened with dbExists() */
+      llUseTime = pConnection->llUseTime;
+   else if( ( ulRecv = leto_DataSendRecv( pConnection, szData, ulLen ) ) == 0 )
       return NULL;
 
    ptr = pConnection->szBuffer;
@@ -5691,6 +5968,8 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
       leto_TopKeep( pConnection, pTable );
    if( pConnection->fOpenBag )
       leto_BagKeep( pConnection, pTable, szFile, ptr, ( unsigned long ) ulRecv, fBagHint );
+   if( llUseTime )  /* the age of these counts from the answer for dbExists() */
+      pTable->llCentiSec = pTable->llBottomTime = pTable->llTopTime = pConnection->llBagTime = llUseTime;
 
    return pTable;
 }

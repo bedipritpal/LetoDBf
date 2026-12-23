@@ -167,6 +167,17 @@ typedef struct _LETODEFER
    HB_BOOL           fOrder;               /* change the active order to szTag */
 } LETODEFER;
 
+#define LETO_USE_MAX  64
+
+typedef struct _LETOUSE                    /* a USE that followed the dbExists() of its table */
+{
+   char *            szExists;             /* table name as given to dbExists(), NULL = not used */
+   char *            szFile;               /* table name as given to USE */
+   char *            szCdp;
+   char              szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];  /* alias in the application */
+   HB_BOOL           fReadonly;
+} LETOUSE;
+
 typedef struct _LETOTABLE
 {
    unsigned long     hTable;            /* workarea */
@@ -375,6 +386,20 @@ typedef struct _LETOCONNECTION_
    unsigned long     ulBagRecNo;           /* record of the table after USE */
    char *            pBagAnswer;           /* answer for OrdListAdd() that came with USE */
    HB_ULONG          ulBagLen;
+   HB_BOOL           fExistsUse;           /* let dbExists() open the table for a USE that follows */
+   LETOUSE *         pUses;                /* USEs that followed a dbExists() of their table, */
+   HB_USHORT         uiUses;               /* used elements, */
+   HB_USHORT         uiUseNext;            /* and the one to replace next */
+   char *            szExists;             /* last dbExists(): table name as sent, if it is there */
+   HB_ULONG          ulExistsSend;         /* and connection request count when it was answered */
+   char *            pUseAnswer;           /* answer for USE() that came with dbExists() */
+   HB_ULONG          ulUseLen;
+   HB_ULONG          ulUseSend;            /* connection request count when it was answered */
+   HB_U64            llUseTime;            /* when it was answered */
+   char *            szUseRequest;         /* the request of USE it is the answer for */
+   HB_USHORT         uiUse;                /* its element in pUses */
+   HB_USHORT         uiUseArea;            /* workarea and alias it got at the server */
+   char              szUseAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
 } LETOCONNECTION;                          /* 408 */
 
 
@@ -409,6 +434,10 @@ extern HB_EXPORT HB_ERRCODE LetoDbDrop( LETOCONNECTION * pConnection, const char
 extern HB_EXPORT HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
 extern HB_EXPORT LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, const char * szFields, unsigned int uiArea, const char * szCdpage, HB_BOOL fTemporary );
 extern HB_EXPORT LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, int iShared, int iReadOnly, const char * szCdp, unsigned int uiArea );
+extern HB_EXPORT const LETOUSE * LetoUseFind( LETOCONNECTION * pConnection, const char * szTFileName, const char * szIFileName );
+extern HB_EXPORT HB_ERRCODE LetoDbExistsUse( LETOCONNECTION * pConnection, const char * szTFileName, const LETOUSE * pUse, const char * szAlias, unsigned int uiArea );
+extern HB_EXPORT HB_BOOL LetoUseArea( LETOCONNECTION * pConnection, const char * szAlias, HB_USHORT * puiArea, char * szSendAlias );
+extern HB_EXPORT void LetoUseLearn( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias, HB_BOOL fShared, HB_BOOL fReadonly, const char * szCdp );
 extern HB_EXPORT const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned long * ulLen );
 extern HB_EXPORT HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount );
 extern HB_EXPORT HB_ERRCODE LetoDbHot( LETOTABLE * pTable );

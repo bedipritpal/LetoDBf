@@ -26,6 +26,7 @@ PROCEDURE Main( cHost, cPort )
       { "dbSeek", {|| dbSeek( 150 ) } }, ;
       { "dbExists", {|| dbExists( "lostconn.dbf" ) } }, ;
       { "dbUseArea", {|| dbUseArea( .T., "LETO", "lostconn.dbf", "LOST2", .T. ) } }, ;
+      { "USE known", {|| dbUseArea( .T., "LETO", "lostconn.dbf", "LOST2", .T. ) } }, ;
       { "ordListAdd", {|| ordListAdd( "lostconn.cdx" ) } }, ;
       { "dbAppend", {|| dbAppend() } }, ;
       { "dbRLock", {|| dbRLock( 5 ) } }, ;
@@ -92,6 +93,14 @@ STATIC FUNCTION TestLost( cName, bTest, cHost, nServerPort, nPort )
          ordListAdd( "lostconn.cdx" )
       ENDIF
       dbGoto( 20 )
+      IF cName == "USE known"
+         /* dbExists() has already opened the table for the USE that follows */
+         LETOF_ExistsUse( .T. )
+         dbExists( "lostconn.dbf" )
+         dbUseArea( .T., "LETO", "lostconn.dbf", "LOST2", .T. )
+         dbCloseArea()
+         dbExists( "lostconn.dbf" )
+      ENDIF
 
       s_lStop := .T.
       hb_threadJoin( pThread )
@@ -102,6 +111,7 @@ STATIC FUNCTION TestLost( cName, bTest, cHost, nServerPort, nPort )
          nError := oError:subCode
       END SEQUENCE
 
+      LETOF_ExistsUse( .F. )
       ? PadR( cName, 12 ), iif( nError == 1000, "ok", "FAILED, error " + hb_ntos( nError ) )
 
       /* a table of a lost connection can not be closed */
