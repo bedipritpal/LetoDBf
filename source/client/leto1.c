@@ -1684,6 +1684,7 @@ static HB_ERRCODE letoPutValue( LETOAREAP pArea, HB_USHORT uiIndex, PHB_ITEM pIt
          break;
 
       case HB_FT_INTEGER:
+      case HB_FT_CURRENCY:
       case HB_FT_AUTOINC:
          if( HB_IS_NUMBER( pItem ) )
          {

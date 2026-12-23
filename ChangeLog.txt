@@ -4,6 +4,13 @@
 
 2026-12-23  Pritpal Bedi
   * source/client/leto1.c
+  + tests/test_currency.prg
+    ! a value can be assigned to a currency field ( type Y ), as in DBFCDX
+      since Harbour 2026-12-22 06:51 UTC+0100. Before error 1020 was raised.
+      Client and server must both be built with that Harbour or newer: an
+      older DBFCDX at the server refuses the value when the record is written.
+
+  * source/client/leto1.c
   + tests/test_lost_connection.prg
     ! after a lost connection error 1000 is raised at the first call which
       needs the server. Before many calls failed without any error, among them
