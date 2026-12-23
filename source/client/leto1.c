@@ -7213,10 +7213,19 @@ static HB_ERRCODE w_letoOrderDestroy( AREAP area, LPDBORDERINFO param )
    return r;
 }
 
+/* answered from the list of orders: a deferred DbGoto() can still wait */
+static HB_BOOL leto_OrderInfoLocal( HB_USHORT uiIndex )
+{
+   return uiIndex == DBOI_NUMBER || uiIndex == DBOI_NAME || uiIndex == DBOI_BAGNAME || uiIndex == DBOI_FULLPATH ||
+          uiIndex == DBOI_EXPRESSION || uiIndex == DBOI_BAGEXT || uiIndex == DBOI_KEYTYPE || uiIndex == DBOI_KEYSIZE;
+}
+
 static HB_ERRCODE w_letoOrderInfo( AREAP area, HB_USHORT index, LPDBORDERINFO param )
 {
    HB_ERRCODE r;
-   leto_LockArea( area );
+   leto_LockAreaMove( area );
+   if( ! leto_OrderInfoLocal( index ) )
+      leto_GoForce( area );
    r = letoOrderInfo( ( LETOAREAP ) area, index, param );
    leto_TraceRdd( "letoOrderInfo", index, r, param->itmResult );
    if( leto_mtxUnlockArea() && r == HB_SUCCESS ) r = HB_FAILURE;
