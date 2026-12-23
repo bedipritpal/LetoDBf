@@ -125,6 +125,8 @@ typedef struct _LETOTAGEXTRAINFO
    PHB_ITEM   pKeyItem;
    PHB_ITEM   pTopScope;
    PHB_ITEM   pBottomScope;
+   PHB_ITEM   pTopScopeValue;
+   PHB_ITEM   pBottomScopeValue;
    HB_USHORT  uiFCount;                /* index fields count */
    HB_USHORT * puiFields;               /* index fields array */
 
@@ -170,6 +172,10 @@ typedef struct _LETODEFER
 typedef struct _LETOTABLE
 {
    unsigned long     hTable;            /* workarea */
+   HB_U64            ullTableIdentity;  /* optional server identity */
+   HB_BOOL           fTransOverlay;     /* record buffer includes transaction data */
+   HB_U64            ullOverlayEpoch;
+   HB_U64            ullOverlayRevision;
    unsigned int      uiDriver;          /* 0 for CDX, 1 for NTX */
    char              szDriver[ HB_RDD_MAX_DRIVERNAME_LEN + 1 ];
    char              szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
@@ -242,6 +248,7 @@ typedef struct
 {
    HB_ULONG          hTable;
    HB_ULONG          ulRecNo;
+   HB_U64            ullTableIdentity;
 } TRANSACTLIST;
 
 typedef struct
@@ -249,6 +256,18 @@ typedef struct
    LETOTABLE *       pTable;
    HB_ULONG          ulRecNo;
 } TRANSACTWA;
+
+/* Pending appends on exclusively opened or file-locked tables have
+   stable physical record numbers until the transaction ends. */
+typedef struct _LETO_TX_APPEND_ROW
+{
+   HB_ULONG hTable;
+   HB_U64 ullTableIdentity;
+   HB_ULONG ulRecNo;
+   unsigned int uiRecordLen;
+   HB_BYTE * pRecord;
+   struct _LETO_TX_APPEND_ROW * pNext;
+} LETO_TX_APPEND_ROW;
 
 typedef struct _LETOSQLAREA
 {
@@ -308,6 +327,10 @@ typedef struct _LETOCONNECTION_
    PCDPSTRU          pCdpTable;
    HB_USHORT         uiBackupActive;       /* backup mode 2=active 1=wait 0=off*/
    HB_BOOL           fTransActive;         /* transaction active */
+   HB_BOOL           fTxGuard;              /* registered with server */
+   HB_ULONG          ulTransDepth;         /* matching BEGIN/COMMIT pairs */
+   HB_U64            ullTransEpoch;
+   HB_U64            ullTransRevision;
    void *            pTransOwner;          /* Harbour stack that began the transaction */
    LETOSQLAREA *     pSqlAreas;            /* temporary areas retained by SQL */
    HB_BOOL           fSqlRollbackOnly;
@@ -322,6 +345,7 @@ typedef struct _LETOCONNECTION_
    HB_ULONG          ulRecsInList;         /* count of filled pairs */
    TRANSACTLIST      pRecsNotList;         /* searched pair not to be in pairs */
    TRANSACTWA *      pTransAppend;         /* WA used for transaction append */
+   LETO_TX_APPEND_ROW * pLockedAppends;
    HB_USHORT         uiTransAppend;        /* count of WA for append */
    HB_USHORT         uiTransAppLen;        /* allocated for WA for append */
    HB_ULONG          ulTransLockErr;       /* temporary eperimental */
@@ -419,6 +443,9 @@ extern HB_EXPORT HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * 
 extern HB_EXPORT HB_ERRCODE LetoDbHot( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo );
 extern HB_EXPORT HB_BOOL LetoDbGoToDefer( LETOTABLE * pTable, unsigned long ulRecNo );
+extern void leto_FreeLockedAppends( LETOCONNECTION * pConnection );
+extern HB_BOOL leto_HasLockedAppends( LETOTABLE * pTable );
+extern HB_ERRCODE leto_SkipLockedAppends( LETOTABLE * pTable, HB_LONG lSkip );
 extern HB_EXPORT HB_ERRCODE LetoDbGoTop( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip );
@@ -527,6 +554,8 @@ extern HB_EXPORT HB_BYTE LetoDirExist( LETOCONNECTION * pConnection, const char 
 extern HB_EXPORT HB_BYTE LetoDirRemove( LETOCONNECTION * pConnection, const char * szFile );
 
 void leto_ParseRecord( LETOCONNECTION * pConnection, LETOTABLE * pTable, const char * szData );
+void leto_TableIdInit( LETOCONNECTION * pConnection, LETOTABLE * pTable );
+HB_ERRCODE leto_RefreshTransRecord( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 void leto_SetUpdated( LETOTABLE * pTable, HB_USHORT uiUpdated );
 const char * leto_ParseTagInfo( LETOTABLE * pTable, const char * pBuffer );
 void leto_AddKeyToBuf( char * szData, const char * szKey, unsigned int uiKeyLen, unsigned long * pulLen );

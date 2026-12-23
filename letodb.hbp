@@ -76,6 +76,8 @@ source/server/letoacc.c
 source/server/letovars.c
 source/server/letomutex.c
 source/server/letofunc.c
+source/server/letotxjournal.c
+source/server/letotxjournal_win.c
 # Enable with -env:LETO_SQLITE=yes (SQLite 3.31 or newer).
 {LETO_SQLITE}-cflag=-DLETO_SQLITE
 {LETO_SQLITE}-prgflag=-DLETO_SQLITE

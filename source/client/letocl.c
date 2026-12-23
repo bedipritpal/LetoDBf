@@ -50,6 +50,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "rddleto.h"
+#include "letotxid.h"
 
 #if defined( HB_OS_UNIX )
    #if defined( HB_OS_LINUX ) && ! defined( __USE_GNU )
@@ -3155,25 +3156,71 @@ static void leto_AddTransBuffer( LETOCONNECTION * pConnection, const char * pDat
    memcpy( pConnection->szTransBuffer + pConnection->ulTransDataLen, pData, ulLen );
    pConnection->ulTransDataLen += ulLen;
    pConnection->ulRecsInTrans++;
+   ++pConnection->ullTransRevision;
 }
 
-static HB_BOOL leto_SearchTransList( LETOCONNECTION * pConnection, HB_ULONG hTable, HB_ULONG ulRecNo )
+/* The server identity is scoped to this open table and connection. */
+void leto_TableIdInit( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   char request[ 64 ];
+   if( ! pConnection || ! pTable || pTable->ullTableIdentity )
+      return;
+   if( leto_DataSendRecv( pConnection, LETO_TXID_PROBE, sizeof( LETO_TXID_PROBE ) - 1 ) != sizeof( LETO_TXID_REPLY ) - 1 ||
+       memcmp( pConnection->szBuffer, LETO_TXID_REPLY, sizeof( LETO_TXID_REPLY ) - 1 ) )
+      return;
+   sprintf( request, "%c;%lu;%d;", LETOCMD_dbi, pTable->hTable, LETO_TXID_DBI );
+   if( leto_DataSendRecv( pConnection, request, 0 ) == 18 &&
+       pConnection->szBuffer[ 0 ] == '+' && pConnection->szBuffer[ 17 ] == ';' )
+   {
+      HB_U64 id = 0;
+      int i;
+      for( i = 1; i <= 16; ++i )
+      {
+         char c = pConnection->szBuffer[ i ];
+         if( c >= '0' && c <= '9' )
+            id = ( id << 4 ) | ( c - '0' );
+         else if( c >= 'a' && c <= 'f' )
+            id = ( id << 4 ) | ( c - 'a' + 10 );
+         else
+            return;
+      }
+      pTable->ullTableIdentity = id;
+      pConnection->pRecsNotList.ulRecNo = pConnection->pRecsNotList.hTable = 0;
+   }
+}
+
+static HB_BOOL leto_TransTableMatches( LETOCONNECTION * pConnection, LETOTABLE * pTable, HB_ULONG hTable )
+{
+   HB_ULONG i;
+   if( pTable->hTable == hTable )
+      return HB_TRUE;
+   if( pTable->ullTableIdentity )
+      for( i = 0; i < pConnection->ulRecsInList; ++i )
+         if( pConnection->pTransList[ i ].hTable == hTable &&
+             pConnection->pTransList[ i ].ullTableIdentity == pTable->ullTableIdentity )
+            return HB_TRUE;
+   return HB_FALSE;
+}
+
+static HB_BOOL leto_SearchTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable, HB_ULONG ulRecNo )
 {
    /* recently searched to be not in list */
    if( pConnection->pRecsNotList.ulRecNo != ulRecNo ||
-       pConnection->pRecsNotList.hTable != hTable )
+       pConnection->pRecsNotList.hTable != pTable->hTable )
    {
       HB_ULONG ul = 0;
 
       while( ul < pConnection->ulRecsInList )
       {
          if( pConnection->pTransList[ ul ].ulRecNo == ulRecNo &&
-             pConnection->pTransList[ ul ].hTable == hTable )
+             ( pConnection->pTransList[ ul ].hTable == pTable->hTable ||
+               ( pTable->ullTableIdentity &&
+                 pConnection->pTransList[ ul ].ullTableIdentity == pTable->ullTableIdentity ) ) )
             return HB_TRUE;
          ul++;
       }
       pConnection->pRecsNotList.ulRecNo = ulRecNo;
-      pConnection->pRecsNotList.hTable = hTable;
+      pConnection->pRecsNotList.hTable = pTable->hTable;
    }
 
    return HB_FALSE;
@@ -3181,7 +3228,13 @@ static HB_BOOL leto_SearchTransList( LETOCONNECTION * pConnection, HB_ULONG hTab
 
 static void leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable )
 {
-   if( ! leto_SearchTransList( pConnection, pTable->hTable, pTable->ulRecNo ) )
+   HB_ULONG i;
+   /* Keep each writing handle, even when another alias touched this row.
+      The wire log still refers to the handle that produced each operation. */
+   for( i = 0; i < pConnection->ulRecsInList; ++i )
+      if( pConnection->pTransList[ i ].hTable == pTable->hTable &&
+          pConnection->pTransList[ i ].ulRecNo == pTable->ulRecNo )
+         return;
    {
       if( ! pConnection->pTransList )
       {
@@ -3201,9 +3254,13 @@ static void leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable 
 
       pConnection->pTransList[ pConnection->ulRecsInList ].hTable = pTable->hTable;
       pConnection->pTransList[ pConnection->ulRecsInList ].ulRecNo = pTable->ulRecNo;
+      pConnection->pTransList[ pConnection->ulRecsInList ].ullTableIdentity = pTable->ullTableIdentity;
       pConnection->ulRecsInList++;
 
       pConnection->pRecsNotList.ulRecNo = pConnection->pRecsNotList.hTable = 0;
+      pTable->fTransOverlay = HB_TRUE;
+      pTable->ullOverlayEpoch = pConnection->ullTransEpoch;
+      pTable->ullOverlayRevision = 0;
    }
 }
 
@@ -3246,6 +3303,51 @@ static void leto_AddTransAppend( LETOCONNECTION * pConnection, LETOTABLE * pTabl
    }
 }
 
+static HB_BOOL leto_AppendRowMatches( LETO_TX_APPEND_ROW * pRow, LETOTABLE * pTable )
+{
+   return pRow->hTable == pTable->hTable ||
+          ( pTable->ullTableIdentity && pRow->ullTableIdentity == pTable->ullTableIdentity );
+}
+
+static LETO_TX_APPEND_ROW * leto_LockedAppendFind( LETOCONNECTION * pConnection,
+                                                       LETOTABLE * pTable, HB_ULONG ulRecNo )
+{
+   LETO_TX_APPEND_ROW * pRow;
+   if( pConnection->fTransActive )
+      for( pRow = pConnection->pLockedAppends; pRow; pRow = pRow->pNext )
+         if( pRow->ulRecNo == ulRecNo && leto_AppendRowMatches( pRow, pTable ) )
+            return pRow;
+   return NULL;
+}
+
+static HB_ULONG leto_LockedAppendLast( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   LETO_TX_APPEND_ROW * pRow;
+   HB_ULONG ulLast = 0;
+   if( pConnection->fTransActive )
+      for( pRow = pConnection->pLockedAppends; pRow; pRow = pRow->pNext )
+         if( leto_AppendRowMatches( pRow, pTable ) && pRow->ulRecNo > ulLast )
+            ulLast = pRow->ulRecNo;
+   return ulLast;
+}
+
+HB_BOOL leto_HasLockedAppends( LETOTABLE * pTable )
+{
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   return pConnection && leto_LockedAppendLast( pConnection, pTable ) != 0;
+}
+
+void leto_FreeLockedAppends( LETOCONNECTION * pConnection )
+{
+   while( pConnection->pLockedAppends )
+   {
+      LETO_TX_APPEND_ROW * pRow = pConnection->pLockedAppends;
+      pConnection->pLockedAppends = pRow->pNext;
+      hb_xfree( pRow->pRecord );
+      hb_xfree( pRow );
+   }
+}
+
 #if ! defined( __LETO_C_API__ )
 static void LetoDbFreeTagExtra( LETOTAGINFO * pTagInfo )
 {
@@ -3257,6 +3359,10 @@ static void LetoDbFreeTagExtra( LETOTAGINFO * pTagInfo )
       hb_itemRelease( pExtra->pTopScope );
    if( pExtra->pBottomScope )
       hb_itemRelease( pExtra->pBottomScope );
+   if( pExtra->pTopScopeValue )
+      hb_itemRelease( pExtra->pTopScopeValue );
+   if( pExtra->pBottomScopeValue )
+      hb_itemRelease( pExtra->pBottomScopeValue );
    if( pExtra->puiFields )
       hb_xfree( pExtra->puiFields );
    hb_xfree( pTagInfo->pExtra );
@@ -3496,6 +3602,190 @@ void leto_SetUpdated( LETOTABLE * pTable, HB_USHORT uiUpdated )
    memset( pTable->pFieldUpd, 0, pTable->uiFieldExtent * sizeof( HB_UCHAR ) );
 }
 
+HB_ERRCODE leto_RefreshTransRecord( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+{
+   if( pConnection && pTable && ! pTable->uiUpdated )
+   {
+      if( pTable->fTransOverlay &&
+          ( ! pConnection->fTransActive || pTable->ullOverlayEpoch != pConnection->ullTransEpoch ) )
+      {
+         /* Discard a cached transaction image after commit or rollback. */
+         pTable->fTransOverlay = HB_FALSE;
+         pTable->ptrBuf = NULL;  /* force a server read, even with a hot skip buffer */
+         if( LetoDbGoTo( pTable, pTable->ulRecNo ) != HB_SUCCESS )
+         {
+            pTable->fTransOverlay = HB_TRUE;
+            return HB_FAILURE;
+         }
+         return HB_SUCCESS;
+      }
+      if( pTable->fTransOverlay && pTable->ullOverlayRevision == pConnection->ullTransRevision )
+         return HB_SUCCESS;
+      /* Apply buffered updates in order, including updates made via another alias. */
+      if( pConnection->fTransActive && leto_SearchTransList( pConnection, pTable, pTable->ulRecNo ) )
+      {
+         char * ptr;
+         HB_ULONG  ulLen, ulIndex;
+         HB_UCHAR  uLenLen;
+         HB_USHORT uiSpace, uiLen;
+         char *    ptrPar;
+
+         pTable->fTransOverlay = HB_TRUE;
+         pTable->ullOverlayEpoch = pConnection->ullTransEpoch;
+         pTable->ullOverlayRevision = pConnection->ullTransRevision;
+         ptr = ( char * ) ( pConnection->szTransBuffer + pConnection->uiTBufOffset );
+         for( ulIndex = 0; ulIndex < pConnection->ulRecsInTrans; ulIndex++ )
+         {
+            if( ( uLenLen = ( ( ( HB_UCHAR ) *ptr ) & 0xFF ) ) < 10 )
+            {
+               ulLen = leto_b2n( ++ptr, uLenLen );
+               ptr += uLenLen;
+
+               /* first: check for update action in transaction buffer */
+               if( ptr[ 0 ] == LETOCMD_upd )
+               {
+                  /* second: verify the same WA */
+                  if( leto_TransTableMatches( pConnection, pTable, strtoul( ptr + 2, &ptrPar, 10 ) ) )
+                  {
+                     /* third: check for RecNo behind WA + ';' */
+                     if( strtoul( ++ptrPar, &ptrPar, 10 ) == pTable->ulRecNo )
+                     {
+                        LETOFIELD *  pField;
+                        HB_UCHAR     n255 = ( pTable->uiFieldExtent > 255 ? 2 : 1 );
+                        HB_USHORT    uiField;
+                        long         lUpd, l;
+                        char *       ptrRec;
+
+                        lUpd = strtol( ++ptrPar, &ptrPar, 10 );
+   #ifdef LETO_CLIENTLOG
+                        leto_clientlog( NULL, 0, "leto_ParseRecord transaction recno %lu WA %lu fields %ld", pTable->ulRecNo, pTable->hTable, lUpd );
+   #endif
+                        ptrPar++;
+                        if( *ptrPar == '1' )
+                        {
+                           pTable->fDeleted = HB_TRUE;
+                           pTable->pRecord[ 0 ] = '*';
+                        }
+                        else if( *ptrPar == '2' )
+                        {
+                           pTable->fDeleted = HB_FALSE;
+                           pTable->pRecord[ 0 ] = ' ';
+                        }
+                        ptrPar += 2;  /* followed by a ';' */
+
+                        for( l = 0; l < lUpd; l++ )
+                        {
+                           uiField = ( HB_USHORT ) leto_b2n( ptrPar, n255 );
+                           if( ! uiField || uiField > pTable->uiFieldExtent )
+                              break;  /* malicious data, ToDo: we shell leave a note */
+                           pField = pTable->pFields + --uiField;
+                           ptrPar += n255;
+
+                           ptrRec = ( char * ) pTable->pRecord + pTable->pFieldOffset[ uiField ];
+
+                           switch( pField->uiType )
+                           {
+                              case HB_FT_STRING:
+                                 if( pField->uiLen < 256 )
+                                 {
+                                    uiLen = ( ( HB_UCHAR ) *ptrPar ) & 0xFF;
+                                    ptrPar++;
+                                 }
+                                 else
+                                 {
+                                    uLenLen = ( ( HB_UCHAR ) *ptr ) & 0xFF;
+                                    uiLen = ( HB_USHORT ) leto_b2n( ptrPar, ( HB_UCHAR ) uLenLen );
+                                    ptrPar += uLenLen + 1;
+                                 }
+                                 memcpy( ptrRec, ptrPar, uiLen );
+                                 ptrPar += uiLen;
+                                 if( uiLen < pField->uiLen )
+                                    memset( ptrRec + uiLen, ' ', pField->uiLen - uiLen );
+                                 break;
+
+                              case HB_FT_LOGICAL:
+                                 *ptrRec = *ptrPar++;
+                                 break;
+
+                              case HB_FT_LONG:
+                              case HB_FT_FLOAT:
+                                 uiLen = ( ( HB_UCHAR ) *ptrPar ) & 0xFF;
+                                 ptrPar++;
+
+                                 if( ( uiSpace = ( pField->uiLen - uiLen ) ) > 0 )
+                                 {
+                                    memset( ptrRec, ' ', uiSpace );
+                                    ptrRec += uiSpace;
+                                 }
+                                 memcpy( ptrRec, ptrPar, uiLen );
+                                 ptrPar += uiLen;
+                                 break;
+
+                              case HB_FT_INTEGER:
+                              case HB_FT_CURRENCY:
+                              case HB_FT_DOUBLE:
+                              case HB_FT_CURDOUBLE:
+                              case HB_FT_TIME:
+                              case HB_FT_DATETIME:
+                              case HB_FT_MODTIME:
+                              case HB_FT_TIMESTAMP:
+                              case HB_FT_DATE:
+                              case HB_FT_AUTOINC:
+                              case HB_FT_ROWVER:
+                                 memcpy( ptrRec, ptrPar, pField->uiLen );
+                                 ptrPar += pField->uiLen;
+                                 break;
+
+                              case HB_FT_ANY:
+                                 if( pField->uiLen == 3 || pField->uiLen == 4 )
+                                 {
+                                    memcpy( ptrRec, ptrPar, pField->uiLen );
+                                    ptrPar += pField->uiLen;
+                                 }
+                                 else
+                                 {
+                                    *ptrRec++ = *ptrPar;
+                                    switch( *ptrPar++ )
+                                    {
+                                       case 'D':
+                                          memcpy( ptrRec, ptrPar, 8 );
+                                          ptrPar += 8;
+                                          break;
+
+                                       case 'L':
+                                          *ptrRec = *ptrPar++;
+                                          break;
+
+                                       case 'N':
+                                          uiLen = ( ( HB_UCHAR ) *ptr ) & 0xFF;
+                                          memset( ptrRec, ' ', pField->uiLen - uiLen );
+                                          memcpy( ptrRec + ( pField->uiLen - uiLen ), ptrPar, uiLen );
+                                          ptrPar += uiLen + 1;
+                                          break;
+
+                                       case 'C':
+                                          uiLen = ( HB_USHORT ) leto_b2n( ptr, 2 );
+                                          memcpy( ptrRec, ptrPar, uiLen + 2 );
+                                          ptrPar += uiLen + 2;
+                                          break;
+                                    }
+                                 }
+                                 break;
+                           }
+                        }
+                     }
+                  }
+               }
+               ptr += ulLen;
+            }
+            else
+               break;  /* malicious data, shell leave a note */
+         }
+      }
+   }
+   return HB_SUCCESS;
+}
+
 void leto_ParseRecord( LETOCONNECTION * pConnection, LETOTABLE * pTable, const char * szData )
 {
    const char * ptr = szData + 3;  /* after leading UINT24 */
@@ -3681,157 +3971,8 @@ void leto_ParseRecord( LETOCONNECTION * pConnection, LETOTABLE * pTable, const c
          pTable->pTagCurrent->ulKeyCount = 0;
    }
 
-   /* check if 'old' server data must be refreshed with buffered transaction data */
-   if( pConnection->fTransActive && leto_SearchTransList( pConnection, pTable->hTable, pTable->ulRecNo ) )
-   {
-      HB_ULONG  ulLen, ulIndex;
-      HB_UCHAR  uLenLen;
-      HB_USHORT uiSpace, uiLen;
-      char *    ptrPar;
-
-      ptr = ( char * ) ( pConnection->szTransBuffer + pConnection->uiTBufOffset );
-      for( ulIndex = 0; ulIndex < pConnection->ulRecsInTrans; ulIndex++ )
-      {
-         if( ( uLenLen = ( ( ( HB_UCHAR ) *ptr ) & 0xFF ) ) < 10 )
-         {
-            ulLen = leto_b2n( ++ptr, uLenLen );
-            ptr += uLenLen;
-
-            /* first: check for update action in transaction buffer */
-            if( ptr[ 0 ] == LETOCMD_upd )
-            {
-               /* second: verify the same WA */
-               if( strtoul( ptr + 2, &ptrPar, 10 ) == pTable->hTable )
-               {
-                  /* third: check for RecNo behind WA + ';' */
-                  if( strtoul( ++ptrPar, &ptrPar, 10 ) == pTable->ulRecNo )
-                  {
-                     LETOFIELD *  pField;
-                     HB_UCHAR     n255 = ( pTable->uiFieldExtent > 255 ? 2 : 1 );
-                     HB_USHORT    uiField;
-                     long         lUpd, l;
-                     char *       ptrRec;
-
-                     lUpd = strtol( ++ptrPar, &ptrPar, 10 );
-#ifdef LETO_CLIENTLOG
-                     leto_clientlog( NULL, 0, "leto_ParseRecord transaction recno %lu WA %lu fields %ld", pTable->ulRecNo, pTable->hTable, lUpd );
-#endif
-                     ptrPar++;
-                     if( *ptrPar == '1' )
-                        pTable->fDeleted = HB_TRUE;
-                     else if( *ptrPar == '2' )
-                        pTable->fDeleted = HB_FALSE;
-                     ptrPar += 2;  /* followed by a ';' */
-
-                     for( l = 0; l < lUpd; l++ )
-                     {
-                        uiField = ( HB_USHORT ) leto_b2n( ptrPar, n255 );
-                        if( ! uiField || uiField > pTable->uiFieldExtent )
-                           break;  /* malicious data, ToDo: we shell leave a note */
-                        pField = pTable->pFields + --uiField;
-                        ptrPar += n255;
-
-                        ptrRec = ( char * ) pTable->pRecord + pTable->pFieldOffset[ uiField ];
-
-                        switch( pField->uiType )
-                        {
-                           case HB_FT_STRING:
-                              if( pField->uiLen < 256 )
-                              {
-                                 uiLen = ( ( HB_UCHAR ) *ptrPar ) & 0xFF;
-                                 ptrPar++;
-                              }
-                              else
-                              {
-                                 uLenLen = ( ( HB_UCHAR ) *ptr ) & 0xFF;
-                                 uiLen = ( HB_USHORT ) leto_b2n( ptrPar, ( HB_UCHAR ) uLenLen );
-                                 ptrPar += uLenLen + 1;
-                              }
-                              memcpy( ptrRec, ptrPar, uiLen );
-                              ptrPar += uiLen;
-                              if( uiLen < pField->uiLen )
-                                 memset( ptrRec + uiLen, ' ', pField->uiLen - uiLen );
-                              break;
-
-                           case HB_FT_LOGICAL:
-                              *ptrRec = *ptrPar++;
-                              break;
-
-                           case HB_FT_LONG:
-                           case HB_FT_FLOAT:
-                              uiLen = ( ( HB_UCHAR ) *ptrPar ) & 0xFF;
-                              ptrPar++;
-
-                              if( ( uiSpace = ( pField->uiLen - uiLen ) ) > 0 )
-                              {
-                                 memset( ptrRec, ' ', uiSpace );
-                                 ptrRec += uiSpace;
-                              }
-                              memcpy( ptrRec, ptrPar, uiLen );
-                              ptrPar += uiLen;
-                              break;
-
-                           case HB_FT_INTEGER:
-                           case HB_FT_CURRENCY:
-                           case HB_FT_DOUBLE:
-                           case HB_FT_CURDOUBLE:
-                           case HB_FT_TIME:
-                           case HB_FT_DATETIME:
-                           case HB_FT_MODTIME:
-                           case HB_FT_TIMESTAMP:
-                           case HB_FT_DATE:
-                           case HB_FT_AUTOINC:
-                           case HB_FT_ROWVER:
-                              memcpy( ptrRec, ptrPar, pField->uiLen );
-                              ptrPar += pField->uiLen;
-                              break;
-
-                           case HB_FT_ANY:
-                              if( pField->uiLen == 3 || pField->uiLen == 4 )
-                              {
-                                 memcpy( ptrRec, ptrPar, pField->uiLen );
-                                 ptrPar += pField->uiLen;
-                              }
-                              else
-                              {
-                                 *ptrRec++ = *ptrPar;
-                                 switch( *ptrPar++ )
-                                 {
-                                    case 'D':
-                                       memcpy( ptrRec, ptrPar, 8 );
-                                       ptrPar += 8;
-                                       break;
-
-                                    case 'L':
-                                       *ptrRec = *ptrPar++;
-                                       break;
-
-                                    case 'N':
-                                       uiLen = ( ( HB_UCHAR ) *ptr ) & 0xFF;
-                                       memset( ptrRec, ' ', pField->uiLen - uiLen );
-                                       memcpy( ptrRec + ( pField->uiLen - uiLen ), ptrPar, uiLen );
-                                       ptrPar += uiLen + 1;
-                                       break;
-
-                                    case 'C':
-                                       uiLen = ( HB_USHORT ) leto_b2n( ptr, 2 );
-                                       memcpy( ptrRec, ptrPar, uiLen + 2 );
-                                       ptrPar += uiLen + 2;
-                                       break;
-                                 }
-                              }
-                              break;
-                        }
-                     }
-                  }
-               }
-            }
-            ptr += ulLen;
-         }
-         else
-            break;  /* malicious data, shell leave a note */
-      }
-   }
+   pTable->fTransOverlay = HB_FALSE;
+   leto_RefreshTransRecord( pConnection, pTable );
 }
 
 /* counterpart to leto_MemoInfo() at server */
@@ -4798,6 +4939,7 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
       hb_xfree( pConnection->pTransAppend );
       pConnection->pTransAppend = NULL;
    }
+   leto_FreeLockedAppends( pConnection );
 
    if( pConnection->pBufCrypt )
    {
@@ -5878,6 +6020,8 @@ const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned l
    char             szData[ 32 ];
    unsigned long    ulLen;
 
+   if( leto_RefreshTransRecord( pConnection, pTable ) != HB_SUCCESS )
+      return NULL;
    if( ! pTable->ulRecNo )
    {
       *ulLenMemo = 0;
@@ -5886,9 +6030,11 @@ const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned l
    if( ! uiIndex || ( ( HB_USHORT ) uiIndex ) > pTable->uiFieldExtent )
       return NULL;
 
-   if( pConnection->fTransActive && leto_SearchTransList( pConnection, pTable->hTable, pTable->ulRecNo ) )
+   if( pConnection->fTransActive && leto_SearchTransList( pConnection, pTable, pTable->ulRecNo ) )
    {
       HB_ULONG ulTransex;
+      const char * pResult = NULL;
+      unsigned long ulResultLen = 0;
       HB_UCHAR uLenLen;
       char *   ptr, * ptrPar;
 
@@ -5904,7 +6050,7 @@ const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned l
             if( ptr[ 0 ] == LETOCMD_memo )
             {
                /* second: verify the same WA */
-               if( strtoul( ptr + 2, &ptrPar, 10 ) == pTable->hTable )
+               if( leto_TransTableMatches( pConnection, pTable, strtoul( ptr + 2, &ptrPar, 10 ) ) )
                {
                   /* third: check for RecNo behind WA + ';p;' */
                   if( strtoul( ptrPar + 3, &ptrPar, 10 ) == pTable->ulRecNo )
@@ -5916,13 +6062,13 @@ const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned l
                         ptrPar++;
                         if( ( uLenLen = ( ( ( HB_UCHAR ) *ptrPar ) & 0xFF ) ) < 10 )
                         {
-                           *ulLenMemo = leto_b2n( ++ptrPar, uLenLen );
+                           ulResultLen = leto_b2n( ++ptrPar, uLenLen );
                            ptrPar += uLenLen;
 #ifdef LETO_CLIENTLOG
                            leto_clientlog( NULL, 0, "LetoDbGetMemo transaction recno %lu WA %lu field %ld len %lu",
-                                                    pTable->ulRecNo, pTable->hTable, uiIndex, *ulLenMemo );
+                                                    pTable->ulRecNo, pTable->hTable, uiIndex, ulResultLen );
 #endif
-                           return ptrPar;  /* found, sigh ... */
+                           pResult = ptrPar;  /* later writes supersede earlier ones */
                         }
                      }
                   }
@@ -5933,6 +6079,17 @@ const char * LetoDbGetMemo( LETOTABLE * pTable, unsigned int uiIndex, unsigned l
          else
             break;  /* malicious data, shell leave a note */
       }
+      if( pResult )
+      {
+         *ulLenMemo = ulResultLen;
+         return pResult;
+      }
+   }
+
+   if( leto_LockedAppendFind( pConnection, pTable, pTable->ulRecNo ) )
+   {
+      *ulLenMemo = 0;
+      return "";
    }
 
    ulLen = eprintf( szData, "%c;%lu;%c;%lu;%d;",
@@ -5958,6 +6115,9 @@ unsigned int LetoDbGetField( LETOTABLE * pTable, HB_USHORT uiIndex, char * szRet
          *ulLen = 0;
       return 1;
    }
+
+   if( leto_RefreshTransRecord( letoGetConnPool( pTable->uiConnection ), pTable ) != HB_SUCCESS )
+      return 1;
 
    pField = pTable->pFields + uiIndex - 1;
    if( pField->uiType == HB_FT_MEMO || pField->uiType == HB_FT_BLOB ||
@@ -6220,6 +6380,12 @@ HB_ERRCODE LetoDbRecCount( LETOTABLE * pTable, unsigned long * ulCount )
    else
       *ulCount = pTable->ulRecCount;
 
+   if( pConnection->fTransActive )
+   {
+      HB_ULONG ulLast = leto_LockedAppendLast( pConnection, pTable );
+      if( ulLast > *ulCount )
+         *ulCount = ulLast;
+   }
    return 0;
 }
 
@@ -6377,6 +6543,38 @@ static HB_BOOL leto_GoToBuffer( LETOCONNECTION * pConnection, LETOTABLE * pTable
 HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
 {
    LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   LETO_TX_APPEND_ROW * pRow = leto_LockedAppendFind( pConnection, pTable, ulRecNo );
+
+   if( pRow && pRow->uiRecordLen == pTable->uiRecordLen )
+   {
+      HB_USHORT ui;
+      HB_ERRCODE err;
+      memcpy( pTable->pRecord, pRow->pRecord, pTable->uiRecordLen );
+      pTable->ulRecNo = ulRecNo;
+      pTable->fBof = pTable->fEof = pTable->fFound = pTable->fDeleted = HB_FALSE;
+      pTable->ptrBuf = NULL;
+      pTable->fGoPending = HB_FALSE;
+      pTable->fTransOverlay = HB_FALSE;
+      err = leto_RefreshTransRecord( pConnection, pTable );
+      /* Memo payloads live in the transaction buffer. Restore the memo
+         presence bits so the RDD knows to request those payloads. */
+      for( ui = 0; err == HB_SUCCESS && ui < pTable->uiFieldExtent; ++ui )
+      {
+         LETOFIELD * pField = &pTable->pFields[ ui ];
+         if( pField->uiType == HB_FT_MEMO || pField->uiType == HB_FT_BLOB ||
+             pField->uiType == HB_FT_PICTURE || pField->uiType == HB_FT_OLE )
+         {
+            unsigned long ulLen = 0;
+            if( ! LetoDbGetMemo( pTable, ui + 1, &ulLen ) )
+               return HB_FAILURE;
+            if( pField->uiLen == 4 )
+               HB_PUT_LE_UINT32( pTable->pRecord + pTable->pFieldOffset[ ui ], ulLen ? 1 : 0 );
+            else
+               pTable->pRecord[ pTable->pFieldOffset[ ui ] + pField->uiLen - 1 ] = ulLen ? '1' : ' ';
+         }
+      }
+      return err;
+   }
 
    Leto_VarExprSync( pConnection, pTable->pFilterVar, HB_FALSE );
 
@@ -6395,6 +6593,12 @@ HB_ERRCODE LetoDbGoTo( LETOTABLE * pTable, unsigned long ulRecNo )
          pTable->llCentiSec = leto_MilliSec();
    }
 
+   if( pTable->fEof )
+   {
+      HB_ULONG ulLast = leto_LockedAppendLast( pConnection, pTable );
+      if( ulLast && pTable->ulRecNo <= ulLast )
+         pTable->ulRecNo = ulLast + 1;
+   }
    return 0;
 }
 
@@ -6478,6 +6682,51 @@ static void leto_DeferForget( LETOCONNECTION * pConnection, unsigned long hTable
          break;
       }
    }
+}
+
+/* Natural-order navigation for locked tables with pending appends.
+   The caller excludes active filters and orders. */
+HB_ERRCODE leto_SkipLockedAppends( LETOTABLE * pTable, HB_LONG lSkip )
+{
+   HB_ULONG ulCount, ulPos;
+   int iDirection = lSkip > 0 ? 1 : -1;
+   if( LetoDbRecCount( pTable, &ulCount ) != HB_SUCCESS )
+      return HB_FAILURE;
+   ulPos = pTable->fEof ? ulCount + 1 : pTable->ulRecNo;
+   while( lSkip )
+   {
+      if( iDirection > 0 )
+      {
+         if( ulPos > ulCount )
+            return HB_SUCCESS;
+         ++ulPos;
+      }
+      else
+      {
+         if( ulPos <= 1 )
+         {
+            if( ulCount && LetoDbGoTo( pTable, 1 ) != HB_SUCCESS )
+               return HB_FAILURE;
+            pTable->fBof = HB_TRUE;
+            return HB_SUCCESS;
+         }
+         --ulPos;
+      }
+      if( ulPos > ulCount )
+      {
+         if( LetoDbGoTo( pTable, 0 ) != HB_SUCCESS )
+            return HB_FAILURE;
+         pTable->ulRecNo = ulCount + 1;
+         pTable->fEof = HB_TRUE;
+         pTable->fBof = ulCount == 0;
+         return HB_SUCCESS;
+      }
+      if( LetoDbGoTo( pTable, ulPos ) != HB_SUCCESS )
+         return HB_FAILURE;
+      if( ! hb_setGetDeleted() || ! pTable->fDeleted )
+         lSkip -= iDirection;
+   }
+   return HB_SUCCESS;
 }
 
 HB_ERRCODE LetoDbGoBottom( LETOTABLE * pTable )
@@ -7141,12 +7390,67 @@ void leto_DelRecLock( LETOTABLE * pTable, HB_ULONG ulRecNo )
    }
 }
 
+#if ! defined( __LETO_C_API__ )
+/* 1 = reserved, 0 = unsupported server, -1 = reservation rejected. */
+static int leto_ReserveAppend( LETOCONNECTION * pConnection, LETOTABLE * pTable,
+                               HB_ULONG * pulRecNo )
+{
+   char request[ 48 ], * end;
+   HB_ULONG len, rec;
+   int n;
+   len = leto_DataSendRecv( pConnection, LETO_TXAPP_PROBE, sizeof( LETO_TXAPP_PROBE ) - 1 );
+   if( ! len )
+      return -1;
+   if( len != sizeof( LETO_TXAPP_REPLY ) - 1 ||
+       memcmp( pConnection->szBuffer, LETO_TXAPP_REPLY, len ) )
+      return 0;
+   n = sprintf( request, "%c;%lu;%d;", LETOCMD_dbi, pTable->hTable, LETO_TXAPP_DBI );
+   len = leto_DataSendRecv( pConnection, request, n );
+   if( len < 3 || pConnection->szBuffer[ 0 ] != '+' )
+      return -1;
+   rec = strtoul( pConnection->szBuffer + 1, &end, 10 );
+   if( ! rec || *end != ';' || rec > 0xffffffffUL )
+      return -1;
+   *pulRecNo = rec;
+   return 1;
+}
+#endif
+
 HB_ERRCODE LetoDbAppend( LETOTABLE * pTable, unsigned int fUnLockAll )
 {
    LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+#if ! defined( __LETO_C_API__ )
+   HB_ULONG ulReserved = 0;
+#endif
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
+#if ! defined( __LETO_C_API__ )
+   if( pConnection->fTransActive && pConnection->fTxGuard &&
+       pTable->fShared && ! pTable->fFLocked && ! pTable->fHaveAutoinc )
+   {
+      int status = leto_ReserveAppend( pConnection, pTable, &ulReserved );
+      if( status < 0 )
+      {
+         pConnection->iError = 201;
+         /* The server may have granted a reservation before a lost reply. */
+         pConnection->fSqlRollbackOnly = HB_TRUE;
+         return HB_FAILURE;
+      }
+      if( ulReserved && ! leto_LockedAppendLast( pConnection, pTable ) )
+         pTable->ulRecCount = ulReserved - 1;
+   }
+   /* A shared table with a caller-owned file lock has a stable physical
+      count. Refresh it under that lock before assigning the first append. */
+   if( pConnection->fTransActive && pTable->fShared && pTable->fFLocked &&
+       ! pTable->fHaveAutoinc && ! leto_LockedAppendLast( pConnection, pTable ) )
+   {
+      HB_ULONG ulCount;
+      pTable->ulRecCount = 0;
+      if( LetoDbRecCount( pTable, &ulCount ) != HB_SUCCESS )
+         return HB_FAILURE;
+   }
+#endif
    if( pConnection->fTransActive && fUnLockAll )
       fUnLockAll = HB_FALSE;  /* changed: leave! other locks */
    if( fUnLockAll )
@@ -7164,12 +7468,42 @@ HB_ERRCODE LetoDbAppend( LETOTABLE * pTable, unsigned int fUnLockAll )
    leto_SetBlankRecord( pTable );
    if( LetoDbPutRecord( pTable ) == HB_SUCCESS )
    {
+      /* Exclusive opens and caller-owned file locks protect the count
+         until commit. Autoincrement still requires the server response. */
+#if ! defined( __LETO_C_API__ )
+      if( pConnection->fTransActive && ( ! pTable->fShared || pTable->fFLocked || ulReserved ) &&
+          ! pTable->fHaveAutoinc )
+      {
+         LETO_TX_APPEND_ROW * pRow = ( LETO_TX_APPEND_ROW * ) hb_xgrab( sizeof( LETO_TX_APPEND_ROW ) );
+         HB_ULONG ulLast = leto_LockedAppendLast( pConnection, pTable );
+         --pTable->ulRecCount;  /* keep the cached server count unchanged */
+         if( ulLast < pTable->ulRecCount )
+            ulLast = pTable->ulRecCount;
+         pRow->hTable = pTable->hTable;
+         pRow->ullTableIdentity = pTable->ullTableIdentity;
+         pRow->ulRecNo = ulReserved ? ulReserved : ulLast + 1;
+         pRow->uiRecordLen = pTable->uiRecordLen;
+         pRow->pRecord = ( HB_BYTE * ) hb_xgrab( pTable->uiRecordLen );
+         memcpy( pRow->pRecord, pTable->pRecord, pTable->uiRecordLen );
+         pRow->pNext = pConnection->pLockedAppends;
+         pConnection->pLockedAppends = pRow;
+         pTable->ulRecNo = pRow->ulRecNo;
+         leto_AddTransList( pConnection, pTable );
+         if( ulReserved )
+         {
+            HB_USHORT ui;
+            for( ui = 0; ui < pConnection->uiTransAppend; ++ui )
+               if( pConnection->pTransAppend[ ui ].pTable == pTable )
+                  pConnection->pTransAppend[ ui ].ulRecNo = ulReserved;
+         }
+      }
+#endif
       if( ! pTable->fFLocked && pTable->fShared && ! pTable->fReadonly )
          pTable->fRecLocked = HB_TRUE;
       if( pTable->fAutoRefresh )
          pTable->llCentiSec = leto_MilliSec();
 
-      if( pTable->ulRecNo )  /* ! pConnection->fTransActive */
+      if( pTable->ulRecNo && ! leto_LockedAppendFind( pConnection, pTable, pTable->ulRecNo ) )
       {
          if( fUnLockAll )
             pTable->ulLocksMax = 0;
@@ -7179,6 +7513,10 @@ HB_ERRCODE LetoDbAppend( LETOTABLE * pTable, unsigned int fUnLockAll )
       return HB_SUCCESS;
    }
 
+#if ! defined( __LETO_C_API__ )
+   if( ulReserved )
+      pConnection->fSqlRollbackOnly = HB_TRUE;
+#endif
    return HB_FAILURE;
 }
 
@@ -7360,6 +7698,11 @@ HB_ERRCODE LetoDbOrderDestroy( LETOTABLE * pTable, const char * szTagName, const
    char          szData[ HB_PATH_MAX ];
    unsigned long ulLen;
 
+   if( pConnection->fTransActive )
+   {
+      pConnection->iError = 1;
+      return HB_FAILURE;
+   }
    if( ! szTagName || ! *szTagName )
       return HB_FAILURE;
    if( pTable->uiUpdated )

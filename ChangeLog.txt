@@ -225,6 +225,289 @@
       folders above the mask are still checked, and each matched name is
       checked again when it is opened.
 
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + source/client/leto1.c
+    Allow explicitly registered deterministic user functions in
+    transactional index expressions. Reject unregistered functions.
+  + tests/test_transaction_udf.prg
+  + tests/transaction_test_udf.prg
+  * tests/run_transaction_crash.py
+  * tests/run_transaction_crash_windows.py
+  * docs/transaction-recovery-design.md
+    Test registration, navigation and revocation with CDX and NTX.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    Enable transactional text navigation with matching UTF-8 codepages.
+    Require matching client and area codepages for index expressions.
+    Reject unsupported index navigation while transaction images exist.
+  * tests/test_transaction_appends.prg
+  + tests/test_transaction_utf8.prg
+  * tests/run_transaction_crash.py
+  * tests/run_transaction_crash_windows.py
+  * docs/transaction-recovery-design.md
+    Compare UTF8EX pending and committed field and expression indexes
+    in CDX and NTX tests.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    Use Harbour codepage comparisons for complex single-byte collations.
+    Evaluate supported deterministic field expressions in transactional
+    navigation, including nested numeric expressions.
+  * tests/test_transaction_appends.prg
+  + tests/test_transaction_collation.prg
+  * tests/run_transaction_crash.py
+  * tests/run_transaction_crash_windows.py
+  * docs/transaction-recovery-design.md
+    Validate Czech digraph ordering, prefixes, scopes and changed keys
+    with CDX and NTX. Document expression and codepage restrictions.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+  * include/letocl.h
+  * include/rddleto.h
+  * source/client/letocl.c
+    Support transactional navigation with compatible linguistic
+    codepages, field concatenation and selected field functions.
+    Apply local and optimized filters and index scopes to pending rows.
+  * tests/test_transaction_appends.prg
+  * tests/run_transaction_crash.py
+  * tests/run_transaction_crash_windows.py
+  * docs/transaction-recovery-design.md
+    Add NTX/CDX coverage for expressions, filters, scopes and PTISO.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    Merge pending character field keys for binary sorting with matching
+    codepages. Correct reverse navigation and select matching prefix
+    keys in index order.
+  * tests/test_transaction_appends.prg
+    Cover text prefix seeks, soft seeks, reverse navigation and
+    pending key changes for NTX and CDX.
+  * docs/transaction-recovery-design.md
+    Document character key restrictions.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * tests/test_transaction_appends.prg
+  * tests/run_transaction_crash.py
+  * tests/run_transaction_crash_windows.py
+    Validate pending numeric, date and logical field keys with NTX
+    and CDX, including soft seeks, descending navigation and key changes.
+  * docs/transaction-recovery-design.md
+    Record tested index navigation and its remaining limitations.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/server/letofunc.c
+  * source/server/letotxjournal_win.c
+    Include DBFNTX tables and their memo and open index files in
+    the server-managed physical transaction journal.
+  * tests/test_transaction_crash.prg
+  * tests/run_transaction_crash.py
+  * tests/run_transaction_crash_windows.py
+    Exercise DBFNTX/DBT recovery and committed data alongside DBFCDX.
+  * docs/transaction-recovery-design.md
+    Document NTX requirements and remaining visibility limitations.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + tests/test_external_lock_compat.prg
+  + tests/run_external_lock_compat.py
+    Probe DBFCDX and LETO record and file locks in both directions
+    with disposable tables and lock schemes 3, 4 and 5.
+  * docs/transaction-recovery-design.md
+    Record Linux and Windows results and external access limitations.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + source/server/letotxjournal_win.c
+  * source/server/letotxjournal.c
+  * source/server/leto_2.c
+  * source/server/letofunc.c
+  * include/letotxjournal.h
+  * letodb.hbp
+    Add the Windows NTFS transaction journal using Win32 file
+    synchronization and exclusive server ownership.
+  + tests/run_transaction_crash_windows.py
+    Exercise interrupted application and recovery, DBF, memo, CDX,
+    pending appends and concurrent clients on Windows.
+  * docs/transaction-recovery-design.md
+    Document Windows requirements and external access limitations.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + source/server/letotxjournal.c
+  + include/letotxjournal.h
+  * source/server/letofunc.c
+  * source/server/leto_2.c
+  * source/server/server.prg
+  * letodb.hbp
+    Add optional Linux physical undo journaling for server-managed DBFCDX
+    transactions. Synchronize snapshots and recover them before accepting
+    connections. Block startup on corrupt recovery data.
+    Enable with LETO_TX_RECOVERY=1, Share_Tables=0 and No_Save_WA=1.
+    Serialize transaction application against other requests in this mode.
+  * tests/run_transaction_crash.py
+  * tests/test_transaction_crash.prg
+    Test DBF, memo and CDX recovery after interrupted application and
+    recovery, including a corrupt snapshot.
+  * docs/transaction-recovery-design.md
+    Document configuration, ownership requirements and limitations.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * include/letotxid.h
+  * source/server/letofunc.c
+  * source/client/letocl.c
+    Reserve append record numbers on server-managed shared tables without
+    acquiring a file lock. Reject competing appends until the reservation
+    ends. Support pending memo writes and release reservations on disconnect.
+    External shared-file access and autoincrement fields remain unsupported
+    by reservations.
+  * tests/test_transaction_appends.prg
+  * tests/test_transaction_isolation.prg
+  * tests/run_transaction_isolation.py
+    Verify pending appends, rollback, reservation reuse and competing writers.
+  * docs/transaction-recovery-design.md
+    Document the supported configuration and remaining crash-recovery work.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + source/client/letocl.c
+  * source/client/leto1.c
+  * include/letocl.h
+    Support pending appends in shared tables when the caller already
+    owns a file lock. Refresh the physical count under the lock.
+  + tests/test_transaction_locked_appends.prg
+  * tests/test_transaction_isolation.prg
+  * tests/run_transaction_isolation.py
+    Verify file-locked appends with independent readers and writers.
+  * docs/transaction-recovery-design.md
+    Record the remaining limitations for unlocked shared tables.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + source/client/letocl.c
+  * source/client/leto1.c
+  * include/letocl.h
+    Keep pending appends visible on exclusively opened tables without
+    autoincrement fields. Support natural order and eligible field tags.
+    Reject unsupported filtered or indexed navigation while appends are pending.
+  + tests/test_transaction_exclusive_appends.prg
+    Verify record positioning, memo, index seek, commit and rollback.
+  * docs/transaction-recovery-design.md
+    Document the remaining shared-table and crash-recovery work.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + tests/run_transaction_crash.py
+  + tests/test_transaction_crash.prg
+    Add an isolated crash and restart acceptance test. It currently
+    fails because a write survives without a committed transaction.
+  * docs/transaction-recovery-design.md
+    Record the reproduction and current recovery limitation.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c
+    Recover pending VM breaks before attempting batch undo.
+  * tests/run_transaction_undo.py
+    Add a VM break injection mode and verify update and append undo.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + tests/test_transaction_undo_append.prg
+    Verify that a failed batch marks an appended record as deleted
+    without affecting existing records.
+  * tests/run_transaction_undo.py
+    Run both update and append undo regressions.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + tests/run_transaction_undo.py
+    Build a disposable server with a simulated write failure and run the
+    transaction undo regression on Linux.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c
+    Undo previously applied batch commands in reverse order on returned
+    RDD errors, using in-memory field and deletion state snapshots.
+    Check record locks before applying updates to shared tables.
+  + tests/test_transaction_undo.prg
+    Verify rollback against a disposable server with an injected failure.
+  * docs/transaction-recovery-design.md
+    Document the limits of in-memory undo. Crash recovery remains pending.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c
+    Validate transaction record references before applying a batch.
+    Stop processing and report failure when an RDD write or flush fails.
+    Earlier writes can remain applied until recovery is implemented.
+  * docs/transaction-recovery-design.md
+    Document the remaining partial-write limitation.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  + docs/transaction-recovery-design.md
+    Specify the remaining requirements for pending append visibility,
+    durable recovery and coordinated commit. These are not implemented.
+  + tests/test_transaction_appends.prg
+    Add an acceptance test for record numbers, aliases, CDX seeks and
+    memo visibility. The test currently fails before commit.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * include/letotxid.h
+  * include/letocl.h
+  * include/srvleto.h
+  * source/client/leto1.c
+  * source/server/letofunc.c
+    Register active client transactions with updated servers and
+    exclude PACK, ZAP, reindex and tag destruction during registration.
+    Release registration on completion or disconnect. The maintenance
+    exclusion currently applies to all tables on the server.
+  * tests/test_transaction_isolation.prg
+  + tests/test_transaction_guard_disconnect.prg
+  + tests/run_transaction_guard_disconnect.py
+  * docs/transaction-visibility.md
+    Test concurrent maintenance and abrupt client disconnect.
+    Document legacy client and external access limitations.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * include/letocl.h
+  * source/client/leto1.c
+    Support nested transaction pairs. Commit only at the outermost
+    level and roll back all levels on rollback.
+    Reject reindex and tag destruction while the client transaction
+    is active, consistent with existing PACK and ZAP guards.
+  * source/client/letocl.c
+    Guard tag destruction in the low-level client API.
+  + tests/test_transaction_rules.prg
+  * docs/transaction-visibility.md
+    Test and document nesting and maintenance restrictions.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    Extend transactional navigation of simple CDX field tags to date
+    and logical keys.
+  * tests/test_transaction_aliases.prg
+    Verify date and logical seeks and ordering before rollback.
+  * docs/transaction-visibility.md
+    Update the supported tag types.
+
+2026-12-22  Itamar Lins (itamarlins @ gmail.com)
+  * source/client/leto1.c
+    Merge buffered numeric field key changes with regular CDX entries
+    for exact and soft seeks, top, bottom and skip during transactions.
+    Support simple tags without conditions, scopes, filters or uniqueness.
+  * tests/test_transaction_aliases.prg
+    Test duplicate keys, bidirectional navigation and descending order.
+  * docs/transaction-visibility.md
+    Document the supported navigation and pending append limitations.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/leto1.c
+    Share buffered updates between LETO aliases of the same table.
+    Refresh cached record images after transaction completion.
+  * source/client/leto_sql.prg
+    Avoid server index lookups during transactions and reject SQL
+    reads when pending appends cannot be included in the result.
+  + tests/test_transaction_aliases.prg
+  + tests/test_transaction_isolation.prg
+  + tests/run_transaction_isolation.py
+  * docs/transaction-visibility.md
+    Document transaction visibility and remaining limitations.
+    Test isolation, commit and rollback with independent clients.
+
 2026-07-31  Itamar Lins (itamarlins @ gmail.com)
   + include/letotxid.h
   * include/srvleto.h

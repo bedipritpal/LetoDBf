@@ -1,0 +1,193 @@
+# Transações LETO com visibilidade e recuperação
+
+## Estado atual
+
+O cliente acumula operações até o commit. O servidor aplica o lote em
+`leto_Transaction()` em `source/server/letofunc.c`. Em tabelas abertas
+exclusivamente, sem autoincremento, o cliente pode determinar o número
+físico e manter a imagem das inserções até o commit. Há navegação natural
+e por tags de campo numérico, data ou lógico nas condições já suportadas
+pelo índice transacional. Filtros e outras ordens são recusados durante
+a navegação dessas inserções.
+
+O mesmo suporte funciona em tabelas compartilhadas quando a aplicação
+já mantém um `FLock()` sobre a tabela. O cliente consulta a contagem
+física sob esse lock antes da primeira inserção. Nenhum lock de arquivo
+adicional é adquirido automaticamente.
+
+Com `Share_Tables=0`, o servidor reserva números de registros para uma
+transação por tabela. Outros clientes podem ler os registros confirmados e
+atualizar registros existentes sob os locks usuais. Uma inserção concorrente
+na mesma tabela é recusada até o fim da reserva. O cliente não adquire
+`FLock()` automaticamente nesse modo. A reserva exige uma tabela sem
+autoincremento e um servidor com suporte ao protocolo. Com
+`Share_Tables=1`, outros programas podem alterar o arquivo diretamente,
+portanto a reserva não é oferecida e permanece o comportamento anterior.
+
+O teste `tests/test_transaction_appends.prg` cobre aliases, memo, busca,
+commit, rollback e reutilização da reserva. O teste de isolamento aceita
+`--reservations` para verificar que outro cliente não consome a reserva.
+O teste `tests/test_transaction_exclusive_appends.prg` cobre as inserções
+exclusivas, memo, reposicionamento, busca, commit e rollback.
+`tests/test_transaction_locked_appends.prg` cobre o caso com `FLock()`.
+O teste de isolamento aceita `--file-lock` para verificar dois clientes.
+
+O servidor valida referências e locks de registros existentes antes de
+aplicar o lote. Antes de alterar um registro, guarda em memória os valores
+dos campos envolvidos e o estado de exclusão. Em falhas retornadas pelo
+RDD durante a aplicação ou o flush, tenta desfazer os comandos na ordem
+inversa. Inserções já realizadas são marcadas como excluídas, sem truncar
+o arquivo. Falhas no próprio desfazimento são registradas no log.
+
+Sem o diário durável, esse desfazimento é limitado ao processo em execução.
+Uma queda pode deixar alterações aplicadas. O modo descrito abaixo
+adiciona recuperação física antes de aceitar conexões.
+
+## Recuperação física no Linux e Windows
+
+Configure `Share_Tables=0`, `No_Save_WA=1` e um `DataPath` absoluto
+dedicado ao servidor. Inicie o servidor com `LETO_TX_RECOVERY=1`.
+Os arquivos gerenciados não podem ser abertos ou alterados por outros
+programas, UDFs ou acesso direto. No Linux, o modo requer um sistema de
+arquivos local com `flock`, renomeação atômica e `fsync` de arquivos e
+diretórios. No Windows, requer um volume NTFS local. O servidor mantém
+um lock exclusivo no diretório no Linux e no arquivo reservado
+`.letodb-tx-lock` no Windows. No Windows, o diretório deve permitir
+criar esse arquivo, inclusive na inicialização sem recuperação.
+
+O diário cobre transações dos RDDs DBFCDX e DBFNTX. Antes de aplicar o lote,
+o servidor sincroniza cópias do DBF, memo e arquivos de índice abertos,
+com verificações de integridade. Durante a aplicação, outras requisições
+aguardam. As leituras normais continuam concorrentes fora dessa janela.
+Após sincronizar os arquivos alterados, o servidor publica a decisão de
+commit por renomeação do diário. Uma queda antes dessa decisão faz o
+servidor restaurar as cópias na próxima inicialização. A restauração pode
+ser reiniciada após outra queda.
+
+Se ocorrer uma falha de E/S após a publicação do diário, o servidor impede
+novas operações e exige reinício para recuperação. Preserve os arquivos
+`.letodb-tx-*` até concluir a recuperação. Se a integridade de uma cópia
+falhar, a inicialização é recusada. Não desative o modo para contornar isso.
+O cliente pode ficar sem confirmação se a conexão cair após o commit.
+
+O custo inclui copiar os arquivos envolvidos a cada commit e serializar
+os commits. Esse modo é opcional. No Windows, defina
+`LETO_TX_RECOVERY=1` no ambiente do processo antes de iniciar o servidor.
+Não há garantia de recuperação para tabelas compartilhadas externamente,
+outros RDDs ou operações fora de uma transação LETO. Não se deve inferir
+isolamento Read Committed completo para todas as formas de navegação CDX.
+Para DBFNTX, abra todos os índices usados com `SET INDEX TO` em cada área.
+Os testes de inserções pendentes validam chaves de campo numéricas, de data
+e lógicas em NTX e CDX. Para chaves numéricas, cobrem busca exata e
+aproximada, navegação nos dois sentidos, alteração de chave, commit e
+rollback. Chaves de texto usam a comparação da página de código Harbour da área,
+que deve coincidir com a página ativa do cliente. A comparação considera
+tabelas de ordenação, acentos e dígrafos conforme o RDD. Os testes cobrem
+PTISO, CS852 e UTF8EX, incluindo prefixos, escopos e navegação descendente.
+O teste UTF8EX compara campos e expressões com a navegação do índice
+confirmado, usando texto acentuado e caracteres japoneses.
+
+Expressões locais podem combinar campos, literais, operadores aritméticos
+e lógicos e funções determinísticas selecionadas, como `UPPER`, `DTOS`,
+`ABS`, `INT`, `LEFT` e `IIF`. Filtros e escopos também participam da
+navegação. O teste cobre concatenação e expressões numéricas aninhadas.
+
+Funções de usuário podem ser habilitadas explicitamente no cliente com
+`Leto_TransKeyFunction("MINHACHAVE")`. A função deve estar vinculada ao
+cliente e ao servidor, com a mesma implementação e configuração. Ela
+precisa ser determinística, sem efeitos colaterais e depender apenas dos
+argumentos. O retorno da função de registro é lógico. Para revogar, use
+`Leto_TransKeyFunction("MINHACHAVE", .F.)`. O registro vale para o processo
+do cliente. A equivalência do código e a pureza são responsabilidade da
+aplicação e não são verificadas automaticamente.
+
+Macros e referências a outras áreas permanecem sem suporte. Outras páginas
+UTF-8 e comparadores personalizados precisam de testes próprios. Ordens
+condicionais, únicas ou customizadas permanecem limitadas. Quando há
+alterações pendentes, a navegação por uma ordem sem suporte gera erro
+`EG_UNSUPPORTED` para evitar resultados incompletos. Não se deve
+presumir isolamento completo nesses casos. Para executar as suítes com
+páginas de código específicas, defina `LETO_TEST_PT=1`,
+`LETO_TEST_CS=1` e `LETO_TEST_UTF8=1`. Use `LETO_TEST_NTX=1` para NTX.
+A opção `LETO_TEST_UDF=1` vincula funções de teste ao cliente e ao servidor
+descartáveis e verifica registro e revogação.
+
+A proteção de manutenção registrada no servidor impede os comandos de
+manutenção suportados enquanto clientes atualizados mantêm transações
+abertas. Ela não fornece versões de registros nem recuperação de arquivos.
+
+## Requisitos para a implementação
+
+1. O servidor deve possuir a identidade e o estado de cada transação.
+   Associar operações e locks à conexão e às tabelas, inclusive quando uma
+   área é reaberta ou há mais de um alias para o mesmo arquivo.
+2. Para inserções, reservar o número físico sob o controle do servidor e
+   registrar a reserva antes de alterar o DBF. O escritor deve encontrar
+   suas próprias inserções por número, navegação e índice. Os demais
+   clientes devem enxergar EOF ao acessar diretamente uma reserva alheia.
+   Rollback não pode truncar o DBF se outros usuários já anexaram registros.
+3. Para atualizações, conservar a imagem confirmada e as chaves antigas
+   enquanto houver alterações pendentes. Todas as formas de leitura,
+   inclusive expressões, filtros, agregações e navegação CDX, devem aplicar
+   a mesma regra de visibilidade. Tags condicionais, únicas e customizadas
+   precisam de testes próprios.
+4. Registrar no log durável as informações necessárias à recuperação antes
+   de alterar DBF, memo ou índice. Registrar a decisão de commit e definir
+   a ordem de sincronização do log e dos arquivos. A recuperação precisa
+   ser idempotente, inclusive quando ocorre outra queda durante a recuperação.
+   Não presumir que repetir uma operação RDD corrige uma página de índice
+   parcialmente gravada. A estratégia de recuperação de índices e memos
+   deve ser validada para cada formato suportado.
+5. Coordenar a publicação da decisão entre todas as tabelas envolvidas.
+   Leituras iniciadas após a publicação devem observar o estado confirmado.
+   Reter os locks de escrita até a conclusão. Detectar resultado incerto
+   quando a conexão cai durante o commit.
+6. Executar recuperação exclusiva antes de aceitar conexões após uma
+   falha. Definir como tratar arquivos ausentes, alterações externas,
+   logs incompletos e falhas de E/S. Na dúvida, impedir a abertura dos
+   arquivos afetados e preservar o log para diagnóstico.
+
+## Validação necessária
+
+O teste de inserções deve passar com múltiplas inserções, reposicionamento,
+memórias de campo memo, aliases e rollback. Testar também leitores
+independentes, chaves alteradas, índices únicos, múltiplas tabelas e
+desconexão durante cada fase. Para recuperação, interromper um servidor
+descartável em pontos controlados de escrita, sincronização, publicação
+e recuperação. Verificar DBF, memo e todas as tags após cada reinício.
+
+Estas etapas incluem requisitos que permanecem pendentes para cobertura
+completa de todos os formatos e modos de acesso.
+
+O teste de aceitação Linux `tests/run_transaction_crash.py` agora simula
+quedas durante a aplicação e durante a recuperação, reiniciando o servidor
+sobre o mesmo DataPath temporário. Após compilar `rddleto.hbp`, execute
+`python3 tests/run_transaction_crash.py`. O teste verifica DBF, memo e CDX.
+No Windows, execute `python tests/run_transaction_crash_windows.py`
+em NTFS local após compilar `rddleto.hbp`. O teste também verifica
+interrupção da recuperação e concorrência entre clientes.
+
+Para validar DBFNTX/DBT, defina `LETO_TEST_NTX=1` no ambiente do teste
+de recuperação Linux ou Windows. O teste verifica os arquivos criados,
+a recuperação após falhas e os dados e índices após um commit.
+
+## Acesso direto por aplicações externas
+
+Com `Share_Tables=1`, o servidor utiliza os bloqueios do RDD. O esquema
+configurado em `LOCK_SCHEME` precisa corresponder ao usado pela aplicação
+que abre os arquivos diretamente. Consulte `dbInfo(DBI_LOCKSCHEME)` na
+área local e confira o esquema efetivo no servidor. O protocolo também deve
+ser validado para o RDD e sistema operacional utilizados.
+
+O teste `python3 tests/run_external_lock_compat.py` usa arquivos temporários
+e compara os esquemas DBFCDX 3, 4 e 5 nos dois sentidos, com bloqueios de
+registro e arquivo. No Linux e no Windows 10, esquemas iguais bloquearam
+o mesmo registro e o arquivo conforme esperado. Esquemas diferentes
+permitiram bloqueios simultâneos sobre o mesmo registro. O teste exige
+`hbmk2`, o servidor compilado e a biblioteca `rddleto`.
+
+Esses resultados não garantem isolamento ou recuperação transacional
+com escritores externos. A recuperação física exige `Share_Tables=0`,
+`No_Save_WA=1` e uso exclusivo pelo servidor. Para validar outra aplicação,
+é necessário identificar seu RDD, esquema de bloqueio e acesso aos arquivos
+DBF, memo e índices, além de testar suas operações reais.

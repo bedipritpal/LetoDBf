@@ -343,6 +343,11 @@ PROCEDURE StartServer()
       WrLog( "LetoDBf Server at port " + ALLTRIM( STR( oApp:nPort ) ) + " try to start ..." )
    ENDIF
    leto_InitSet()
+   IF ! leto_TxRecoveryInit()
+      WrLog( "LetoDBf: transaction recovery initialization failed." )
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
    leto_HrbLoad()
    leto_CreateData( oApp:cAddr, oApp:nPort, oApp:cAddrSpace, oApp:cServer, oApp:lCryptTraffic, oApp:cBackupInfo )
 

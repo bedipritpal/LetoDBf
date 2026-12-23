@@ -247,6 +247,7 @@ typedef struct _LETOAREA_
    HB_BOOL     fTransRec;              /* active target WA for transition */
    HB_BOOL     fTemporary;             /* temporary table */
    PHB_ITEM    abFilterText;           /* the non-optimized filter expression */
+   PHB_ITEM    pTransFilter;          /* client copy of an optimized filter */
    PHB_ITEM    pWhoCares;
 
 } LETOAREA;

@@ -337,9 +337,6 @@ STATIC FUNCTION LQOpen(t,aSources,aOpen,lWritable,lRetain,aUsed,lInsert)
       ENDIF
    ENDIF
    IF lRetain==.T.
-      IF lInsert!=.T. .AND. leto_SQLHasAppends(file)
-         Break("Pending LETO appends are visible only after commit")
-      ENDIF
       IF driver!="LETO"
          Break("A LETO source is required for the active transaction")
       ENDIF
@@ -349,6 +346,9 @@ STATIC FUNCTION LQOpen(t,aSources,aOpen,lWritable,lRetain,aUsed,lInsert)
          AAdd(aUsed,nArea)
          dbSelectArea(nArea)
          OrdSetFocus(0)
+         IF lInsert!=.T. .AND. leto_SQLAreaHasAppends()
+            Break("Pending LETO appends are visible only after commit")
+         ENDIF
          RETURN NIL
       ENDIF
    ENDIF
@@ -371,6 +371,9 @@ STATIC FUNCTION LQOpen(t,aSources,aOpen,lWritable,lRetain,aUsed,lInsert)
       ENDIF
       ASize(aOpen,Len(aOpen)-1)
       AAdd(aUsed,t[3])
+      IF lInsert!=.T. .AND. leto_SQLAreaHasAppends()
+         Break("Pending LETO appends are visible only after commit")
+      ENDIF
    ENDIF
    /* A conditional or unique default tag must not hide physical records. */
    OrdSetFocus(0)
@@ -544,7 +547,8 @@ STATIC FUNCTION LQWalk(depth,tables,sel,joins,wheres,orders,rows,stats)
    ENDIF
    t:=tables[depth]
    area:=t[3]
-   IF t[4]>0
+   /* CDX on the server does not contain buffered key changes. */
+   IF t[4]>0 .AND. ! leto_ConnectionInTransaction()
       key:=LQValue(t[6],tables)
       dbSelectArea(area)
       OrdSetFocus(t[4])

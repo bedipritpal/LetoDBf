@@ -52,6 +52,7 @@
 #include <setjmp.h>
 #include "srvleto.h"
 #include "letotxid.h"
+#include "letotxjournal.h"
 #if defined( __linux__ )
 #include <unistd.h>
 #include <fcntl.h>
@@ -187,6 +188,107 @@ static PHB_ITEM  s_pTransAppRecNo = NULL;
    #define HB_GC_UNLOCKA()  hb_threadLeaveCriticalSection( &pAStru->pTStru->pGlobe->pMutex )
 #endif
 
+/* Serialize transaction registration against destructive maintenance. */
+static HB_CRITICAL_NEW( s_TxGuardMtx );
+static HB_ULONG s_ulTxGuardUsers = 0;
+static __thread int s_iHeldTxGuard = 0;
+#define TXGUARD_LOCK()   do { hb_threadEnterCriticalSection( &s_TxGuardMtx ); s_iHeldTxGuard++; } while( 0 )
+#define TXGUARD_UNLOCK() do { s_iHeldTxGuard--; hb_threadLeaveCriticalSection( &s_TxGuardMtx ); } while( 0 )
+
+typedef struct _LETO_APPEND_RESERVATION
+{
+   HB_U64 id;
+   PUSERSTRU owner;
+   HB_ULONG base, last, applied;
+   struct _LETO_APPEND_RESERVATION * next;
+} LETO_APPEND_RESERVATION;
+static LETO_APPEND_RESERVATION * s_pAppendReservations = NULL;
+
+/* Called with the guard held. */
+static LETO_APPEND_RESERVATION * leto_FindAppendReservation( HB_U64 id )
+{
+   LETO_APPEND_RESERVATION * p;
+   for( p = s_pAppendReservations; p; p = p->next )
+      if( p->id == id )
+         return p;
+   return NULL;
+}
+
+/* A pending memo may refer to a reserved record that is not on disk yet.
+   The transaction preflight still requires a preceding append. */
+static HB_BOOL leto_OwnsPendingAppend( PUSERSTRU owner, PAREASTRU area, HB_ULONG recno )
+{
+   HB_BOOL result = HB_FALSE;
+   TXGUARD_LOCK();
+   if( area && area->pTStru && area->pTStru->pGlobe )
+   {
+      LETO_APPEND_RESERVATION * p = leto_FindAppendReservation( area->pTStru->pGlobe->ullTableIdentity );
+      result = p && p->owner == owner && recno > p->base && recno <= p->last;
+   }
+   TXGUARD_UNLOCK();
+   return result;
+}
+
+static void leto_ReleaseAppendReservations( PUSERSTRU owner )
+{
+   LETO_APPEND_RESERVATION ** pp = &s_pAppendReservations;
+   while( *pp )
+   {
+      LETO_APPEND_RESERVATION * p = *pp;
+      if( p->owner == owner )
+      {
+         *pp = p->next;
+         hb_xfree( p );
+      }
+      else
+         pp = &p->next;
+   }
+}
+
+/* All server RDD appends pass through this function. Bulk operations
+   without an identified area are refused while reservations exist. */
+static HB_ERRCODE leto_GuardedAppend( PUSERSTRU owner, PAREASTRU area,
+                                      AREAP pArea, HB_BOOL unlock, HB_BOOL applying )
+{
+   HB_ERRCODE result = HB_FAILURE;
+   LETO_APPEND_RESERVATION * p;
+   TXGUARD_LOCK();
+   p = area && area->pTStru && area->pTStru->pGlobe ?
+       leto_FindAppendReservation( area->pTStru->pGlobe->ullTableIdentity ) : NULL;
+   if( ( ! area && s_pAppendReservations ) ||
+       ( p && ( p->owner != owner || ! applying ) ) )
+   {
+      TXGUARD_UNLOCK();
+      return HB_FAILURE;
+   }
+   if( p )
+   {
+      HB_ULONG count = 0;
+      if( SELF_RECCOUNT( pArea, &count ) != HB_SUCCESS || count != p->base + p->applied )
+      {
+         TXGUARD_UNLOCK();
+         return HB_FAILURE;
+      }
+   }
+   result = SELF_APPEND( pArea, unlock );
+   if( p && result == HB_SUCCESS )
+      ++p->applied;
+   TXGUARD_UNLOCK();
+   return result;
+}
+
+static void leto_TxGuardEnd( PUSERSTRU pUStru )
+{
+   TXGUARD_LOCK();
+   leto_ReleaseAppendReservations( pUStru );
+   if( pUStru->bTransGuard )
+   {
+      pUStru->bTransGuard = HB_FALSE;
+      --s_ulTxGuardUsers;
+   }
+   TXGUARD_UNLOCK();
+}
+
 /* transaction statistic quick mutex */
 #if defined( HB_SPINLOCK_INIT ) && ! defined( HB_HELGRIND_FRIENDLY )
    static HB_SPINLOCK_T s_TransMtx = HB_SPINLOCK_INIT;
@@ -218,6 +320,8 @@ static __thread int s_iHeldT = 0, s_iHeldU = 0;   /* locks held by this thread: 
 /* called after an internal error ended a request: give back what the failing thread still holds */
 void leto_ReleaseHeldLocks( void )
 {
+   while( s_iHeldTxGuard > 0 )
+      TXGUARD_UNLOCK();
    while( s_iHeldT > 0 )
       HB_GC_UNLOCKT();
    while( s_iHeldU > 0 )
@@ -1988,6 +2092,13 @@ static HB_BOOL leto_PathJailEx( char * szPath, HB_BOOL fLinks )
          src++;
    }
    szOut[ nOut ] = '\0';
+   /* Internal recovery files must never be reachable through client paths. */
+#if defined( HB_OS_WIN )
+   if( ! hb_strnicmp( szOut, ".letodb-tx-", 11 ) )
+#else
+   if( ! strncmp( szOut, ".letodb-tx-", 11 ) )
+#endif
+      return HB_FALSE;
    if( fLinks && ! leto_PathHasNoLinks( szOut ) )
       return HB_FALSE;
 
@@ -4537,6 +4648,7 @@ void leto_CloseUS( PUSERSTRU pUStru )
    }
 
    leto_CloseAll4Us( pUStru );  /* HB_GC_LOCKU() in leto_FindUserStru() leto_wUsLog( NULL ) */
+   leto_TxGuardEnd( pUStru );
 
    if( pUStru->pBufCrypt )
    {
@@ -5022,6 +5134,11 @@ HB_FUNC( LETO_GETDRIVER )
 }
 
 /* init function -- only one thread running that time, willful no MT */
+HB_FUNC( LETO_TXRECOVERYINIT )
+{
+   hb_retl( leto_JournalInit( s_pDataPath, s_bShareTables, s_bNoSaveWA ) );
+}
+
 HB_FUNC( LETO_CREATEDATA )  /* during server startup */
 {
    const char * szAddr = hb_parclen( 1 ) ? hb_parc( 1 ) : "";
@@ -8035,7 +8152,7 @@ static int leto_UpdateRecord( PUSERSTRU pUStru, const char * szData, HB_BOOL bAp
                leto_TableUnlock( pAStru, HB_TRUE, pArea );  /* only record locks, leave a file lock */
 
             hb_rddSetNetErr( HB_FALSE );
-            if( SELF_APPEND( pArea, HB_FALSE ) == HB_SUCCESS )  /* unlocks NOT other records */
+            if( leto_GuardedAppend( pUStru, pAStru, pArea, HB_FALSE, HB_FALSE ) == HB_SUCCESS )
             {
                SELF_RECNO( pArea, &ulRecNo );
                if( pRecNo )
@@ -11698,7 +11815,7 @@ HB_FUNC( LETO_DBJOIN )  /* ( cSlaveAlias, cDestAlias, aFields(*) , cFor ) - (*) 
          {
             if( hb_itemGetL( hb_vmEvalBlock( pFor ) ) )
             {
-               errcode = SELF_APPEND( pDArea, HB_TRUE );
+               errcode = leto_GuardedAppend( pUStru, NULL, pDArea, HB_TRUE, HB_FALSE );
                if( errcode == HB_SUCCESS )
                {
                   for( ui = 0; ui < ( HB_USHORT ) nLen; ui++ )
@@ -11969,7 +12086,8 @@ static int leto_Memo( PUSERSTRU pUStru, char * szData, TRANSACTSTRU * pTA, AREAP
       {
          if( bPut && ( ! pTA || ulRecNo ) &&
              pAStru->pTStru->bShared && ! pAStru->bLocked &&
-             leto_IsRecLocked( pAStru, ulRecNo ) != 1 )
+             leto_IsRecLocked( pAStru, ulRecNo ) != 1 &&
+             ! ( pTA && leto_OwnsPendingAppend( pUStru, pAStru, ulRecNo ) ) )
          {
             /*  The table is opened in shared mode, but the record isn't locked */
             pData = szErr4;
@@ -14430,6 +14548,179 @@ static void leto_Set( PUSERSTRU pUStru, char * szData )
    }
 }
 
+/* In-memory undo for errors returned while applying a batch. This is not
+   a crash recovery log. Each entry describes the state before one command. */
+typedef struct
+{
+   AREAP pArea;
+   HB_ULONG ulRecNo;
+   HB_BOOL bAppend;
+   HB_BOOL bDeleted;
+   HB_USHORT uiCount;
+   HB_USHORT * pFields;
+   PHB_ITEM pValues;
+} LETO_TX_UNDO;
+
+static HB_BOOL leto_TxCapture( LETO_TX_UNDO * pUndo, TRANSACTSTRU * pTA )
+{
+   HB_USHORT i;
+   PHB_ITEM pValue;
+
+   pUndo->pArea = pTA->pArea;
+   pUndo->ulRecNo = pTA->ulRecNo;
+   if( SELF_DELETED( pUndo->pArea, &pUndo->bDeleted ) != HB_SUCCESS )
+      return HB_FALSE;
+   if( pTA->uiItems )
+   {
+      pUndo->pFields = ( HB_USHORT * ) hb_xgrab( sizeof( HB_USHORT ) * pTA->uiItems );
+      pUndo->pValues = hb_itemArrayNew( 0 );
+      pValue = hb_itemNew( NULL );
+      for( i = 0; i < pTA->uiItems; ++i )
+      {
+         if( pTA->pItems[ i ] )
+         {
+            if( SELF_GETVALUE( pUndo->pArea, pTA->puiIndex[ i ], pValue ) != HB_SUCCESS )
+            {
+               hb_itemRelease( pValue );
+               return HB_FALSE;
+            }
+            pUndo->pFields[ pUndo->uiCount++ ] = pTA->puiIndex[ i ];
+            hb_arrayAdd( pUndo->pValues, pValue );
+         }
+      }
+      hb_itemRelease( pValue );
+   }
+   return HB_TRUE;
+}
+
+static HB_BOOL leto_TxUndo( LETO_TX_UNDO * pUndo, int iCount )
+{
+   HB_BOOL bOk = HB_TRUE;
+   while( iCount-- > 0 )
+   {
+      LETO_TX_UNDO * p = &pUndo[ iCount ];
+      HB_USHORT i;
+      if( ! p->pArea )
+         continue;
+      if( SELF_GOTO( p->pArea, p->ulRecNo ) != HB_SUCCESS || p->pArea->fEof )
+      {
+         bOk = HB_FALSE;
+         continue;
+      }
+      if( p->bAppend )
+      {
+         /* Other users may have appended later. Never truncate the DBF. */
+         if( SELF_DELETE( p->pArea ) != HB_SUCCESS )
+            bOk = HB_FALSE;
+      }
+      else
+      {
+         HB_BOOL bDeleted;
+         for( i = p->uiCount; i > 0; --i )
+            if( SELF_PUTVALUE( p->pArea, p->pFields[ i - 1 ],
+                               hb_arrayGetItemPtr( p->pValues, i ) ) != HB_SUCCESS )
+               bOk = HB_FALSE;
+         if( SELF_DELETED( p->pArea, &bDeleted ) != HB_SUCCESS )
+            bOk = HB_FALSE;
+         else if( bDeleted != p->bDeleted &&
+                  ( p->bDeleted ? SELF_DELETE( p->pArea ) : SELF_RECALL( p->pArea ) ) != HB_SUCCESS )
+            bOk = HB_FALSE;
+      }
+   }
+   return bOk;
+}
+
+/* Snapshot every file the supported RDD may modify. The recovery gate
+   excludes other requests until the journal has been committed. */
+static HB_BOOL leto_JournalTables( TRANSACTSTRU * items, int n )
+{
+   int i;
+   if( ! leto_JournalEnabled() ) return HB_TRUE;
+   if( ! leto_JournalBegin() ) return HB_FALSE;
+   for( i = 0; i < n; ++i )
+   {
+      AREAP area = items[ i ].pArea;
+      PAREASTRU a = items[ i ].pAStru;
+      PHB_ITEM value = hb_itemNew( NULL );
+      char path[ HB_PATH_MAX ], companion[ HB_PATH_MAX ];
+      const char * ext;
+      int orders, j;
+      HB_BOOL ok = a && a->pTStru && a->pTStru->szDriver &&
+         ( ! hb_stricmp( a->pTStru->szDriver, "DBFCDX" ) ||
+           ! hb_stricmp( a->pTStru->szDriver, "DBFNTX" ) ) &&
+         ! a->pTStru->bMemIO && ! a->pTStru->bTemporary;
+      if( ok ) ok = SELF_FLUSH( area ) == HB_SUCCESS &&
+         SELF_INFO( area, DBI_FULLPATH, value ) == HB_SUCCESS &&
+         hb_itemGetCLen( value ) > 0 && hb_itemGetCLen( value ) < sizeof( path );
+      if( ok )
+      {
+         strcpy( path, hb_itemGetCPtr( value ) );
+         ok = leto_JournalAdd( path, HB_FALSE );
+      }
+      if( ok && SELF_INFO( area, DBI_MEMOEXT, value ) != HB_SUCCESS )
+         ok = HB_FALSE;
+      if( ok )
+      {
+         char * dot, * slash;
+         HB_USHORT field;
+         HB_BOOL hasMemo = HB_FALSE;
+         for( field = 0; field < area->uiFieldCount; ++field )
+            if( area->lpFields[ field ].uiType == HB_FT_MEMO ||
+                area->lpFields[ field ].uiType == HB_FT_IMAGE ||
+                area->lpFields[ field ].uiType == HB_FT_BLOB ||
+                area->lpFields[ field ].uiType == HB_FT_OLE ||
+                area->lpFields[ field ].uiType == HB_FT_ANY )
+               hasMemo = HB_TRUE;
+         ext = hb_itemGetCPtr( value );
+         if( ( hasMemo && ! *ext ) ||
+             strlen( path ) + strlen( ext ) + 1 >= sizeof( companion ) ) ok = HB_FALSE;
+         else if( *ext )
+         {
+            strcpy( companion, path );
+            dot = strrchr( companion, '.' );
+            slash = strrchr( companion, '/' );
+            if( strrchr( companion, '\\' ) &&
+                ( ! slash || strrchr( companion, '\\' ) > slash ) )
+               slash = strrchr( companion, '\\' );
+            if( ! dot || ( slash && dot < slash ) ) dot = companion + strlen( companion );
+            strcpy( dot, ext );
+            ok = leto_JournalAdd( companion, ! hasMemo );
+         }
+      }
+      if( ok )
+      {
+         DBORDERINFO info;
+         memset( &info, 0, sizeof( info ) );
+         info.itmResult = hb_itemPutNI( NULL, 0 );
+         ok = SELF_ORDINFO( area, DBOI_ORDERCOUNT, &info ) == HB_SUCCESS;
+         orders = hb_itemGetNI( info.itmResult );
+         hb_itemRelease( info.itmResult );
+      }
+      else orders = 0;
+      for( j = 1; ok && j <= orders; ++j )
+      {
+         DBORDERINFO info;
+         memset( &info, 0, sizeof( info ) );
+         info.itmOrder = hb_itemPutNI( NULL, j );
+         info.itmResult = hb_itemNew( NULL );
+         ok = SELF_ORDINFO( area, DBOI_FULLPATH, &info ) == HB_SUCCESS &&
+              hb_itemGetCLen( info.itmResult ) > 0 &&
+              leto_JournalAdd( hb_itemGetCPtr( info.itmResult ), HB_FALSE );
+         hb_itemRelease( info.itmOrder );
+         hb_itemRelease( info.itmResult );
+      }
+      hb_itemRelease( value );
+      if( ! ok )
+      {
+         leto_writelog( NULL, -1, "ERROR transaction journal: cannot snapshot work area %d", i );
+         leto_JournalCancel();
+         return HB_FALSE;
+      }
+   }
+   if( ! leto_JournalSeal() ) { leto_JournalCancel(); return HB_FALSE; }
+   return HB_TRUE;
+}
+
 static void leto_Transaction( PUSERSTRU pUStru, char * szData )
 {
    char           szData1[ 16 ];
@@ -14529,10 +14820,74 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
          i++;
       }
 
+      if( ! iRes && i != iRecNumber )
+         iRes = 2;
+
+      /* Reject invalid record references before applying any part of the
+         batch. A zero record number refers to a preceding append in this
+         work area. */
+      if( ! iRes )
+      {
+         for( i = 0; i < iRecNumber; ++i )
+         {
+            if( ! pTA[ i ].bAppend )
+            {
+               if( pTA[ i ].ulRecNo )
+               {
+                  HB_ULONG ulCount = 0;
+                  if( SELF_RECCOUNT( pTA[ i ].pArea, &ulCount ) != HB_SUCCESS )
+                  {
+                     iRes = 2;
+                     break;
+                  }
+                  if( pTA[ i ].ulRecNo > ulCount )
+                  {
+                     HB_ULONG ulExtra = pTA[ i ].ulRecNo - ulCount;
+                     int j;
+                     for( j = 0; j < i && ulExtra; ++j )
+                        if( pTA[ j ].bAppend && pTA[ j ].pArea == pTA[ i ].pArea )
+                           --ulExtra;
+                     if( ulExtra )
+                     {
+                        iRes = 2;
+                        break;
+                     }
+                  }
+                  else if( pTA[ i ].pAStru->pTStru->bShared &&
+                           ! pTA[ i ].pAStru->bLocked &&
+                           ! leto_IsRecLocked( pTA[ i ].pAStru, pTA[ i ].ulRecNo ) )
+                  {
+                     iRes = 2;
+                     break;
+                  }
+               }
+               else
+               {
+                  int j;
+                  for( j = i - 1; j >= 0; --j )
+                     if( pTA[ j ].bAppend && pTA[ j ].pArea == pTA[ i ].pArea )
+                        break;
+                  if( j < 0 )
+                  {
+                     iRes = 2;
+                     break;
+                  }
+               }
+            }
+         }
+      }
+
+      if( ! iRes && ! leto_JournalTables( pTA, iRecNumber ) )
+         iRes = 4;
+
       if( ! iRes )
       {
          PLETO_LIST_ITEM pListItem;
          PAREASTRU       pAStru;
+         HB_BOOL         bApplyFailed = HB_FALSE;
+         int             iApplied = 0;
+         LETO_TX_UNDO *  pUndo = ( LETO_TX_UNDO * ) hb_xgrabz( sizeof( LETO_TX_UNDO ) * iRecNumber );
+         int             iUndo = 0;
 
          hb_xvmSeqBegin();
 
@@ -14543,8 +14898,18 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
             if( pTA[ i ].bAppend )
             {
                /* ensured by client that nobody else can Flock() after done validation */
-               SELF_APPEND( pArea, HB_FALSE );  /* changed: not to unlock other records */
-               SELF_RECNO( pArea, &pTA[ i ].ulRecNo );
+               if( leto_GuardedAppend( pUStru, pTA[ i ].pAStru, pArea, HB_FALSE, HB_TRUE ) != HB_SUCCESS ||
+                   SELF_RECNO( pArea, &pTA[ i ].ulRecNo ) != HB_SUCCESS ||
+                   ! pTA[ i ].ulRecNo )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
+               iApplied = i + 1;
+               pUndo[ i ].pArea = pArea;
+               pUndo[ i ].ulRecNo = pTA[ i ].ulRecNo;
+               pUndo[ i ].bAppend = HB_TRUE;
+               iUndo = i + 1;
                /* pUStru->pCurAStru->pTStru->pGlobe->ulRecCount++; */
 
                if( s_bProtocolAudit )
@@ -14567,7 +14932,11 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
                pulAppends[ i1 * 2 + 1 ] = pTA[ i ].ulRecNo;
 
                if( pTA[ i ].pAStru->pTStru->bModStamp && ! pTA[ i ].pAStru->pTStru->bShared )
-                  SELF_FLUSH( pArea );
+                  if( SELF_FLUSH( pArea ) != HB_SUCCESS )
+                  {
+                     bApplyFailed = HB_TRUE;
+                     break;
+                  }
             }
             else
             {
@@ -14582,18 +14951,38 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
                      }
                   }
                }
-               SELF_GOTO( pArea, pTA[ i ].ulRecNo );
+               if( ! pTA[ i ].ulRecNo || SELF_GOTO( pArea, pTA[ i ].ulRecNo ) != HB_SUCCESS ||
+                   pArea->fEof )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
+               iApplied = i + 1;
+               if( ! leto_TxCapture( &pUndo[ i ], &pTA[ i ] ) )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
+               iUndo = i + 1;
             }
 
             if( pTA[ i ].uiFlag & 1 )
             {
-               SELF_DELETE( pArea );
+               if( SELF_DELETE( pArea ) != HB_SUCCESS )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
                if( s_bProtocolAudit )
                   leto_ActionAudit( pUStru, pTA[ i ].pAStru, pArea, pTA[ i ].ulRecNo, 0, NULL, 0x1 );
             }
             else if( pTA[ i ].uiFlag & 2 )
             {
-               SELF_RECALL( pArea );
+               if( SELF_RECALL( pArea ) != HB_SUCCESS )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
                if( s_bProtocolAudit )
                   leto_ActionAudit( pUStru, pTA[ i ].pAStru, pArea, pTA[ i ].ulRecNo, 0, NULL, 0x2 );
             }
@@ -14604,19 +14993,73 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
                {
                   if( s_bProtocolAudit )
                      leto_ActionAudit( pUStru, pTA[ i ].pAStru, pArea, pTA[ i ].ulRecNo, pTA[ i ].puiIndex[ i1 ], pTA[ i ].pItems[ i1 ], 0 );
-                  SELF_PUTVALUE( pArea, pTA[ i ].puiIndex[ i1 ], pTA[ i ].pItems[ i1 ] );
+                  if( SELF_PUTVALUE( pArea, pTA[ i ].puiIndex[ i1 ], pTA[ i ].pItems[ i1 ] ) != HB_SUCCESS )
+                  {
+                     bApplyFailed = HB_TRUE;
+                     break;
+                  }
                }
             }
+            if( bApplyFailed || pUStru->iHbError || hb_vmRequestQuery() )
+            {
+               bApplyFailed = HB_TRUE;
+               break;
+            }
             if( pTA[ i ].uiItems && pTA[ i ].pAStru->pTStru->bModStamp && ! pTA[ i ].pAStru->pTStru->bShared )
-               SELF_FLUSH( pArea );
+               if( SELF_FLUSH( pArea ) != HB_SUCCESS )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
          }
+
+         /* Flush while locks are still held. A failed flush also requires
+            undo of the commands already applied. */
+         if( ! bApplyFailed && ! pUStru->iHbError && ! hb_vmRequestQuery() )
+         {
+            for( i = 0; i < iApplied; ++i )
+            {
+               if( SELF_FLUSH( pTA[ i ].pArea ) != HB_SUCCESS )
+               {
+                  bApplyFailed = HB_TRUE;
+                  break;
+               }
+            }
+         }
+         /* Close the apply sequence before attempting undo. A pending VM
+            break must be recovered before issuing further RDD calls. */
+         if( hb_xvmSeqEndTest() )
+         {
+            bApplyFailed = HB_TRUE;
+            if( ! hb_xvmSeqRecover() )
+               hb_stackPop();  /* discard the recovered error item */
+         }
+         if( bApplyFailed || pUStru->iHbError || hb_vmRequestQuery() )
+         {
+            if( ! leto_TxUndo( pUndo, iUndo ) )
+               leto_wUsLog( pUStru, -1, "ERROR leto_Transaction: undo failed; manual recovery required" );
+            for( i = 0; i < iApplied; ++i )
+               if( SELF_FLUSH( pTA[ i ].pArea ) != HB_SUCCESS )
+                  leto_wUsLog( pUStru, -1, "ERROR leto_Transaction: undo flush failed; manual recovery required" );
+         }
+         if( ! leto_JournalFinish( ! bApplyFailed && ! pUStru->iHbError && ! hb_vmRequestQuery() ) )
+            bApplyFailed = HB_TRUE;
+
+         for( i = 0; i < iRecNumber; ++i )
+         {
+            if( pUndo[ i ].pFields )
+               hb_xfree( pUndo[ i ].pFields );
+            if( pUndo[ i ].pValues )
+               hb_itemRelease( pUndo[ i ].pValues );
+         }
+         hb_xfree( pUndo );
 
          /* unlocking all appended records, nowbody else knew about these locks */
          if( bTransWithAppend )
          {
             PHB_ITEM pLock = NULL;
 
-            for( i = 0; i < iRecNumber; i++ )
+            for( i = 0; i < iApplied; i++ )
             {
                if( pTA[ i ].bAppend )
                {
@@ -14653,7 +15096,6 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
                      pArea = pTA[ i ].pArea;
                      pTA[ i ].pArea = NULL;
 
-                     SELF_FLUSH( pArea );
                      if( bUnlockAll )
                         leto_TableUnlock( pAStru, HB_TRUE, pArea );  /* only R-locks, F-locks are later removed by client */
                      leto_DetachArea( pAStru );
@@ -14674,8 +15116,7 @@ static void leto_Transaction( PUSERSTRU pUStru, char * szData )
             pListItem = pListItem->pNext;
          }
 
-         hb_xvmSeqEnd();
-         if( pUStru->iHbError )
+         if( pUStru->iHbError || bApplyFailed )
             pData = szErr101;
          else
          {
@@ -15852,7 +16293,7 @@ static void letoFreeTransInfo( LPDBTRANSINFO pTransInfo )
       hb_xfree( pTransInfo->lpTransItems );
 }
 
-static HB_ERRCODE leto_TransDataPut( AREAP pArea, char * szData, HB_SIZE nDataLen )
+static HB_ERRCODE leto_TransDataPut( PUSERSTRU pUStru, AREAP pArea, char * szData, HB_SIZE nDataLen )
 {
    HB_ERRCODE errCode = HB_SUCCESS;
    HB_USHORT  uiRecLen;
@@ -15877,7 +16318,11 @@ static HB_ERRCODE leto_TransDataPut( AREAP pArea, char * szData, HB_SIZE nDataLe
 
    for( ulRecNo = 0; ulRecNo < ulRecCount; ulRecNo++ )
    {
-      SELF_APPEND( pArea, HB_TRUE );
+      if( leto_GuardedAppend( pUStru, NULL, pArea, HB_TRUE, HB_FALSE ) != HB_SUCCESS )
+      {
+         errCode = HB_FAILURE;
+         break;
+      }
       memcpy( pRecord, ptr, uiRecLen );
       ptr += uiRecLen;
       if( SELF_PUTREC( pArea, pRecord ) != HB_SUCCESS )
@@ -16517,6 +16962,43 @@ static void leto_Info( PUSERSTRU pUStru, char * szData )
 
       switch( uiCommand )
       {
+         case LETO_TXAPP_DBI:
+         {
+            char reply[ 32 ];
+            int len = 0;
+            PAREASTRU area = pUStru->pCurAStru;
+            if( ! s_bShareTables && pUStru->bTransGuard && area &&
+                area->pTStru && area->pTStru->pGlobe && ! area->pTStru->bMemIO &&
+                ! area->pTStru->bReadonly )
+            {
+               HB_U64 id = area->pTStru->pGlobe->ullTableIdentity;
+               LETO_APPEND_RESERVATION * p;
+               TXGUARD_LOCK();
+               p = leto_FindAppendReservation( id );
+               if( ! p )
+               {
+                  HB_ULONG count = 0;
+                  if( SELF_RECCOUNT( pArea, &count ) == HB_SUCCESS )
+                  {
+                     p = ( LETO_APPEND_RESERVATION * ) hb_xgrabz( sizeof( *p ) );
+                     p->id = id;
+                     p->owner = pUStru;
+                     p->base = p->last = count;
+                     p->next = s_pAppendReservations;
+                     s_pAppendReservations = p;
+                  }
+               }
+               if( p && p->owner == pUStru && p->last < 0xffffffffUL )
+                  len = sprintf( reply, "+%lu;", ++p->last );
+               TXGUARD_UNLOCK();
+            }
+            if( len )
+               leto_SendAnswer( pUStru, reply, len );
+            else
+               leto_SendAnswer( pUStru, szErr4, 4 );
+            break;
+         }
+
          case LETO_TXID_DBI:
          {
             HB_U64 id;
@@ -19675,7 +20157,7 @@ static HB_BOOL leto_ActionRecord( PUSERSTRU pUStru, AREAP pArea, PAREASTRU pAStr
          bSuccess = HB_TRUE;
          while( ulRecNo > ulRecCount )
          {
-            if( SELF_APPEND( pArea, HB_TRUE ) != HB_SUCCESS )
+            if( leto_GuardedAppend( pUStru, pAStru, pArea, HB_TRUE, HB_FALSE ) != HB_SUCCESS )
             {
                bSuccess = HB_FALSE;
                break;
@@ -20179,7 +20661,11 @@ void leto_ActionReplay( PUSERSTRU pUStru, const char * szFile,
             {
                if( bShared )
                   leto_TableUnlock( ( PAREASTRU ) hb_arrayGetPtr( pOpen, 5 ), HB_FALSE, pArea );
-               SELF_APPEND( pArea, HB_TRUE );
+               if( leto_GuardedAppend( pUStru, NULL, pArea, HB_TRUE, HB_FALSE ) != HB_SUCCESS )
+               {
+                  pUStru->iHbError = 1;
+                  break;
+               }
                SELF_RECNO( pArea, &ulRecNo );
                hb_arraySetNL( pOpen, 4, ulRecNo );
                leto_ActionTableTrans( hb_arrayGetCPtr( pOpen, 1 ), ulRecNo );
@@ -20274,7 +20760,7 @@ void leto_ActionReplay( PUSERSTRU pUStru, const char * szFile,
          case 'U':  /* temporary source or conditional transition */
             if( pArea )
             {
-               if( leto_TransDataPut( pArea, ptr, nDataLen ) == HB_SUCCESS )
+               if( leto_TransDataPut( pUStru, pArea, ptr, nDataLen ) == HB_SUCCESS )
                   pUStru->bLastAct = HB_TRUE;
             }
             if( ! pUStru->bLastAct || pUStru->iHbError )
@@ -20682,6 +21168,45 @@ HB_BOOL leto_ParseCommand( PUSERSTRU pUStru )
 {
    const unsigned int iCmd = *pUStru->pBuffer - LETOCMD_OFFSET;
    if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
+       pUStru->ulDataLen == sizeof( LETO_TXAPP_PROBE ) - 1 &&
+       ! memcmp( pUStru->pBuffer, LETO_TXAPP_PROBE, sizeof( LETO_TXAPP_PROBE ) - 1 ) )
+   {
+      if( letoGetUStru() == pUStru && ! s_bShareTables )
+         leto_SendAnswer( pUStru, LETO_TXAPP_REPLY, sizeof( LETO_TXAPP_REPLY ) - 1 );
+      else
+         leto_SendAnswer( pUStru, szErr4, 4 );
+      return HB_TRUE;
+   }
+   if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
+       ( ( pUStru->ulDataLen == sizeof( LETO_TXGUARD_PROBE ) - 1 &&
+           ! memcmp( pUStru->pBuffer, LETO_TXGUARD_PROBE, sizeof( LETO_TXGUARD_PROBE ) - 1 ) ) ||
+         ( pUStru->ulDataLen == sizeof( LETO_TXGUARD_BEGIN ) - 1 &&
+           ( ! memcmp( pUStru->pBuffer, LETO_TXGUARD_BEGIN, sizeof( LETO_TXGUARD_BEGIN ) - 1 ) ||
+             ! memcmp( pUStru->pBuffer, LETO_TXGUARD_END, sizeof( LETO_TXGUARD_END ) - 1 ) ) ) ) )
+   {
+      if( letoGetUStru() != pUStru )
+         leto_SendAnswer( pUStru, szErrAcc, 4 );
+      else if( ! memcmp( pUStru->pBuffer, LETO_TXGUARD_PROBE, sizeof( LETO_TXGUARD_PROBE ) - 1 ) )
+         leto_SendAnswer( pUStru, LETO_TXGUARD_REPLY, sizeof( LETO_TXGUARD_REPLY ) - 1 );
+      else if( ! memcmp( pUStru->pBuffer, LETO_TXGUARD_BEGIN, sizeof( LETO_TXGUARD_BEGIN ) - 1 ) )
+      {
+         TXGUARD_LOCK();
+         if( ! pUStru->bTransGuard )
+         {
+            pUStru->bTransGuard = HB_TRUE;
+            ++s_ulTxGuardUsers;
+         }
+         TXGUARD_UNLOCK();
+         leto_SendAnswer( pUStru, szOk, 4 );
+      }
+      else
+      {
+         leto_TxGuardEnd( pUStru );
+         leto_SendAnswer( pUStru, szOk, 4 );
+      }
+      return HB_TRUE;
+   }
+   if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
        pUStru->ulDataLen == sizeof( LETO_TXID_PROBE ) - 1 &&
        ! memcmp( pUStru->pBuffer, LETO_TXID_PROBE, sizeof( LETO_TXID_PROBE ) - 1 ) )
    {
@@ -20725,7 +21250,20 @@ HB_BOOL leto_ParseCommand( PUSERSTRU pUStru )
             return HB_FALSE;
          }
 
-         ( *s_cmdSet[ iCmd ] )( pUStru, ptrPar );
+         if( iCmd == LETOCMD_pack - LETOCMD_OFFSET ||
+             iCmd == LETOCMD_zap - LETOCMD_OFFSET ||
+             ( iCmd == LETOCMD_ord - LETOCMD_OFFSET &&
+               ( ! strncmp( ptrPar, "03;", 3 ) || ! strncmp( ptrPar, "13;", 3 ) ) ) )
+         {
+            TXGUARD_LOCK();
+            if( s_ulTxGuardUsers )
+               leto_SendAnswer( pUStru, szErr101, 4 );
+            else
+               ( *s_cmdSet[ iCmd ] )( pUStru, ptrPar );
+            TXGUARD_UNLOCK();
+         }
+         else
+            ( *s_cmdSet[ iCmd ] )( pUStru, ptrPar );
 
          /* release workarea lastly here, if not already done */
          if( pUStru->pCurAStru )
