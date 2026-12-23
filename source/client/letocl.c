@@ -489,6 +489,161 @@ void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_
    }
 }
 
+/* measured waits for the server. Off unless the environment variable LETO_STATS is set
+   (to a file name, or 1 for leto_stats.log). Only measures, changes no behaviour, and
+   writes the kind of requests, never their content. */
+#define LETO_STAT_INTERVAL  10000000   /* us, one line for each while the application is active */
+#define LETO_STAT_SLOW         50000   /* us, a wait from here on is counted as slow */
+
+static const HB_ULONG s_aStatStep[ LETO_STAT_STEPS - 1 ] = { 5000, 10000, 20000, 50000, 100000, 250000, 1000000 };
+
+static FILE * leto_StatFile( void )
+{
+   char * szEnv = hb_getenv( "LETO_STATS" );
+   FILE * f = NULL;
+
+   if( szEnv && *szEnv && strcmp( szEnv, "0" ) )
+      f = fopen( strcmp( szEnv, "1" ) ? szEnv : "leto_stats.log", "a" );
+   if( szEnv )
+      hb_xfree( szEnv );
+   return f;
+}
+
+static void leto_StatTime( FILE * f )
+{
+   HB_MAXUINT ms = ( HB_MAXUINT ) hb_dateMilliSeconds() % 86400000;
+
+   fprintf( f, "%02u:%02u:%02u ", ( unsigned ) ( ms / 3600000 ), ( unsigned ) ( ms / 60000 % 60 ), ( unsigned ) ( ms / 1000 % 60 ) );
+}
+
+static void leto_StatOpen( LETOCONNECTION * pConnection )
+{
+   FILE * f = leto_StatFile();
+
+   if( f )
+   {
+      leto_StatTime( f );
+      fprintf( f, "connection %u opened, client %s, server %s, switches:%s%s%s\n", pConnection->iConnection,
+               LETO_KIT_ID, pConnection->szKit,
+               pConnection->fBottomPrefetch ? " LETO_BOTTOM_PREFETCH" : "",
+               pConnection->fDeferMoves ? " LETO_DEFER_MOVES" : "", pConnection->fOpenBag ? " LETO_OPEN_BAG" : "" );
+      fclose( f );
+      if( ! pConnection->pStat )
+      {
+         pConnection->pStat = ( LETOSTAT * ) hb_xgrabz( sizeof( LETOSTAT ) );
+         pConnection->pStat->ullStart = pConnection->pStat->ullLast = leto_MicroSec();
+      }
+   }
+}
+
+static void leto_StatSum( LETOSTAT * pStat, HB_ULONG * pulCount, HB_U64 * pullWait, HB_ULONG * pulSlow )
+{
+   int i, n;
+
+   *pulCount = *pulSlow = 0;
+   *pullWait = 0;
+   for( i = 0; i < LETO_STAT_KINDS; i++ )
+   {
+      *pulCount += pStat->aKind[ i ].ulCount;
+      *pullWait += pStat->aKind[ i ].ullWait;
+      for( n = 0; n < LETO_STAT_STEPS; n++ )
+      {
+         if( n > 0 && s_aStatStep[ n - 1 ] >= LETO_STAT_SLOW )
+            *pulSlow += pStat->aKind[ i ].aStep[ n ];
+      }
+   }
+}
+
+/* one line: what happened since the last one */
+static void leto_StatInterval( LETOCONNECTION * pConnection, HB_U64 ullNow )
+{
+   LETOSTAT * pStat = pConnection->pStat;
+   HB_ULONG   ulCount, ulSlow;
+   HB_U64     ullWait;
+   FILE *     f;
+
+   leto_StatSum( pStat, &ulCount, &ullWait, &ulSlow );
+   if( ulCount > pStat->ulLastCount && ( f = leto_StatFile() ) != NULL )
+   {
+      leto_StatTime( f );
+      fprintf( f, "connection %u: %.1f s, %lu waits, %.1f s waiting, %.2f ms each, %lu slow\n",
+               pConnection->iConnection, ( double ) ( ullNow - pStat->ullLast ) / 1000000,
+               ( unsigned long ) ( ulCount - pStat->ulLastCount ), ( double ) ( ullWait - pStat->ullLastWait ) / 1000000,
+               ( double ) ( ullWait - pStat->ullLastWait ) / 1000 / ( ulCount - pStat->ulLastCount ),
+               ( unsigned long ) ( ulSlow - pStat->ulLastSlow ) );
+      fclose( f );
+   }
+   pStat->ullLast = ullNow;
+   pStat->ullLastWait = ullWait;
+   pStat->ulLastCount = ulCount;
+   pStat->ulLastSlow = ulSlow;
+}
+
+static void leto_StatAdd( LETOCONNECTION * pConnection, char cKind, HB_U64 ullStart, HB_ULONG ulSent, HB_ULONG ulRecv )
+{
+   LETOSTAT * pStat = pConnection->pStat;
+   HB_U64     ullNow = leto_MicroSec(), ullWait = ullNow - ullStart;
+   int        n = 0, i = ( HB_UCHAR ) cKind - LETOCMD_OFFSET;
+
+   if( i < 0 || i >= LETO_STAT_KINDS )
+      i = 0;
+   while( n < LETO_STAT_STEPS - 1 && ullWait >= s_aStatStep[ n ] )
+      n++;
+   pStat->aKind[ i ].aStep[ n ]++;
+   if( ! pStat->aKind[ i ].ulCount++ || ullWait < pStat->aKind[ i ].ullMin )
+      pStat->aKind[ i ].ullMin = ullWait;
+   if( ullWait > pStat->aKind[ i ].ullMax )
+      pStat->aKind[ i ].ullMax = ullWait;
+   pStat->aKind[ i ].ullWait += ullWait;
+   pStat->aKind[ i ].ullSent += ulSent;
+   pStat->aKind[ i ].ullRecv += ulRecv;
+   if( ullNow - pStat->ullLast >= LETO_STAT_INTERVAL )
+      leto_StatInterval( pConnection, ullNow );
+}
+
+static void leto_StatClose( LETOCONNECTION * pConnection )
+{
+   LETOSTAT * pStat = pConnection->pStat;
+
+   if( pStat )
+   {
+      HB_U64   ullNow = leto_MicroSec(), ullWait;
+      HB_ULONG ulCount, ulSlow;
+      int      i, n;
+      FILE *   f;
+
+      leto_StatInterval( pConnection, ullNow );
+      leto_StatSum( pStat, &ulCount, &ullWait, &ulSlow );
+      if( ( f = leto_StatFile() ) != NULL )
+      {
+         leto_StatTime( f );
+         fprintf( f, "connection %u closed after %.1f s: %lu waits, %.1f s waiting, %lu slow (from %d ms)\n",
+                  pConnection->iConnection, ( double ) ( ullNow - pStat->ullStart ) / 1000000,
+                  ( unsigned long ) ulCount, ( double ) ullWait / 1000000, ( unsigned long ) ulSlow, LETO_STAT_SLOW / 1000 );
+         fprintf( f, "   sent without waiting: %lu, order changes sent along: %lu\n",
+                  ( unsigned long ) pStat->ulNoWait, ( unsigned long ) pStat->ulDeferred );
+         fprintf( f, "   kind   waits  seconds   avg ms   min ms    max ms   KB sent   KB recv"
+                     "     <5    <10    <20    <50   <100   <250  <1000  more ms\n" );
+         for( i = 0; i < LETO_STAT_KINDS; i++ )
+         {
+            if( ! pStat->aKind[ i ].ulCount )
+               continue;
+            fprintf( f, "   %c   %8lu %8.1f %8.2f %8.2f %9.2f %9lu %9lu", i + LETOCMD_OFFSET,
+                     ( unsigned long ) pStat->aKind[ i ].ulCount, ( double ) pStat->aKind[ i ].ullWait / 1000000,
+                     ( double ) pStat->aKind[ i ].ullWait / 1000 / pStat->aKind[ i ].ulCount,
+                     ( double ) pStat->aKind[ i ].ullMin / 1000, ( double ) pStat->aKind[ i ].ullMax / 1000,
+                     ( unsigned long ) ( pStat->aKind[ i ].ullSent / 1024 ), ( unsigned long ) ( pStat->aKind[ i ].ullRecv / 1024 ) );
+            for( n = 0; n < LETO_STAT_STEPS; n++ )
+               fprintf( f, " %6lu", ( unsigned long ) pStat->aKind[ i ].aStep[ n ] );
+            fprintf( f, "\n" );
+         }
+         fclose( f );
+      }
+      hb_xfree( pStat );
+      pConnection->pStat = NULL;
+   }
+}
+
 #if defined( LETO_POOL_TSD )
    typedef struct
    {
@@ -2095,6 +2250,9 @@ static HB_BOOL leto_DeferSend( LETOCONNECTION * pConnection )
 {
    HB_USHORT ui;
 
+   if( pConnection->pStat )
+      pConnection->pStat->ulDeferred += pConnection->uiDefer;
+
    for( ui = 0; ui < pConnection->uiDefer; ui++ )
    {
       char          szData[ 42 + LETO_MAX_TAGNAME ];
@@ -2140,6 +2298,8 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 {
    long    lRecv;
    HB_BOOL fDeferFailed = HB_FALSE;
+   HB_U64  ullStart = 0;
+   char    cKind = *szData;  /* szData can be the receive buffer */
 
       /* Do not send requests through an invalid connection */
       if( pConnection->hSocket == HB_NO_SOCKET ||
@@ -2153,6 +2313,8 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    if( ! ulLen )
       ulLen = strlen( szData );
 
+   if( pConnection->pStat )
+      ullStart = leto_MicroSec();
    if( pConnection->uiDefer && ! leto_DeferSend( pConnection ) )
       lRecv = 0;
    else
@@ -2202,7 +2364,9 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
          pConnection->fMustResync = HB_TRUE;
          pConnection->iError = 1000;
       }
-      else if( fDeferFailed )  /* the request was done with a wrong order */
+      else if( pConnection->pStat )
+         leto_StatAdd( pConnection, cKind, ullStart, ulLen + LETO_MSGSIZE_LEN, lRecv + LETO_MSGSIZE_LEN );
+      if( lRecv > 0 && fDeferFailed )  /* the request was done with a wrong order */
       {
          lRecv = 0;
          pConnection->iError = 1021;
@@ -2236,6 +2400,8 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
 
    if( pConnection->hSocketErr != HB_NO_SOCKET )
    {
+      if( pConnection->pStat )
+         pConnection->pStat->ulNoWait++;
       if( pConnection->uiDefer && ! leto_DeferSend( pConnection ) )
          ulRet = 0;
       else
@@ -4289,6 +4455,9 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
    }
    else
       pConnection->iConnectRes = LETO_ERR_SOCKET;
+
+   if( ! pConnection->iConnectRes )
+      leto_StatOpen( pConnection );
 }
 
 LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
@@ -4399,6 +4568,7 @@ void leto_SqlForgetAreas( LETOCONNECTION * pConnection )
 /* called from both version with 'LETO_NO_MT' and without MT */
 void LetoConnectionClose( LETOCONNECTION * pConnection )
 {
+   leto_StatClose( pConnection );
    leto_SqlForgetAreas( pConnection );
       #ifndef LETO_NO_THREAD
 

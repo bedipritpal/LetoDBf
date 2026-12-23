@@ -1953,6 +1953,12 @@ A. Internals
  The server has the bag open from USE until the next request of the client. An older server ignores this, and
  also one with No_Save_WA = 0 in letodb.ini, where the open bags of a table are shared by the users.
 
+ To measure where time is lost, set environment LETO_STATS=1 on the client ( or a file name instead of 1 ).
+ File leto_stats.log in the current directory then gets a line each ten seconds: requests which waited for the
+ server, the sum of these waits, and how many took 50 ms or more; and when the connection is closed a table per
+ kind of request ( letters of cmdleto.h ). With Debug = 1 or more the server logs at disconnect the same requests
+ with the time spent at the server. The difference of both is the network. No content is written, only counts.
+
       RddInfo( RDDI_BUFKEYNO[, <lSet> ] )                      ==> lOldSet
 
  Only use this if you need to very often query for OrdKeyNo(), e.g. during browsing to actualize the scrolbar.

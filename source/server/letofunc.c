@@ -245,6 +245,7 @@ extern HB_BOOL leto_ConnectIsLock( int iLock );
 
 extern void leto_SendError( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen );
 extern void leto_SendAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen );
+extern void leto_ReqStatLog( PUSERSTRU pUStru );
 extern void leto_SendAnswer2( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen, HB_BOOL bAllFine, int iError );
 extern HB_BOOL leto_AskAnswer( HB_SOCKET hSocket );
 extern void leto_Admin( PUSERSTRU pUStru, char * szData );
@@ -4596,6 +4597,12 @@ void leto_CloseUS( PUSERSTRU pUStru )
                      ( *( pUStru->szExename ) ? ( char * ) pUStru->szExename : szNull ),
                      pUStru->iUserStru - 1, s_uiUsersCurr, s_uiUsersMax,
                      s_uiTablesCurr, s_uiTablesMax );
+      leto_ReqStatLog( pUStru );
+   }
+   if( pUStru->pReqStat )  /* debug level was changed meanwhile */
+   {
+      hb_xfree( pUStru->pReqStat );
+      pUStru->pReqStat = NULL;
    }
 
    if( pUStru->szAddr )

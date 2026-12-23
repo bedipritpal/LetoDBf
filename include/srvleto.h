@@ -219,6 +219,14 @@ typedef struct
 #endif
 } AREASTRU, * PAREASTRU;                       /* 192 */
 
+typedef struct                               /* requests of one kind of a connection */
+{
+   HB_ULONG          ulCount;
+   HB_ULONG          ulSlow;                  /* of these with 50 ms or more at the server */
+   HB_U64            ullTime;                 /* us sum of time at the server, without waiting for the next request */
+   HB_U64            ullMax;                  /* us longest */
+} LETOREQSTAT;
+
 typedef struct
 {
    int               iUserStru;
@@ -248,6 +256,7 @@ typedef struct
    char              cDopcode[ LETO_DOPCODE_LEN + 1 ];   /* random bytes > 0 flexible mixed into LETO_PASSWORD */
    HB_BOOL           bLastAct;                /* temporary value, internal used as replace for void return value */
    HB_U64            llLastAct;               /* seconds ago of last activity */
+   LETOREQSTAT *     pReqStat;                /* count and time per kind of request, for the log at disconnect */
    HB_U64            ullCPULoad;              /* milliseconds sum of server CPU load for requests except network time */
    HB_ULONG          ulActTimeout;            /* max timespan in ms for a single request, used e.g. in DbEval() */
    LETO_LIST         AreasList;

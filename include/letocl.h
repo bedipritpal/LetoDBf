@@ -258,6 +258,30 @@ typedef struct _LETOSQLAREA
    struct _LETOSQLAREA * pNext;
 } LETOSQLAREA;
 
+#define LETO_STAT_KINDS  64   /* LETOCMD_OFFSET .. */
+#define LETO_STAT_STEPS   8
+
+typedef struct
+{
+   HB_U64            ullStart;             /* us, when the connection was opened */
+   HB_U64            ullLast;              /* us, when the last interval was written */
+   HB_U64            ullLastWait;          /* us waited, count of waits and slow ones up to then */
+   HB_ULONG          ulLastCount;
+   HB_ULONG          ulLastSlow;
+   HB_ULONG          ulNoWait;             /* requests sent without waiting for an answer */
+   HB_ULONG          ulDeferred;           /* order changes which travelled with another request */
+   struct
+   {
+      HB_ULONG       ulCount;
+      HB_U64         ullSent;              /* bytes */
+      HB_U64         ullRecv;
+      HB_U64         ullWait;              /* us */
+      HB_U64         ullMin;
+      HB_U64         ullMax;
+      HB_ULONG       aStep[ LETO_STAT_STEPS ];  /* count of waits by duration */
+   } aKind[ LETO_STAT_KINDS ];
+} LETOSTAT;
+
 typedef struct _LETOCONNECTION_
 {
    unsigned int      iConnection;          /* ID of connection */
@@ -354,6 +378,7 @@ typedef struct _LETOCONNECTION_
    unsigned long     ulBagRecNo;           /* record of the table after USE */
    char *            pBagAnswer;           /* answer for OrdListAdd() that came with USE */
    HB_ULONG          ulBagLen;
+   LETOSTAT *        pStat;                /* measured waits, only with environment LETO_STATS */
 } LETOCONNECTION;                          /* 408 */
 
 

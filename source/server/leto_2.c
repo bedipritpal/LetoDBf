@@ -83,7 +83,7 @@
    #define HB_GC_UNLOCKX()     hb_threadLeaveCriticalSection( &s_SocksMtx )
 #endif
 
-#if defined( HB_OS_UNIX ) && ( defined( CLOCK_MONOTONIC ) || defined( CLOCK_MONOTONIC_RAW ) )
+#if defined( HB_OS_WIN ) || ( defined( HB_OS_UNIX ) && ( defined( CLOCK_MONOTONIC ) || defined( CLOCK_MONOTONIC_RAW ) ) )
    #define LETO_CPU_STATISTIC
 #endif
 #define LETO_UDP_TIMEOUT    60000
@@ -1577,6 +1577,60 @@ static HB_THREAD_STARTFUNC( healthy )
    HB_THREAD_END
 }
 
+#ifdef LETO_CPU_STATISTIC
+static void leto_ReqStatAdd( PUSERSTRU pUStru, const char cCmd, HB_U64 ullTime )
+{
+   int iCmd = ( HB_UCHAR ) cCmd - LETOCMD_OFFSET;
+
+   if( iCmd >= 0 && iCmd < LETOCMD_SETLEN )
+   {
+      LETOREQSTAT * pStat;
+
+      if( ! pUStru->pReqStat )
+         pUStru->pReqStat = ( LETOREQSTAT * ) hb_xgrabz( sizeof( LETOREQSTAT ) * LETOCMD_SETLEN );
+      pStat = pUStru->pReqStat + iCmd;
+      pStat->ulCount++;
+      pStat->ullTime += ullTime;
+      if( ullTime >= 50000 )
+         pStat->ulSlow++;
+      if( ullTime > pStat->ullMax )
+         pStat->ullMax = ullTime;
+   }
+}
+#endif
+
+/* write into log how many requests of each kind were done for a connection, and how long this took at the server */
+void leto_ReqStatLog( PUSERSTRU pUStru )
+{
+   if( pUStru->pReqStat )
+   {
+      HB_ULONG ulCount = 0, ulSlow = 0;
+      HB_U64   ullTime = 0;
+      int      iCmd;
+
+      for( iCmd = 0; iCmd < LETOCMD_SETLEN; iCmd++ )
+      {
+         ulCount += pUStru->pReqStat[ iCmd ].ulCount;
+         ulSlow += pUStru->pReqStat[ iCmd ].ulSlow;
+         ullTime += pUStru->pReqStat[ iCmd ].ullTime;
+      }
+      leto_writelog( NULL, -1, "INFO: %s:%d %lu requests took %.1f s at the server, %lu of them 50 ms or more",
+                     pUStru->szAddr ? ( char * ) pUStru->szAddr : "", pUStru->iPort, ulCount, ( double ) ullTime / 1000000, ulSlow );
+      for( iCmd = 0; iCmd < LETOCMD_SETLEN; iCmd++ )
+      {
+         LETOREQSTAT * pStat = pUStru->pReqStat + iCmd;
+
+         if( pStat->ulCount )
+            leto_writelog( NULL, -1, "INFO:    %c %-13s %8lu, %8.1f s, avg %8.2f ms, max %8.2f ms, slow %lu",
+                           iCmd + LETOCMD_OFFSET, leto_CmdToHuman( ( char ) ( iCmd + LETOCMD_OFFSET ) ), pStat->ulCount,
+                           ( double ) pStat->ullTime / 1000000, ( double ) pStat->ullTime / 1000 / pStat->ulCount,
+                           ( double ) pStat->ullMax / 1000, pStat->ulSlow );
+      }
+      hb_xfree( pUStru->pReqStat );
+      pUStru->pReqStat = NULL;
+   }
+}
+
 /* ### connection specific thread, one for each connection, this is their main loop ### */
 static HB_THREAD_STARTFUNC( thread2 )
 {
@@ -1586,6 +1640,7 @@ static HB_THREAD_STARTFUNC( thread2 )
 #ifdef LETO_CPU_STATISTIC
    HB_U64    llTimePoint;
    HB_U64    ullTimeElapse;
+   char      cReqKind;
 #endif
    int       iChange;
 #ifdef USE_LZ4
@@ -1901,6 +1956,9 @@ static HB_THREAD_STARTFUNC( thread2 )
       }
 
       pUStru->ulDataLen = ulRecvLen;
+#ifdef LETO_CPU_STATISTIC
+      cReqKind = *( ( char * ) pUStru->pBuffer );
+#endif
 
       if( iDebugMode() >= 15 )
       {
@@ -1998,6 +2056,8 @@ static HB_THREAD_STARTFUNC( thread2 )
 #ifdef LETO_CPU_STATISTIC
       ullTimeElapse = ( HB_U64 ) ( leto_MicroSec() - llTimePoint );
       pUStru->ullCPULoad += ullTimeElapse;
+      if( iDebugMode() > 0 )
+         leto_ReqStatAdd( pUStru, cReqKind, ullTimeElapse );
 #endif
 
       HB_GC_LOCKS();

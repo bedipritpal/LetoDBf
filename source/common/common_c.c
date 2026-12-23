@@ -297,7 +297,14 @@ HB_U64 leto_MicroSec( void )
       clock_gettime( CLOCK_MONOTONIC_RAW, &ts );
    #endif
 
-   return ( HB_U64 ) ( ts.tv_sec * 1000000 ) + ( ts.tv_nsec / 1000 );
+   return ( HB_U64 ) ts.tv_sec * 1000000 + ( ts.tv_nsec / 1000 );
+#elif defined( HB_OS_WIN )
+   LARGE_INTEGER liFreq, liCount;
+
+   if( ! QueryPerformanceFrequency( &liFreq ) || liFreq.QuadPart <= 0 || ! QueryPerformanceCounter( &liCount ) )
+      return 0;
+   return ( HB_U64 ) ( liCount.QuadPart / liFreq.QuadPart ) * 1000000 +
+          ( HB_U64 ) ( liCount.QuadPart % liFreq.QuadPart ) * 1000000 / ( HB_U64 ) liFreq.QuadPart;
 #else
    return 0;
 #endif

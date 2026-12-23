@@ -3,6 +3,21 @@
 */
 
 2026-12-23  Pritpal Bedi
+  * include/letocl.h
+  * include/srvleto.h
+  * source/client/letocl.c
+  * source/common/common_c.c
+  * source/server/leto_2.c
+  * source/server/letofunc.c
+  * Readme.txt
+    + Client: environment LETO_STATS=<file> ( 1 = leto_stats.log ), off by
+      default: measures how long requests wait for the server, per kind of
+      request. A line each ten seconds and a table when the connection is
+      closed. Only counts and times, never content.
+    + Server: with Debug > 0 count and time of the requests per kind are
+      logged at disconnect, the time without network.
+    + leto_MicroSec() for Windows, so CPU statistic works there, too.
+
   * source/client/leto1.c
     % LETOF_DEFERMOVES(): IndexOrd(), ordName(), ordKey(), ordBagName() and
       dbOrderInfo() for these do not ask for the record of a deferred DbGoto().
