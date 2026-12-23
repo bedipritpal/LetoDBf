@@ -2245,10 +2245,79 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
    return ( long ) ulSent;
 }
 
-/* send the noted order [list] changes before a request; their answers are read by leto_DeferRecv() */
-static HB_BOOL leto_DeferSend( LETOCONNECTION * pConnection )
+/* read the answers of sent order changes; returns HB_FALSE for a connection error */
+static HB_BOOL leto_DeferRecv( LETOCONNECTION * pConnection )
+{
+   while( pConnection->uiDeferUnread )
+   {
+      if( leto_Recv( pConnection ) <= 0 )
+         return HB_FALSE;
+      pConnection->uiDeferUnread--;
+      if( *pConnection->szBuffer == '-' )
+         pConnection->fDeferFailed = HB_TRUE;
+   }
+   return HB_TRUE;
+}
+
+/* send one order change as own message. With encryption both directions share one initialization vector,
+ * so there the answer must be read before anything else is sent. */
+static HB_BOOL leto_DeferSingle( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
+{
+   if( ! leto_Send( pConnection, szData, ulLen ) )
+      return HB_FALSE;
+   pConnection->uiDeferUnread++;
+   return ! pConnection->fZipCrypt || leto_DeferRecv( pConnection );
+}
+
+/* send complete messages, each already with its length, over a connection without compression/ encryption */
+static HB_BOOL leto_SendPlain( LETOCONNECTION * pConnection, const char * szFrames, HB_ULONG ulLen )
+{
+   HB_ULONG ulSent = 0;
+   long     lTmp;
+   int      iErr;
+#if defined( MSG_NOSIGNAL )
+   int      iFlags = MSG_NOSIGNAL;
+#else
+   int      iFlags = 0;
+#endif
+
+   while( ulSent < ulLen )
+   {
+      lTmp = send( pConnection->hSocket, szFrames + ulSent, ulLen - ulSent, iFlags );
+      if( lTmp > 0 )
+         ulSent += lTmp;
+      else
+      {
+         iErr = LETO_SOCK_GETERROR();
+         if( lTmp == 0 || ! LETO_SOCK_IS_EINTR( iErr ) )
+         {
+#if ! defined( __HARBOUR30__ ) && ! defined( __LETO_C_API__ )  /* new function since 2015/08/17 */
+            if( iErr )
+               hb_socketSetError( iErr );
+#endif
+            return HB_FALSE;
+         }
+      }
+   }
+   return HB_TRUE;
+}
+
+/* add a message with its length to several to send at once */
+static HB_ULONG leto_DeferAdd( char * szFrames, HB_ULONG ulPos, const char * szData, unsigned long ulLen )
+{
+   HB_PUT_LE_UINT32( szFrames + ulPos, ulLen );
+   memcpy( szFrames + ulPos + LETO_MSGSIZE_LEN, szData, ulLen );
+   return ulPos + LETO_MSGSIZE_LEN + ulLen;
+}
+
+/* send the noted order [list] changes together with the request szData; their answers are read by leto_DeferRecv().
+ * On a connection without compression/ encryption all go in one send(), so mostly in one network packet. */
+static long leto_DeferSend( LETOCONNECTION * pConnection, const char * szRequest, unsigned long ulRequest )
 {
    HB_USHORT ui;
+   HB_BOOL   fOneSend = ! pConnection->zstream;
+   HB_ULONG  ulPos = 0;
+   char      szFrames[ LETO_DEFER_MAX * 2 * ( LETO_MSGSIZE_LEN + 42 + LETO_MAX_TAGNAME ) + LETO_ONESEND_MAX ];
 
    if( pConnection->pStat )
       pConnection->pStat->ulDeferred += pConnection->uiDefer;
@@ -2261,43 +2330,51 @@ static HB_BOOL leto_DeferSend( LETOCONNECTION * pConnection )
       if( pConnection->aDefer[ ui ].fClear )
       {
          ulLen = eprintf( szData, "%c;%lu;04;", LETOCMD_ord, pConnection->aDefer[ ui ].hTable );
-         if( ! leto_Send( pConnection, szData, ulLen ) )
-            return HB_FALSE;
-         pConnection->uiDeferUnread++;
+         if( fOneSend )
+         {
+            ulPos = leto_DeferAdd( szFrames, ulPos, szData, ulLen );
+            pConnection->uiDeferUnread++;
+         }
+         else if( ! leto_DeferSingle( pConnection, szData, ulLen ) )
+            return 0;
       }
       if( pConnection->aDefer[ ui ].fOrder )
       {
          ulLen = eprintf( szData, "%c;%lu;11;%s;0;", LETOCMD_ord, pConnection->aDefer[ ui ].hTable,
                           pConnection->aDefer[ ui ].szTag );
-         if( ! leto_Send( pConnection, szData, ulLen ) )
-            return HB_FALSE;
-         pConnection->uiDeferUnread++;
+         if( fOneSend )
+         {
+            ulPos = leto_DeferAdd( szFrames, ulPos, szData, ulLen );
+            pConnection->uiDeferUnread++;
+         }
+         else if( ! leto_DeferSingle( pConnection, szData, ulLen ) )
+            return 0;
       }
    }
    pConnection->uiDefer = 0;
 
-   return HB_TRUE;
-}
-
-/* returns HB_FALSE for a connection error; *pfFailed is set if the server refused an order change */
-static HB_BOOL leto_DeferRecv( LETOCONNECTION * pConnection, HB_BOOL * pfFailed )
-{
-   while( pConnection->uiDeferUnread )
+   if( fOneSend )
    {
-      if( leto_Recv( pConnection ) <= 0 )
-         return HB_FALSE;
-      pConnection->uiDeferUnread--;
-      if( *pConnection->szBuffer == '-' )
-         *pfFailed = HB_TRUE;
+      HB_BOOL fAll = ulRequest <= LETO_ONESEND_MAX - LETO_MSGSIZE_LEN;
+
+      if( fAll )
+         ulPos = leto_DeferAdd( szFrames, ulPos, szRequest, ulRequest );
+      if( ! leto_SendPlain( pConnection, szFrames, ulPos ) )
+         return 0;
+      if( fAll )
+      {
+         pConnection->ulSendCount++;
+         return ( long ) ulRequest;
+      }
    }
-   return HB_TRUE;
+
+   return leto_Send( pConnection, szRequest, ulRequest );
 }
 
 /* splitted send and receive -- this func calls both after another */
 long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
 {
    long    lRecv;
-   HB_BOOL fDeferFailed = HB_FALSE;
    HB_U64  ullStart = 0;
    char    cKind = *szData;  /* szData can be the receive buffer */
 
@@ -2315,8 +2392,8 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 
    if( pConnection->pStat )
       ullStart = leto_MicroSec();
-   if( pConnection->uiDefer && ! leto_DeferSend( pConnection ) )
-      lRecv = 0;
+   if( pConnection->uiDefer )
+      lRecv = leto_DeferSend( pConnection, szData, ulLen );
    else
       lRecv = leto_Send( pConnection, szData, ulLen );
 #ifndef LETO_NO_THREAD
@@ -2347,7 +2424,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 
    if( lRecv > 0 )  /* only receive in case of no above send errors */
    {
-      if( ! pConnection->fMustResync && leto_DeferRecv( pConnection, &fDeferFailed ) )
+      if( ! pConnection->fMustResync && leto_DeferRecv( pConnection ) )
          lRecv = leto_Recv( pConnection );
       else
          lRecv = 0;
@@ -2366,8 +2443,9 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
       }
       else if( pConnection->pStat )
          leto_StatAdd( pConnection, cKind, ullStart, ulLen + LETO_MSGSIZE_LEN, lRecv + LETO_MSGSIZE_LEN );
-      if( lRecv > 0 && fDeferFailed )  /* the request was done with a wrong order */
+      if( lRecv > 0 && pConnection->fDeferFailed )  /* the request was done with a wrong order */
       {
+         pConnection->fDeferFailed = HB_FALSE;
          lRecv = 0;
          pConnection->iError = 1021;
       }
@@ -2402,8 +2480,8 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
    {
       if( pConnection->pStat )
          pConnection->pStat->ulNoWait++;
-      if( pConnection->uiDefer && ! leto_DeferSend( pConnection ) )
-         ulRet = 0;
+      if( pConnection->uiDefer )
+         ulRet = leto_DeferSend( pConnection, szData, ulLen );
       else
          ulRet = leto_Send( pConnection, szData, ulLen );
 
@@ -4130,6 +4208,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->uiBagMiss = 0;
       pConnection->szBagUse = pConnection->pBagAnswer = NULL;
       pConnection->uiDefer = pConnection->uiDeferUnread = 0;
+      pConnection->fDeferFailed = HB_FALSE;
       memset( pConnection->cDopcode, 0, LETO_DOPCODE_LEN + 1 );
       pConnection->hSockPipe[ 0 ] = FS_ERROR;
       pConnection->hSockPipe[ 1 ] = FS_ERROR;

@@ -4,6 +4,14 @@
 
 2026-12-23  Pritpal Bedi
   * include/letocl.h
+  * source/client/letocl.c
+    % LETOF_DEFERMOVES(): waiting order changes and the request go with one
+      send(), before each had its own small network packet.
+    ! LETOF_DEFERMOVES() with an encrypted connection ( leto_ToggleZip() with
+      password ) ended in error 1000: the encryption needs request and answer
+      strictly in turn. There each order change now waits for its answer.
+
+  * include/letocl.h
   * include/srvleto.h
   * source/client/letocl.c
   * source/common/common_c.c
