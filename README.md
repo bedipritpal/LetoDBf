@@ -53,6 +53,109 @@
  Check Readme.txt for detailed help. Wish much fun.
  elch
 
+### Native DBF SQL queries and writes
+
+`leto_SQLQuery()` runs a read-only subset of SQL directly through the
+Harbour DBFCDX RDD. No SQLite or ADS library is required. Build the client
+with `hbmk2 rddleto.hbp`.
+
+```harbour
+aResult := leto_SQLQuery( ;
+   "SELECT c.nome, p.valor FROM clientes c " + ;
+   "INNER JOIN pedidos p ON c.codigo = p.cliente " + ;
+   "WHERE p.valor > 100 ORDER BY p.valor DESC" )
+```
+
+The default files are `clientes.dbf` and `pedidos.dbf`. The function returns
+an array of rows, each containing the selected values in order. It returns
+NIL and sets `cError` on failure. The fourth optional argument, passed by
+reference, receives `{ numberOfSeeks, numberOfScans, recordsVisited }`.
+
+When the source argument is omitted or NIL, the current LETO connection
+is used. Without an active connection, names resolve to local DBFCDX
+files. Table names come from FROM and JOIN and receive the .dbf extension.
+
+```harbour
+leto_Connect( cAddress )
+aResult := leto_SQLQuery( cSql )
+```
+
+To retrieve an error, use `leto_SQLQuery( cSql, NIL, @cError )`.
+An explicit address beginning with `//` selects LETO, while a local
+directory such as `"./data/"` selects DBFCDX. For exceptional filenames
+or mixed sources, the second argument can also be a source map with
+entries `{ "sql_name", "path", "RDD" }`.
+
+The default RDD for mapped sources is DBFCDX. With LETO, the server's
+configured RDD and access rules apply. SQL execution takes place in the
+client, so scans can generate network traffic. Use a simple CDX tag on the
+joined field for indexed lookups. Conditional, unique and custom tags are
+not used for join lookups.
+
+Supported syntax includes SELECT field lists or *, FROM with aliases,
+INNER JOIN / JOIN with a single field equality, WHERE with comparisons
+joined by AND, and ORDER BY with ASC or DESC. String literals use single
+quotes. Each query is limited to 100,000 result rows. Deleted records are
+excluded. Queries do not provide a transactional snapshot. SQL functions,
+aggregation, OR and outer joins are not yet supported.
+
+### SQL writes through LETO
+
+With an active LETO connection, use `leto_SQLExec()` for INSERT, UPDATE
+and DELETE. Values can be passed as positional parameters.
+
+```harbour
+n := leto_SQLExec( ;
+   "UPDATE clientes SET CLIENTE = ? WHERE COD_CLIENT = ?", ;
+   { "JOAO", "000001" }, @cError, @nAffected )
+IF n == NIL
+   ? cError
+ENDIF
+```
+
+INSERT supports one VALUES list. UPDATE supports field assignments and
+DELETE marks records as deleted. WHERE supports comparisons joined by AND.
+Omitting WHERE updates or deletes all non-deleted records.
+
+Outside an existing transaction, each write opens a shared writable LETO
+area, starts a LETO transaction, locks records as needed and commits.
+The returned value is the affected count, or NIL on error. A communication
+failure during commit can leave the outcome unknown, in which case
+nAffected is NIL. Verify the data before retrying.
+
+SQL can also participate in a transaction on the current LETO connection:
+
+```harbour
+leto_BeginTransaction()
+n := leto_SQLExec("UPDATE clientes SET CLIENTE = ? WHERE COD_CLIENT = ?", ;
+                  { "JOAO", "000001" }, @cError, @nAffected)
+IF n == NIL
+   leto_Rollback(.F.)
+ELSEIF ! leto_CommitTransaction(.F.)
+   /* Check whether the transaction is still active before rolling back. */
+   IF leto_ConnectionInTransaction()
+      leto_Rollback(.F.)
+   ENDIF
+ENDIF
+```
+
+SQL retains its own work areas until commit or rollback. Statements must
+run on the transaction's owning thread and current connection. A failure
+after a write starts makes the transaction rollback-only. Commit then
+returns false and the caller must roll back. Validation failures before
+a write starts leave the transaction usable. Nested transactions and
+savepoints are not supported.
+
+LETO assigns record numbers for buffered appends at commit. SQL rejects
+reads and updates of a table with pending SQL inserts until commit.
+Separate LETO work areas have separate transaction buffers keyed by
+server table handle. Changes made through an independently opened area
+are not guaranteed to be visible to SQL before commit. Use SQL consistently
+for a table within the transaction when read-your-writes is needed.
+SQL writes require LETO. Local DBFCDX remains available for reads.
+LETO transaction buffering does not by itself guarantee crash recovery
+or isolation equivalent to a transactional SQL server.
+
 ### Optional SQLite support
 
 Build the server with `hbmk2 letodb.hbp -env:LETO_SQLITE=yes` and SQLite 3.31

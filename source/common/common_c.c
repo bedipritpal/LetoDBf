@@ -494,15 +494,15 @@ const char * leto_stristr( const char * s1, const char * s2 )
          s3 = s1;
          while( *s0 && *s1 )
          {
-            if( s_Upper[ ( const unsigned char ) *s1++ ] == s_Upper[ ( const unsigned char ) *s0 ] )
+            if( s_Upper[ ( const unsigned char ) *s1 ] == s_Upper[ ( const unsigned char ) *s0 ] )
+            {
+               s1++;
                s0++;
+            }
             else
             {
-              if( *s1 )
-              {
-                 s0 = s2;
-                 s1 = s3;
-              }
+              s0 = s2;
+              s1 = s3;
               break;
             }
          }
@@ -609,12 +609,19 @@ HB_FUNC( LETO_BSEARCH )
 HB_FUNC( LETO_SSEARCH )
 {
    const char * szString = hb_parc( 1 );
-   const char * ptr = szString + hb_parclen( 1 ) - 1;
+   HB_SIZE      nLen = hb_parclen( 1 );
+   const char * ptr;
    char         szSearch[ 4 ];
    const char * ptr2 = szSearch + 3;
    const char * psc, * psc2;
    HB_BOOL      bFound = HB_FALSE;
 
+   if( ! szString || nLen < 4 )
+   {
+      hb_retl( HB_FALSE );
+      return;
+   }
+   ptr = szString + nLen - 1;
    HB_PUT_BE_UINT32( szSearch, ( HB_U32 ) hb_parnl( 2 ) );
    while( ptr > szString + 2 )
    {

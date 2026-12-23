@@ -151,6 +151,11 @@ Nas configurações do widget, informe:
 - Caminho do auxiliar: caminho completo, por exemplo
   /home/usuario/.local/bin/leto_monitor_query.
 
+O auxiliar lê [LETO], USUARIO e SENHA de ~/.config/sciweb/sciweb.ini.
+SCIWEB_INI pode indicar outro caminho. Sem credenciais completas, conecta
+sem senha. Proteja o arquivo com chmod 600. O widget não passa a senha na
+linha de comando.
+
 O widget compacto mostra o mini gráfico de tráfego quando conectado e o
 indicador “OFF” quando o servidor está indisponível. Clique para abrir o gráfico
 completo. A data e o tempo desde o início do monitor aparecem no popup e no

@@ -2,7 +2,7 @@
 REQUEST LETO
 
 FUNCTION Main( cAddress, cUser, cPassword, cNonce )
-   LOCAL aInfo
+   LOCAL aInfo, aCred
 
    HB_SYMBOL_UNUSED( cNonce )
 
@@ -16,8 +16,16 @@ FUNCTION Main( cAddress, cUser, cPassword, cNonce )
       cAddress += "/"
    ENDIF
 
+   /* O widget não envia senhas pela linha de comando. */
+   IF ValType( cUser ) == "C" .AND. ! Empty( cUser ) .AND. ;
+      ValType( cPassword ) == "C" .AND. ! Empty( cPassword )
+      aCred := { cUser, cPassword }
+   ELSE
+      aCred := QueryCredentials()
+   ENDIF
+
    RddSetDefault( "LETO" )
-   IF leto_Connect( cAddress, cUser, cPassword, 3000, , .T. ) == -1
+   IF leto_Connect( cAddress, aCred[ 1 ], aCred[ 2 ], 3000, , .T. ) == -1
       EmitLine( "ERROR" + Chr( 9 ) + "CONNECT" )
       ERRORLEVEL( 1 )
       RETURN Nil
@@ -37,6 +45,42 @@ FUNCTION Main( cAddress, cUser, cPassword, cNonce )
       Chr( 9 ) + LTRIM( aInfo[ 8 ] ) )
    ERRORLEVEL( 0 )
 RETURN Nil
+
+STATIC FUNCTION QueryCredentials()
+   LOCAL cIni := GetEnv( "SCIWEB_INI" )
+   LOCAL cConfig, hIni, hLeto, cUser, cPassword
+
+   IF Empty( cIni )
+      cConfig := GetEnv( "XDG_CONFIG_HOME" )
+      IF Empty( cConfig )
+         cConfig := GetEnv( "HOME" )
+         IF ! Empty( cConfig )
+            cConfig := hb_DirSepAdd( cConfig ) + ".config"
+         ENDIF
+      ENDIF
+      IF ! Empty( cConfig )
+         cIni := hb_DirSepAdd( cConfig ) + "sciweb/sciweb.ini"
+      ENDIF
+   ENDIF
+
+   IF Empty( cIni ) .OR. ! hb_FileExists( cIni )
+      RETURN { Nil, Nil }
+   ENDIF
+   hIni := hb_iniRead( cIni, .F. )
+   IF ValType( hIni ) != "H"
+      RETURN { Nil, Nil }
+   ENDIF
+   hLeto := hb_HGetDef( hIni, "LETO", { => } )
+   IF ValType( hLeto ) != "H"
+      RETURN { Nil, Nil }
+   ENDIF
+   cUser := hb_HGetDef( hLeto, "USUARIO", "" )
+   cPassword := hb_HGetDef( hLeto, "SENHA", "" )
+   IF ValType( cUser ) != "C" .OR. ValType( cPassword ) != "C" .OR. ;
+      Empty( cUser ) .OR. Empty( cPassword )
+      RETURN { Nil, Nil }
+   ENDIF
+RETURN { cUser, cPassword }
 
 STATIC FUNCTION EmitLine( cLine )
    LOCAL cOutput := cLine + hb_eol()

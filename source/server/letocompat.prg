@@ -317,7 +317,7 @@ STATIC FUNCTION s_Zip( cDirName, acFiles, nLevel, cPassword, acExclude, lWithPat
    ENDIF
 
    IF cOut == NIL
-      nH := hb_FTempCreateEx( @cTmp, hb_DirTemp(), "letozip", ".zip" )
+      nH := hb_FTempCreateEx( @cTmp, hb_DirSepAdd( leto_GetAppOptions( 1 ) ), "letozip", ".zip" )
    ELSE
       nH := FCreate( cTmp := cOut + ".letotmp" )
    ENDIF
@@ -460,7 +460,7 @@ STATIC FUNCTION s_UnZip( cDirName, cZip, cPassword, lOverwrite, lWithPath )
       RETURN s_ZipFail( "unzip: path outside data directory: " + hb_CStr( cDirName ) )
    ENDIF
 
-   nH := hb_FTempCreateEx( @cTmp, hb_DirTemp(), "letozip", ".zip" )
+   nH := hb_FTempCreateEx( @cTmp, hb_DirSepAdd( leto_GetAppOptions( 1 ) ), "letozip", ".zip" )
    IF nH == F_ERROR
       RETURN s_ZipFail( "unzip: cannot create temporary archive" )
    ELSEIF FWrite( nH, cZip ) != hb_BLen( cZip )
@@ -478,7 +478,8 @@ STATIC FUNCTION s_UnZip( cDirName, cZip, cPassword, lOverwrite, lWithPath )
 STATIC FUNCTION s_UnZipFile( cDir, cArchive, cPassword, lOverwrite, lWithPath )
 
    LOCAL hUnzip, nH, nErr, cName, tDate, nSize, lCrypted, nEntries := 0, nBytes := 0
-   LOCAL aName := {}, aTarget := {}, aDate := {}, cTarget, cInUse, lOk, cBuf, nRead, nWritten, cPart
+   LOCAL aName := {}, aTarget := {}, aDate := {}, aSize := {}, aCRC := {}, cTarget, cInUse, lOk, cBuf, nRead, nWritten, cPart
+   LOCAL nCRC, nActualCRC, nActualSize
    LOCAL nStart := hb_MilliSeconds()
 
    hb_default( @lOverwrite, .F. )
@@ -492,7 +493,7 @@ STATIC FUNCTION s_UnZipFile( cDir, cArchive, cPassword, lOverwrite, lWithPath )
    nErr := hb_unzipFileFirst( hUnzip )
    DO WHILE nErr == 0
       cName := ""
-      hb_unzipFileInfo( hUnzip, @cName, @tDate,,,,, @nSize,, @lCrypted )
+      hb_unzipFileInfo( hUnzip, @cName, @tDate,,,,, @nSize,, @lCrypted,, @nCRC )
       cName := StrTran( cName, "\", "/" )
       IF ++nEntries > ZIP_MAXENTRIES .OR. ( nBytes += nSize ) > ZIP_MAXBYTES
          lOk := s_ZipFail( "unzip: resource budget exceeded" )
@@ -519,6 +520,8 @@ STATIC FUNCTION s_UnZipFile( cDir, cArchive, cPassword, lOverwrite, lWithPath )
          AAdd( aName, cName )
          AAdd( aTarget, cTarget )
          AAdd( aDate, tDate )
+         AAdd( aSize, nSize )
+         AAdd( aCRC, nCRC )
       ENDIF
       nErr := hb_unzipFileNext( hUnzip )
    ENDDO
@@ -545,7 +548,11 @@ STATIC FUNCTION s_UnZipFile( cDir, cArchive, cPassword, lOverwrite, lWithPath )
                hb_unzipFileClose( hUnzip )
                lOk := s_ZipFail( "unzip: cannot write target: " + cName )
             ELSE
+               nActualSize := 0
+               nActualCRC := 0
                DO WHILE ( nRead := hb_unzipFileRead( hUnzip, @cBuf, ZIP_BUFSIZE ) ) > 0
+                  nActualSize += nRead
+                  nActualCRC := hb_crc32( Left( cBuf, nRead ), nActualCRC )
                   nWritten := FWrite( nH, cBuf, nRead )
                   IF nWritten != nRead
                      lOk := s_ZipFail( "unzip: cannot write target: " + cName )
@@ -559,7 +566,8 @@ STATIC FUNCTION s_UnZipFile( cDir, cArchive, cPassword, lOverwrite, lWithPath )
                   lOk := s_ZipFail( "unzip: cannot write target: " + cName )
                ENDIF
                /* close reports a CRC mismatch when the whole entry was read */
-               IF ( hb_unzipFileClose( hUnzip ) != 0 .OR. nRead < 0 ) .AND. lOk
+               IF ( hb_unzipFileClose( hUnzip ) != 0 .OR. nRead < 0 .OR. ;
+                    nActualSize != aSize[ nSize ] .OR. nActualCRC != aCRC[ nSize ] ) .AND. lOk
                   lOk := s_ZipFail( "unzip: entry failed (bad password or corrupt data): " + cName )
                ENDIF
                IF lOk

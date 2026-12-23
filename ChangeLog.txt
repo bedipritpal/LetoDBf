@@ -2,6 +2,294 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-22  Pritpal Bedi
+  * source/client/letocl.c
+    + -DLETO_NO_CONNECTION_LOCKING builds the client with the single
+      process-wide lock instead of connection-scoped locking, to compare.
+    % leto_TraceOn(): no critical section once the setting is known.
+  * source/server/letofunc.c
+    % DataPath jail link checks, measured on Windows: a report doing 6100
+      table opens spent 11.9 s of 28 s in 125600 link checks.
+      - leto_InitIndex() built the table's path with leto_DataPath(), which
+        walked every folder again for each tag of each opened index bag; the
+        table name was already confined and checked at open, so it is no
+        longer checked there ( 10 walks per open for a 10 tag bag ).
+      - open/create table and index: the client name is checked once; the
+        in-place rewrite after that check no longer repeats the link walk.
+      - leto_PathHasNoLinks(): each connection thread remembers the last 4
+        folders it walked without finding a link, and for a name in such a
+        folder checks only the name itself. Missing folders are not kept.
+        Limit: a folder replaced by a link by another local process while
+        a connection is open is not seen by that connection; new
+        connections walk it again.
+      - leto_PathJailOk() ( table and index open/create only ) checks the
+        client name for DataPath confinement but no longer for links: the
+        final file name is checked for links right after, so each name is
+        checked once instead of twice.
+      - leto_TablePathOk() on Windows: one FindFirstFileExW( "name.*" )
+        returns all companions with their attributes, instead of six
+        GetFileAttributesW() calls; falls back to the per-name check if the
+        lookup fails.
+    % leto_TablePathOk(): check the six companion names ( .cdx, .fpt ... )
+      by their own name only; their folders are the table's, already walked.
+      Per table open on Windows this is about 10 instead of 24
+      GetFileAttributesW() calls for a path two folders deep.
+    ! leto_PathHasNoLinks(): stop at a directory mask ( '*' or '?' ). On
+      Windows GetFileAttributesW() fails a mask with ERROR_INVALID_NAME, so
+      every directory listing with a mask through the DataPath jail was
+      refused and came back empty ( e.g. Directory( "data\*.dbf" ) ). The
+      folders above the mask are still checked, and each matched name is
+      checked again when it is opened.
+
+2026-07-31  Itamar Lins (itamarlins @ gmail.com)
+  + include/letotxid.h
+  * include/srvleto.h
+  * source/server/letofunc.c
+  * source/client/leto1.c
+    Add an optional server table identity capability and
+    leto_TableIdentity() for the selected LETO area. Probe support
+    before requesting the identity from the server.
+  + tests/test_table_identity.prg
+  * docs/transaction-visibility.md
+    Test shared and distinct table identities and legacy server fallback.
+    Document identity lifetime and remaining transaction visibility work.
+
+2026-07-31  Itamar Lins (itamarlins @ gmail.com)
+  + source/client/leto_sql.prg
+    Add parameterized INSERT, UPDATE and DELETE over LETO. Use the
+    current connection by default and join an existing transaction.
+    Retain SQL work areas until commit or rollback and prevent commit
+    after a partial SQL write failure.
+  * source/client/leto1.c
+  * source/client/letocl.c
+  * include/letocl.h
+    Manage SQL work areas through the LETO transaction lifecycle.
+    Fix the transaction record lookup cache when only the table or
+    record number changes.
+  + tests/test_native_sql_write.prg
+  * tests/test_native_sql.prg
+  * tests/test_native_sql_remote.prg
+    Cover SQL writes, commit, rollback and current connection lookup.
+  + tests/test_transaction_visibility.prg
+  + docs/transaction-visibility.md
+    Characterize visibility across independent areas and document the
+    proposed protocol work. Pending appends and independent areas do
+    not yet provide a shared transactional view.
+  * README.md
+    Document SQL writes and current transaction limitations.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  + source/client/leto_sql.prg
+    Add read-only leto_SQLQuery() over DBFCDX and the LETO RDD.
+    Support SELECT, INNER JOIN, WHERE and ORDER BY, using eligible CDX
+    tags for join lookups. Execute queries in the client without SQLite.
+  * rddleto.hbp
+  * README.md
+  + tests/test_native_sql.prg
+  + tests/test_native_sql_remote.prg
+    Document the API and test local and remote queries.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  % source/client/leto1.c
+    Avoid connection locking for local BOF and EOF queries when no
+    relation or delayed error needs processing. Preserve EOF refresh.
+  * source/client/letocl.c
+  * include/letocl.h
+    Add a helper to check for delayed errors before using the fast path.
+    Local DbEval benchmarks reduced median time by about 10% with eight
+    threads across independent connections.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  % source/client/letocl.c
+    Use connection-scoped locking in MT builds, retaining exclusive access
+    for operations involving shared client state.
+  ! source/client/leto1.c
+  ! source/client/letomgmn.c
+  ! source/client/letosqlt.c
+    Protect connection operations and SQLite handle state.
+  * include/letocl.h
+  * rddleto.hbp
+    Expose locking helpers and enable MT compilation by default.
+  + tests/test_connection_callbacks.prg
+  + tests/test_connection_mutexes.prg
+    Cover concurrent connections and application callbacks.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/client/letosqlt.c
+    Serialize complete SQLite API operations, including shared handle state
+    and column access, using the recursive client mutex.
+  + tests/test_sqlite_mt.prg
+    Exercise shared and independent SQLite handles across eight threads.
+  ! source/client/letomgmn.c
+    Mark intentionally unused static functions in split objects to avoid
+    compiler warnings without changing exported symbols.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  + source/phpclient/letocl.php
+    Add connection close without waiting for a quit reply and roll back
+    pending transactions on close.
+  ! source/phpclient/letocl.php
+    Validate and decode eight-byte DBF timestamps as UTC DateTime values.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/leto_2.c
+    Correct UDP service error handling and loop termination.
+  ! source/server/letoacc.c
+    Validate account records before allocating memory, guard the access path
+    and check replay command delimiters.
+  ! source/server/letobm.prg, source/server/letovars.c
+    Pass filter records to bitmap updates, guard missing user contexts and
+    fix variable cache cleanup and group enumeration.
+  ! source/server/server.prg
+    Validate MIXKEY arguments before processing.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/common/blowfish.c
+    Clear and reset the Blowfish state on exit to prevent double free.
+  ! source/common/common_c.c
+    Handle overlapping case-insensitive matches correctly and reject short
+    or null input before computing the search pointer in LETO_SSEARCH.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/client/letovf.c
+    Build the FXO_COPYNAME result in a temporary buffer and check its size
+    before copying it to the caller's writable filename buffer.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/client/letosqlt.c
+    Serialize SQLite capability probes and requests on the shared connection.
+  ! source/client/leto1.c
+    Allocate encryption request buffers dynamically and release password data
+    after the response. Fix DBTOTAL argument handling and serialize DBUPDATE
+    and RECUNLOCK.
+  ! source/client/letocl.c, source/client/letomgmn.c
+    Guard empty backup messages, correct replay buffer sizing, release temporary
+    encryption and interface data, link codepage entries and fix UDP array creation.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c
+    Release each DBEVAL JOIN block during cleanup, check the WHILE
+    argument in DBLOCATE and release a pending DBJOIN block on error.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c, source/client/leto1.c
+    Fix DBUPDATE block generation, key lifetime and buffer sizing.
+  ! source/server/server.prg
+    Register LETO_DBUPDATE for server UDF calls.
+  ! source/server/letofunc.c
+    Release the translated alias and restore missing error log arguments.
+  * source/server/leto_2.c
+    Remove the unused work-area variable.
+  + tests/test_dbupdate.prg
+    Cover DBUPDATE with a long key expression on a disposable server.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c
+    Fix the invalid-value log format and pass the fields argument to
+    DBTOTAL. Release the temporary tag list after reopening orders.
+  ! source/server/leto_2.c
+    Run connection cleanup garbage collection before leaving the VM thread.
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  ! source/server/letofunc.c
+    Avoid -Wclobbered warnings in threadX() by preserving the array pointer
+    across longjmp and limiting the parameter count to the call scope.
+  ! source/server/leto_2.c
+    Preserve the received length across longjmp in thread2().
+
+2026-12-21  Itamar Lins (itamarlins @ gmail.com)
+  * utils/monitor/README.md, utils/monitor/README.txt
+    + Document credential configuration and file permissions.
+  * utils/manager/console.hbp
+    * Use GTTRM for the Linux console build.
+  * tests/conect_sqlite.prg
+    + Add SQLite connection example.
+
+2026-12-21  LetoDBf maintenance
+  ! source/server/letofunc.c
+    Reject symbolic links and Windows reparse points below DataPath during
+    path validation, including dangling links and RDD default filenames.
+    Refuse remote symbolic link creation. Path checks do not protect against
+    concurrent local filesystem changes between validation and use.
+    On Linux, confine connection threads with Landlock ABI 3 or newer.
+    Refuse connections when confinement cannot be established.
+  * source/server/letocompat.prg
+    ! Verify extracted sizes and CRCs before publishing files.
+    * Keep temporary archives inside DataPath.
+  * tests/test_*.prg
+    ! Require explicit disposable server addresses for integration tests.
+  + tests/test_jail.prg
+    Add regression checks using disposable outside-root fixtures.
+  * tests/test_vf.prg
+    Expect remote symbolic link creation to be refused.
+
+2026-12-21  Pritpal Bedi
+  ; Summary entry for the multi-threaded client, WAN, security and archive
+    work merged from github.com/bedipritpal/letodbf (2026-12-14..21).
+    The two entries below describe the last steps in detail.
+  * include/letocl.h
+  * source/client/leto1.c
+  * source/client/letocl.c
+    + Multi-threaded clients: one process-wide connection list shared by all
+      threads, so a thread that never called leto_Connect() can open tables;
+      the same alias may be open in several threads ( area and alias
+      registration ). Client calls are serialized by one recursive,
+      process-wide lock taken in every RDD method and LETO function.
+    + letoGoCold(): write a pending record change, so hb_dbDetach() and
+      hb_dbRequest() work with LETO areas ( before: EG_UNSUPPORTED ).
+    ! With No_Save_WA = 1 open and create pick a server area ID free on the
+      connection, and relations send the child's server ID.
+    ! DBI_FULLPATH, DBI_FILEHANDLE, DBOI_BAGNAME and DBOI_FILEHANDLE answer
+      like DBFCDX ( name with extension, FS_ERROR for handles ).
+    ! The second ( error ) socket to port+1 is optional: if it does not
+      answer, the login goes on with the main connection only, instead of
+      failing with -1. This connects through VPNs that firewall port+1.
+    ! A request whose answer arrives after the select()/poll() timeout is
+      now read instead of failing and leaving the connection out of sync
+      ( every later call failed at once on slow links ).
+    % Skip order requests whose answer the client already has: ordListAdd()
+      of a bag already open, ordSetFocus() of the active tag, a repeated
+      ordListClear(), ordListClear() when only production tags are open.
+    + RddInfo( RDDI_BOTTOMPREFETCH[, lSet ] ), default .F. ( or environment
+      LETO_BOTTOM_PREFETCH=1 ): USE and ordListAdd() also bring the bottom
+      record of the active order, so a following dbGoBottom() needs no
+      request. Optional trailing protocol field: old servers ignore it.
+    + Opt-in call trace with environment LETO_TRACE=<file>
+      ( LETO_TRACE_VALUES=1 adds values ); off by default.
+    + The client sends "3.00+kit:<id>" as version when built with
+      -DLETO_KIT=<id>; servers read only the leading major.minor.
+  * source/client/letomgmn.c
+  * source/client/letosplit_*.c
+    + LETOF_ZIP(), LETOF_UNZIP(), LETOF_ZIPFILECOUNT(), LETOF_ZIPFILELIST(),
+      LETOF_ZIPERROR(): archives kept at the server, with the arguments and
+      results of OpenADS OAds_Zip() family ( see Readme.txt section 9 ).
+    * leto_FCopy*(), leto_DirMake() and leto_ToggleZip() live in their own
+      objects, so an application that defines a function of the same name
+      links without duplicate symbols.
+  * source/server/letofunc.c
+  * source/server/leto_2.c
+    + leto_PathJail(): every client path ( table, index, file functions,
+      SET PATH/DEFAULT ) is resolved under DataPath; drive letters, an
+      absolute DataPath prefix, "." and ".." are resolved and a path that
+      would leave DataPath is refused and logged.
+    ! Zombie check always wakes and closes a dead client, so its locks and
+      tables are freed even if shutdown() failed; logged as 'dead client'.
+    + Log the client version at connect, the build id at server start, and
+      begin each server run with a blank line in letodbf.log.
+    * letoudf.hrb is loaded with lazy binding: functions it calls that the
+      server lacks fail only when called, the rest of the HRB still loads.
+  * source/server/letocompat.prg
+  * letodb.hbp, letodbsvc.hbp
+    + REVERSE() and REVERS() built into the server ( index keys ).
+    + leto_Zip()/leto_UnZip() with LetoDB 2.19 arguments and defaults,
+      DataPath jail, entry name checks, whole archive checked before
+      writing, no table open by any user replaced, temp-then-rename
+      writes, limits 100000 files / 1 GiB / 30 s; leto_ZipError().
+    + LETO_FULLCMDSET_HB and hbmzip linked into the server.
+  * tests/test_mt_detach.prg, tests/test_mt_shared.prg, tests/test_zip.prg
+    + Tests for detach/request across threads, shared connection use
+      without leto_Connect(), and the archive rules.
+
 2026-12-21  Claude, for Pritpal Bedi
   * source/server/letofunc.c
     ! Accept the udf_reload request ( './letodb reload' ) only from the
@@ -32,37 +320,6 @@
       '! pCurAStru < 0' precedence checks (not present), clearing the
       filter on close (582e5ed), the pre-intro receive limit (b0f0c77)
       and the RdIni() rewrite (3147963).
-
-2026-12-19  Pritpal Bedi
-  * include/srvleto.h
-  * source/server/letofunc.c
-    ! leto_DelHandle(): memmove() length was sizeof() * n - ( pos - 1 ) bytes,
-      read past the handle list when not the last handle was closed
-    ! leto_CryptText(): LZ4 branch left the answer prefix out of the buffer size
-    + Leto_FSeek(), Leto_FWrite(), Leto_FReadStr(), Leto_FReadLen(), Leto_FEof()
-      for leto_Udf(): they accept only a handle the connection got from
-      Leto_FOpen()/ Leto_FCreate(), the client and letofile.ch now call these
-      instead of plain FSeek(), FWrite(), FReadStr(), HB_FReadLen(), HB_FEof()
-    + LETOCMD_vf ( 'H' ): server half of the LETOF_VF*() file driver; names stay
-      inside DataPath, ids belong to the connection, own position and lock list
-      per id, all closed and unlocked at disconnect, gated by EnableFileFunc
-  * include/cmdleto.h
-  * include/letocl.h
-  * source/client/leto1.c
-  + source/client/letovf.c
-  * rddleto.hbp, rddletoaddon.hbp, makefile.bc, makefile.gc, makefile.vc
-    + Harbour file driver for "letof:" names, registered with the LETO RDD, so
-      hb_vf*() work on server files: letof:path or letof://host:port/path
-    + LETOF_VF*(): the whole hb_vf*() family, run through Harbour's own HB_VF*()
-      plus LETOF_VFREGISTER(), LETOF_VFPATH(), LETOF_VFTEMPFILESERVER()
-    + LETOF_VF*( [ nConnection, ] ... ) as OADS_F*(): optional connection first,
-      else the current one ( Leto_SetCurrentConnection() ); plain names, also
-      legacy "C:\app\data\x.dbf", are server names there, jailed into DataPath
-    + "letof<n>:" names for connection n; LETOF_VFTEMPFILE() creates at server
-  + tests/test_vf.prg
-  + tests/test_fhandle.prg
-  + tests/test_vfconn.prg
-    ; Linux: test_vf 73/73, test_vfconn 21/21, test_fhandle 12/12, tests/test_file.prg unchanged
 
 2026-12-18  Pritpal Bedi
   + source/server/letomutex.c
@@ -170,6 +427,36 @@
       and no extension JavaScript errors.
   * Readme.txt
     + Document the traffic monitor and link to its detailed guide.
+2026-12-19  Pritpal Bedi
+  * include/srvleto.h
+  * source/server/letofunc.c
+    ! leto_DelHandle(): memmove() length was sizeof() * n - ( pos - 1 ) bytes,
+      read past the handle list when not the last handle was closed
+    ! leto_CryptText(): LZ4 branch left the answer prefix out of the buffer size
+    + Leto_FSeek(), Leto_FWrite(), Leto_FReadStr(), Leto_FReadLen(), Leto_FEof()
+      for leto_Udf(): they accept only a handle the connection got from
+      Leto_FOpen()/ Leto_FCreate(), the client and letofile.ch now call these
+      instead of plain FSeek(), FWrite(), FReadStr(), HB_FReadLen(), HB_FEof()
+    + LETOCMD_vf ( 'H' ): server half of the LETOF_VF*() file driver; names stay
+      inside DataPath, ids belong to the connection, own position and lock list
+      per id, all closed and unlocked at disconnect, gated by EnableFileFunc
+  * include/cmdleto.h
+  * include/letocl.h
+  * source/client/leto1.c
+  + source/client/letovf.c
+  * rddleto.hbp, rddletoaddon.hbp, makefile.bc, makefile.gc, makefile.vc
+    + Harbour file driver for "letof:" names, registered with the LETO RDD, so
+      hb_vf*() work on server files: letof:path or letof://host:port/path
+    + LETOF_VF*(): the whole hb_vf*() family, run through Harbour's own HB_VF*()
+      plus LETOF_VFREGISTER(), LETOF_VFPATH(), LETOF_VFTEMPFILESERVER()
+    + LETOF_VF*( [ nConnection, ] ... ) as OADS_F*(): optional connection first,
+      else the current one ( Leto_SetCurrentConnection() ); plain names, also
+      legacy "C:\app\data\x.dbf", are server names there, jailed into DataPath
+    + "letof<n>:" names for connection n; LETOF_VFTEMPFILE() creates at server
+  + tests/test_vf.prg
+  + tests/test_fhandle.prg
+  + tests/test_vfconn.prg
+    ; Linux: test_vf 73/73, test_vfconn 21/21, test_fhandle 12/12, tests/test_file.prg unchanged
 
 2026-12-16  Itamar Lins (itamarlins @ gmail.com)
   * source/client/leto1.c

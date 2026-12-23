@@ -14,7 +14,12 @@ PROCEDURE Main( cAddr )
 
    LOCAL cPath, cZip, cZip2, xRet, n, nConn, cDay
 
-   cPath := "//" + iif( Empty( cAddr ), "127.0.0.1:2812", cAddr + iif( ":" $ cAddr, "", ":2812" ) ) + "/"
+   IF Empty( cAddr ) .OR. !( ":" $ cAddr )
+      ? "Specify a disposable server host:port."
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
+   cPath := "//" + cAddr + "/"
    IF ( nConn := leto_Connect( cPath ) ) == -1
       ? "no connection to", cPath
       ErrorLevel( 2 )
@@ -108,7 +113,7 @@ PROCEDURE Main( cAddr )
    Check( "LETOF_ZIPFILELIST verbose row", HB_ISARRAY( xRet ) .AND. Len( xRet ) == 1 .AND. Len( xRet[ 1 ] ) == 11 .AND. ;
           xRet[ 1, 1 ] == "note.txt" .AND. xRet[ 1, 2 ] >= 3000 .AND. xRet[ 1, 6 ] == Date() .AND. Len( xRet[ 1, 8 ] ) == 8, xRet )
    Check( "LETOF_ZIPFILECOUNT missing archive is 0", LETOF_ZIPFILECOUNT( "nothere.zip" ) == 0 )
-   /* Vouch's call shape: full source names, cZipDir from hb_FNameSplit() with drive and trailing slash, NIL password */
+   /* Typical application call: full source names, cZipDir from hb_FNameSplit() with drive and trailing slash, NIL password */
    xRet := LETOF_ZIP( "C:\zsrc", { "C:\zsrc\cust.dbf", "\zsrc\note.txt", "c:\zsrc\sub\deep.txt" }, "c:\creative.bkp\", "full.zip", -1, .F., NIL, , .T. )
    Check( "LETOF_ZIP with full names, drive zip dir", HB_ISARRAY( xRet ) .AND. xRet[ 1 ] == 3 .AND. xRet[ 4 ] == "creative.bkp/full.zip", ;
           iif( HB_ISARRAY( xRet ), xRet, LETOF_ZIPERROR() ) )

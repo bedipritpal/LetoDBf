@@ -13,6 +13,7 @@
 
 
 -n
+-mt
 -w3
 -q0
 -es2
@@ -59,6 +60,7 @@ source/client/letosplit_fcopyfromsrv.c
 source/client/letosplit_dirmake.c
 source/client/letosplit_togglezip.c
 source/client/rddsys.prg
+source/client/leto_sql.prg
 {__BM}source/client/letobmcl.prg
 
 source/common/blowfish.c

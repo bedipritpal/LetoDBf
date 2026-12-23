@@ -172,6 +172,7 @@ typedef struct
    HB_BOOL           bLocked;                  /* table filelock [ not reclock ] */
    unsigned char     uMemoType;                /* MEMO type DBT 1/ FPT 2/ SMT 3 */
    HB_ULONG          ulAreas;                  /* Number of references */
+   HB_U64            ullTableIdentity;         /* server identity while the globe is open */
 } GLOBESTRU, * PGLOBESTRU;                     /* 48 */
 
 typedef struct

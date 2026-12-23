@@ -88,7 +88,7 @@
 #endif
 
 #define LETO_VERSION_STRING     "3.00"
-/* kit id shown in letodbf.log: build-kit.sh passes -DLETO_KIT=<git commit> */
+/* build id shown in letodbf.log: build with -DLETO_KIT=<id>, e.g. the git commit */
 #define LETO_KIT_STR2( x )      #x
 #define LETO_KIT_STR( x )       LETO_KIT_STR2( x )
 #ifdef LETO_KIT
