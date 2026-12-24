@@ -1921,7 +1921,9 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  The first open of a table asks as before, as does an exclusive one. If the table can not be opened, dbExists()
  still tells if it exists, and USE asks the server, with the same error.
  A dbExists() without USE leaves the table open at the server, shared, until the next request of the client: an
- exclusive USE by others fails until then. It is noted, so it happens once for a table that is only checked.
+ exclusive USE by others fails until then. It is noted: a table is opened with dbExists() again only after the same
+ USE followed its dbExists() more often in a row than it was expected in vain. So it happens once for a table that
+ is only checked, and a table opened with changing aliases is not opened twice again and again.
  A real close stays a real close, no table is held open after it.
  Can be combined with LETOF_OPENBAG() and LETOF_BOTTOMPREFETCH(). An older server ignores it, and also one with
  No_Save_WA = 0 in letodb.ini.

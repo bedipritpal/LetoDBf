@@ -5623,7 +5623,9 @@ static HB_ULONG leto_UseRequest( LETOCONNECTION * pConnection, char * szData, co
    - no transaction is active,
    - less than RDDI_BUFREFRESHTIME passed, but at most 1 second.
    Else the table is closed at the server before the next request is sent, and
-   this dbExists() asks for no USE until one directly followed it again. If the
+   this dbExists() asks for no USE until the same one directly followed it more
+   often in a row than it was expected in vain. So a table which is opened with
+   changing aliases is not opened twice again and again. If the
    server can not open the table, nothing is added: USE asks as before, and gets
    the same NetErr() or error at the same place.
    Only for shared USE, and not for an alias already used in this thread.
@@ -5676,11 +5678,14 @@ static void leto_UseFree( LETOCONNECTION * pConnection )
    HB_FALSE if the connection is lost, or for a delayed error of an earlier request */
 static HB_BOOL leto_UseRelease( LETOCONNECTION * pConnection )
 {
+   LETOUSE *     pUse = pConnection->pUses + pConnection->uiUse;
    char          szData[ 32 ];
    unsigned long ulLen = eprintf( szData, "%c;%lu;", LETOCMD_close, strtoul( pConnection->pUseAnswer + 1, NULL, 10 ) );
 
    leto_UseAnswerFree( pConnection );  /* first, as sending looks for it */
-   leto_UseForget( pConnection->pUses + pConnection->uiUse );
+   pUse->uiSame = 0;
+   if( pUse->uiMiss < 0xFFFF )
+      pUse->uiMiss++;
    return leto_SendRecv2( pConnection, szData, ulLen, 1021 ) != 0;
 }
 
@@ -5695,7 +5700,7 @@ const LETOUSE * LetoUseFind( LETOCONNECTION * pConnection, const char * szTFileN
       for( ui = 0; ui < pConnection->uiUses; ui++ )
       {
          if( pConnection->pUses[ ui ].szExists && ! strcmp( pConnection->pUses[ ui ].szExists, szTFileName ) )
-            return pConnection->pUses + ui;
+            return pConnection->pUses[ ui ].uiSame > pConnection->pUses[ ui ].uiMiss ? pConnection->pUses + ui : NULL;
       }
    }
    return NULL;
@@ -5788,7 +5793,7 @@ void LetoUseLearn( LETOCONNECTION * pConnection, const char * szFile, const char
                    HB_BOOL fShared, HB_BOOL fReadonly, const char * szCdp )
 {
    LETOUSE * pUse = NULL;
-   HB_USHORT ui;
+   HB_USHORT ui, uiMiss = 0;
 
    if( ! pConnection->szExists )
       return;
@@ -5804,12 +5809,18 @@ void LetoUseLearn( LETOCONNECTION * pConnection, const char * szFile, const char
    if( ! fShared || strstr( szFile, "mem:" ) != NULL )
    {
       if( pUse )
-         leto_UseForget( pUse );
+         pUse->uiSame = 0;
       return;
    }
    if( pUse && pUse->fReadonly == fReadonly && ! strcmp( pUse->szFile, szFile ) &&
        ! strcmp( pUse->szCdp, szCdp ) && ! strcmp( pUse->szAlias, szAlias ) )
+   {
+      if( pUse->uiSame < 0xFFFF )
+         pUse->uiSame++;
       return;
+   }
+   if( pUse )
+      uiMiss = pUse->uiMiss;
 
    if( ! pUse )
    {
@@ -5827,6 +5838,8 @@ void LetoUseLearn( LETOCONNECTION * pConnection, const char * szFile, const char
    pUse->szCdp = hb_strdup( szCdp );
    leto_strncpy( pUse->szAlias, szAlias, HB_RDD_MAX_ALIAS_LEN );
    pUse->fReadonly = fReadonly;
+   pUse->uiSame = 1;
+   pUse->uiMiss = uiMiss;
 }
 
 LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, const char * szAlias,

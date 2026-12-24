@@ -18,6 +18,8 @@
       is the same, no other was sent meanwhile and at most
       RDDI_BUFREFRESHTIME ( 1 s ) passed. Else the table is closed at the
       server before the next request. Nothing stays open after a close.
+      After a wrong guess the same USE must follow more often in a row before
+      it is expected again.
       Shared tables and No_Save_WA = 1 only. Older servers ignore it, older
       clients do not ask for it.
     * leto_OpenTable() of the server split: leto_OpenTableAnswer() returns the

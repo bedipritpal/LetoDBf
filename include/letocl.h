@@ -176,6 +176,8 @@ typedef struct _LETOUSE                    /* a USE that followed the dbExists()
    char *            szCdp;
    char              szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];  /* alias in the application */
    HB_BOOL           fReadonly;
+   HB_USHORT         uiSame;               /* so often it looked like this in a row */
+   HB_USHORT         uiMiss;               /* so often another request came instead */
 } LETOUSE;
 
 typedef struct _LETOTABLE
