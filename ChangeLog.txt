@@ -2,6 +2,44 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-24  Pritpal Bedi
+  * include/letocl.h
+  * include/srvleto.h
+  * source/client/leto1.c
+  * source/client/letocl.c
+  * source/client/letomgmn.c
+  * source/server/letofunc.c
+  + tests/test_mt_mix.prg
+  + tests/test_mt_tables.prg
+    ! threads of one application share a connection, but not their settings:
+      ! SET DELETED changed with LETO_SET() ( so with rddleto.ch ) by a thread
+        reached the others: the server did not note the change, and so did
+        not restore it for the next request with the other setting. Other
+        threads got deleted records. Needs the new server.
+      ! requests which do not carry SET DELETED ( ordKeyNo(), ordKeyCount(),
+        filter, dbEval(), locate, .. ) used the one of the last request. The
+        client tells a change before them.
+      ! SET EXACT in expressions evaluated by the server: the client tells a
+        change before the next request, also if set without LETO_SET().
+        No extra request as long as no expression was sent or nothing changed.
+      ! relation: the child was sent with the workarea number of the
+        application, at the server maybe a table of another thread.
+      ! filter, locate, relation: an alias also used by another thread is
+        replaced by the one the server knows for the table of this thread.
+      ! index key and FOR with the alias of the table ( "X->K" ) were evaluated
+        with the table of the other thread using this alias: wrong or no keys.
+      ! memvars in a filter ( SET FORCEOPT ) with the same name in two threads
+        shared one variable at the server, now one group for each thread.
+    ! after about 63,500 USE of an alias or workarea number in use by another
+      thread the virtual one reached 65535, what Harbour can't use, and the
+      server closed the connection. Now they are used again from 2001.
+    ! leto_DataSendRecv(): the reply was left unread after an error reported by
+      the second socket, and taken as answer for the next request.
+    + tests: threads against DBFCDX, step by step, and threads working on the
+      same tables with a check of all records and indexes.
+    ; not changed: LETO_MUTEX*() are owned by the connection, see Readme 7.13.
+      No_Save_WA = 0: threads can't work on the same table at the same time.
+
 2026-12-23  Pritpal Bedi
   * include/letocl.h
   * source/client/leto1.c

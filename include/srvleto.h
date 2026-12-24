@@ -214,6 +214,7 @@ typedef struct
    HB_BOOL           bNotDetached;             /* Detached */
    HB_ULONG          ulUdf;                    /* pUStru->iUserStru ID if table was new opened/ created in UDP mode */
    HB_BOOL           bUseSkipBuffer;           /* for temporary disable uiSkipBuf */
+   PHB_DYNS          pOwnAlias;                /* alias in the application, if szAlias is a virtual one */
 #ifdef __BM
    void *            pBM;
 #endif
@@ -258,6 +259,8 @@ typedef struct
    HB_THREAD_ID      hThreadID;
    HB_ULONG          ulCurAreaID;             /* activ selected global area number (virtual) */
    PAREASTRU         pCurAStru;               /* activ AREASTRU */
+   PHB_DYNS          pBoundAlias;             /* alias lent to the active area, see leto_AliasBind() */
+   int               iBoundArea;              /* and the area it belongs to */
    HB_ULONG          ulBytesSend;             /* bytes send with sendAnswer() */
    char              szLastRequest[ 64 ];     /* first max. 63 bytes of the last request */
    HB_BOOL           bNoAnswer;               /* all fine, so no ACK sent -- used temporary */

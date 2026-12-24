@@ -3000,6 +3000,7 @@ static struct
    char             szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
    void *           pTable;
 } s_areaReg[ LETO_AREAREG_MAX ];
+#define LETO_VIRTAREA_MAX  10000  /* more than LETO_AREAREG_MAX above 2000 */
 static HB_USHORT s_uiVirtArea = 2000;
 
 static HB_BOOL leto_AreaRegBusy( LETOCONNECTION * pConn, HB_USHORT uiArea, const char * szAlias )
@@ -3021,7 +3022,12 @@ static void leto_SendArea( LETOCONNECTION * pConn, HB_USHORT * puiArea, char * s
    if( leto_AreaRegBusy( pConn, *puiArea, szAlias ) )
    {
       do
-         *puiArea = ++s_uiVirtArea < 2000 ? ( s_uiVirtArea = 2001 ) : s_uiVirtArea;
+      {
+         /* start again long before 65535, a number Harbour can't use as workarea */
+         if( ++s_uiVirtArea <= 2000 || s_uiVirtArea > LETO_VIRTAREA_MAX )
+            s_uiVirtArea = 2001;
+         *puiArea = s_uiVirtArea;
+      }
       while( leto_AreaRegBusy( pConn, *puiArea, NULL ) );
       hb_snprintf( szAlias + HB_MIN( strlen( szAlias ), HB_RDD_MAX_ALIAS_LEN - 7 ), 8, "_%05u", ( unsigned int ) *puiArea );
    }
@@ -3056,6 +3062,85 @@ static void leto_AreaRegDel( void * pTable )
          return;
       }
    }
+}
+
+/* An expression for the server: a table of this thread may be known there by a virtual alias, see leto_SendArea(),
+   its own alias would name the table of another thread. Returns NULL if nothing is to change, else to be freed. */
+static char * leto_ServerExpr( const char * szExpr )
+{
+   HB_SIZE nLen = szExpr ? strlen( szExpr ) : 0, nPos = 0, nDst = 0, nSize = nLen + 1;
+   char *  szDst = NULL;
+   char    cQuote = 0;
+
+   while( nPos < nLen )
+   {
+      HB_SIZE nId = 0, nEnd;
+
+      if( cQuote )
+         cQuote = szExpr[ nPos ] == cQuote ? 0 : cQuote;
+      else if( szExpr[ nPos ] == '"' || szExpr[ nPos ] == '\'' )
+         cQuote = szExpr[ nPos ];
+      else
+      {
+         while( nPos + nId < nLen && HB_ISNEXTIDCHAR( szExpr[ nPos + nId ] ) )
+            nId++;
+      }
+      nEnd = nPos + nId;
+      while( nEnd < nLen && szExpr[ nEnd ] == ' ' )
+         nEnd++;
+      if( nId && nId <= HB_RDD_MAX_ALIAS_LEN && szExpr[ nEnd ] == '-' && szExpr[ nEnd + 1 ] == '>' )
+      {
+         char      szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
+         int       iArea = 0, i;
+         LETOAREAP pArea = NULL;
+
+         hb_strncpy( szAlias, szExpr + nPos, nId );
+         if( hb_stricmp( szAlias, "FIELD" ) && hb_stricmp( szAlias, "M" ) && hb_stricmp( szAlias, "MEMVAR" ) &&
+             hb_rddGetAliasNumber( szAlias, &iArea ) == HB_SUCCESS && iArea > 0 )
+            pArea = ( LETOAREAP ) hb_rddGetWorkAreaPointer( iArea );
+         if( leto_CheckArea( pArea ) && pArea->pTable )
+         {
+            for( i = 0; i < LETO_AREAREG_MAX; i++ )
+            {
+               if( s_areaReg[ i ].pTable == pArea->pTable )
+               {
+                  if( hb_stricmp( s_areaReg[ i ].szAlias, szAlias ) )
+                  {
+                     HB_SIZE nAlias = strlen( s_areaReg[ i ].szAlias );
+
+                     nSize += nAlias;
+                     if( ! szDst )
+                     {
+                        szDst = ( char * ) hb_xgrab( nSize );
+                        memcpy( szDst, szExpr, nPos );
+                        nDst = nPos;
+                     }
+                     else
+                        szDst = ( char * ) hb_xrealloc( szDst, nSize );
+                     memcpy( szDst + nDst, s_areaReg[ i ].szAlias, nAlias );
+                     nDst += nAlias;
+                     nPos += nId;
+                     nId = 0;
+                  }
+                  break;
+               }
+            }
+            if( ! nId )
+               continue;
+         }
+      }
+      if( ! nId )
+         nId = 1;
+      if( szDst )
+      {
+         memcpy( szDst + nDst, szExpr + nPos, nId );
+         nDst += nId;
+      }
+      nPos += nId;
+   }
+   if( szDst )
+      szDst[ nDst ] = '\0';
+   return szDst;
 }
 
 static HB_ERRCODE letoCreate( LETOAREAP pArea, LPDBOPENINFO pCreateInfo )
@@ -4836,7 +4921,8 @@ static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
       /* without a text the server can't know the relation, it is done at client */
       if( pConnection->uiServerMode >= 3 &&  /* only possible in No_Save_WA = 1 */
           ( hb_itemGetCLen( pRelInf->abKey ) || ! HB_IS_BLOCK( pRelInf->itmCobExpr ) ) &&
-          leto_CheckArea( ( LETOAREAP ) hb_rddGetWorkAreaPointer( pRelInf->lpaChild->uiArea ) ) )
+          leto_CheckArea( ( LETOAREAP ) hb_rddGetWorkAreaPointer( pRelInf->lpaChild->uiArea ) ) &&
+          ( ( LETOAREAP ) pRelInf->lpaChild )->pTable->uiConnection == pArea->pTable->uiConnection )
       {
          char *   szData = NULL;
          HB_ULONG ulLen = 0;
@@ -4850,12 +4936,18 @@ static HB_ERRCODE letoSetRel( LETOAREAP pArea, LPDBRELINFO pRelInf )
          }
          else
          {
-            ulLen = hb_itemGetCLen( pRelInf->abKey ) + 32;
+            char * szExpr = leto_ServerExpr( hb_itemGetCPtr( pRelInf->abKey ) );
+
+            ulLen = ( szExpr ? strlen( szExpr ) : hb_itemGetCLen( pRelInf->abKey ) ) + 32;
             szData = ( char * ) hb_xgrab( ulLen );
 
-            /* parent area transmitted as server internal ulAreaID, in this mode same as pRelInf->lpaParent->uiArea */
-            ulLen = eprintf( szData, "%c;%lu;01;%u;%s;", LETOCMD_rela, pArea->pTable->hTable,
-                                                         pRelInf->lpaChild->uiArea, hb_itemGetCPtr( pRelInf->abKey ) );
+            /* both areas transmitted as server internal ulAreaID: the workarea number of the application
+               can be the one of a table which belongs to another thread */
+            ulLen = eprintf( szData, "%c;%lu;01;%lu;%s;", LETOCMD_rela, pArea->pTable->hTable,
+                             ( ( LETOAREAP ) pRelInf->lpaChild )->pTable->hTable,
+                             szExpr ? szExpr : hb_itemGetCPtr( pRelInf->abKey ) );
+            if( szExpr )
+               hb_xfree( szExpr );
          }
 
          if( errCode == HB_SUCCESS )
@@ -6116,6 +6208,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
       {
          HB_BOOL  fCanOptimize = HB_TRUE;
          HB_BOOL  fMemvarAllowed = hb_setGetForceOpt();
+         char *   szServerExpr;
 
          /* save original filter text */
          pArea->abFilterText = hb_itemClone( pFilterInfo->abFilterText );
@@ -6152,7 +6245,13 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
             hb_itemRelease( pBlock );
          }
 
-         if( fCanOptimize && ! LetoDbSetFilter( pTable, hb_itemGetCPtr( pFilterInfo->abFilterText ), hb_setGetForceOpt() ) )
+         szServerExpr = fCanOptimize ? leto_ServerExpr( hb_itemGetCPtr( pFilterInfo->abFilterText ) ) : NULL;
+         if( fCanOptimize && LetoDbSetFilter( pTable, szServerExpr ? szServerExpr : hb_itemGetCPtr( pFilterInfo->abFilterText ),
+                                              hb_setGetForceOpt() ) )
+            fCanOptimize = HB_FALSE;
+         if( szServerExpr )
+            hb_xfree( szServerExpr );
+         if( fCanOptimize )
          {
             /* Keep a local evaluator for records buffered by the transaction. */
             if( pFilterInfo->itmCobExpr )
@@ -6287,8 +6386,16 @@ static HB_ERRCODE letoLocate( LETOAREAP pArea, HB_BOOL fContinue )
       HB_LONG lRecNo = ! pArea->area.dbsi.itmRecID ? -1 : hb_itemGetNL( pArea->area.dbsi.itmRecID );
       HB_LONG lRest  = ! pArea->area.dbsi.fRest ? -1 : ( hb_itemGetL( pArea->area.dbsi.fRest ) ? 1 : 0 );
 
-      errCode = LetoDbLocate( pArea->pTable, fContinue, hb_itemGetCPtr( pArea->area.dbsi.lpstrFor ),
-                              hb_itemGetCPtr( pArea->area.dbsi.lpstrWhile ), lNext, lRecNo, lRest );
+      char * szFor = leto_ServerExpr( hb_itemGetCPtr( pArea->area.dbsi.lpstrFor ) );
+      char * szWhile = leto_ServerExpr( hb_itemGetCPtr( pArea->area.dbsi.lpstrWhile ) );
+
+      errCode = LetoDbLocate( pArea->pTable, fContinue,
+                              szFor ? szFor : hb_itemGetCPtr( pArea->area.dbsi.lpstrFor ),
+                              szWhile ? szWhile : hb_itemGetCPtr( pArea->area.dbsi.lpstrWhile ), lNext, lRecNo, lRest );
+      if( szFor )
+         hb_xfree( szFor );
+      if( szWhile )
+         hb_xfree( szWhile );
 
       if( ! strncmp( pConnection->szBuffer, "-00", 3 ) )  /* CB fail at server ... */
       {

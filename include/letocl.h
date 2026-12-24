@@ -375,6 +375,9 @@ typedef struct _LETOCONNECTION_
    HB_BOOL           fDeferFailed;         /* the server refused one of them */
    HB_BOOL           fAutOpen;             /* SET AUTOPEN as the server knows it */
    int               iAutOrder;            /* SET AUTORDER as the server knows it */
+   int               iDeleted;             /* SET DELETED as the server knows it, -1 if not sure */
+   HB_BOOL           fExact;               /* SET EXACT as the server knows it */
+   HB_BOOL           fServerExpr;          /* the server got an expression which may depend on SET EXACT */
    char              szOrdBagExt[ HB_MAX_FILE_EXT + HB_RDD_MAX_DRIVERNAME_LEN + 2 ];  /* "ext;driver" the server knows */
    char              szKit[ 32 ];          /* build id of the server, empty if it does not send one */
    HB_BOOL           fOpenBag;             /* let USE open the index bag too, see leto_BagHint() */

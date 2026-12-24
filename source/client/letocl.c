@@ -2216,10 +2216,51 @@ static long leto_DeferSend( LETOCONNECTION * pConnection, const char * szRequest
    return leto_Send( pConnection, szRequest, ulRequest );
 }
 
+/* SET DELETED and SET EXACT belong to a thread, but the server has one of each for the connection.
+   Requests to move in a table carry SET DELETED; before one which doesn't and depends on it, tell the
+   server if it changed. SET EXACT matters only for expressions evaluated at the server. */
+static void leto_SyncSets( LETOCONNECTION * pConnection, const char * szData )
+{
+   int iDeleted = hb_setGetDeleted() ? 1 : 0;
+
+   if( *szData == LETOCMD_set )
+      return;
+#if ! defined( __LETO_C_API__ )
+   if( ! pConnection->fServerExpr )
+      pConnection->fServerExpr = ( *szData == LETOCMD_filt || *szData == LETOCMD_locate || *szData == LETOCMD_dbeval ||
+                                   *szData == LETOCMD_rela || *szData == LETOCMD_creat_i || *szData == LETOCMD_trans ||
+                                   *szData == LETOCMD_group || *szData == LETOCMD_sum );
+   if( pConnection->fServerExpr && pConnection->fExact != ( hb_setGetExact() ? HB_TRUE : HB_FALSE ) )
+      LetoSet( pConnection, 1000 + HB_SET_EXACT, hb_setGetExact() ? "T" : "F" );
+#endif
+   if( iDeleted == pConnection->iDeleted )
+      return;
+   switch( *szData )
+   {
+      case LETOCMD_creat_i:
+      case LETOCMD_udf_fun:
+      case LETOCMD_udf_rel:
+      case LETOCMD_udf_dbf:
+      case LETOCMD_dboi:
+      case LETOCMD_ord:
+      case LETOCMD_filt:
+      case LETOCMD_locate:
+      case LETOCMD_dbeval:
+      case LETOCMD_rela:
+         LetoSet( pConnection, 1000 + HB_SET_DELETED, iDeleted ? "T" : "F" );
+         break;
+      default:  /* maybe it carries the setting */
+         pConnection->iDeleted = -1;
+   }
+}
+
 /* splitted send and receive -- this func calls both after another */
 long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
 {
    long    lRecv;
+#ifndef LETO_NO_THREAD
+   int     iDelayed;
+#endif
 
       /* Do not send requests through an invalid connection */
       if( pConnection->hSocket == HB_NO_SOCKET ||
@@ -2235,6 +2276,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 
    if( pConnection->pUseAnswer && ! leto_UseRelease( pConnection ) )
       return 0;
+   leto_SyncSets( pConnection, szData );
 
    if( pConnection->uiDefer )
       lRecv = leto_DeferSend( pConnection, szData, ulLen );
@@ -2243,17 +2285,12 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
 #ifndef LETO_NO_THREAD
 #if defined( LETO_CONNECTION_LOCKING )
    /* Read the reply before releasing the slot; dispatch errors afterward. */
-   pConnection->iError = leto_mtxConnectionScoped() ? 0 : delayedError();
+   iDelayed = leto_mtxConnectionScoped() ? 0 : delayedError();
 #else
-   pConnection->iError = delayedError();
+   iDelayed = delayedError();
 #endif
-#ifdef LETO_CLIENTLOG
-   if( pConnection->iError )
-      leto_clientlog( NULL, 0, "leto_DataSendRecv() delayed error %d, reply not read", pConnection->iError );
-#endif
-   if( pConnection->iError )
-      lRecv = 0;
-   else if( ! lRecv )
+   pConnection->iError = 0;
+   if( ! lRecv )
 #else
    pConnection->iError = 0;
    if( ! lRecv )
@@ -2296,7 +2333,13 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    else
       leto_clientlog( NULL, 0, "leto_DataSendRecv() write error %ld", lRecv );
 #endif
-
+#ifndef LETO_NO_THREAD
+   if( iDelayed && ! pConnection->iError )  /* the reply is read, else the next request would get it */
+   {
+      pConnection->iError = iDelayed;
+      lRecv = 0;
+   }
+#endif
 
    return lRecv;
 }
@@ -2323,6 +2366,7 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
 
    if( pConnection->hSocketErr != HB_NO_SOCKET )
    {
+      leto_SyncSets( pConnection, szData );
       if( pConnection->uiDefer )
          ulRet = leto_DeferSend( pConnection, szData, ulLen );
       else
@@ -2384,7 +2428,11 @@ HB_ERRCODE LetoSet( LETOCONNECTION * pConnection, int iCommand, const char * szC
    }
    else if( ! leto_SendRecv2( pConnection, szData, ulLen, 0 ) )
       return HB_FAILURE;
-   if( iCommand == 1000 + HB_SET_AUTOPEN )
+   if( iCommand == 1000 + HB_SET_DELETED )
+      pConnection->iDeleted = ( *szCommand == 'T' ) ? 1 : 0;
+   else if( iCommand == 1000 + HB_SET_EXACT )
+      pConnection->fExact = ( *szCommand == 'T' );
+   else if( iCommand == 1000 + HB_SET_AUTOPEN )
       pConnection->fAutOpen = ( *szCommand == 'T' );
    else if( iCommand == 1000 + HB_SET_AUTORDER )
       pConnection->iAutOrder = atoi( szCommand );
@@ -4273,6 +4321,8 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          }
          *ptr++ = ';';
 
+         pConnection->iDeleted = hb_setGetDeleted() ? 1 : 0;
+         pConnection->fExact = pConnection->fServerExpr = HB_FALSE;
          pConnection->fAutOpen = hb_setGetAutOpen();
          pConnection->iAutOrder = hb_setGetAutOrder();
          pConnection->szOrdBagExt[ 0 ] = '\0';

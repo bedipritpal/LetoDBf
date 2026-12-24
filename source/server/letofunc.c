@@ -1145,6 +1145,9 @@ static PAREASTRU leto_FindAlias( PUSERSTRU pUStru, const char * szAlias )
       HB_U32 uiCrc;
 
       hb_strncpyUpper( szUpperAlias, szAlias, HB_RDD_MAX_ALIAS_LEN );
+      if( pUStru->pCurAStru && pUStru->pCurAStru->pOwnAlias &&
+          ! strcmp( hb_dynsymName( pUStru->pCurAStru->pOwnAlias ), szUpperAlias ) )
+         return pUStru->pCurAStru;
       uiCrc = leto_hash( szUpperAlias, strlen( szUpperAlias ) );
 
       pListItem = pUStru->AreasList.pItem;
@@ -1193,6 +1196,50 @@ static void leto_FreeArea( PUSERSTRU pUStru, HB_ULONG ulAreaID, HB_BOOL bAllOthe
       }
       pListItem = pListItem->pNext;
    }
+}
+
+/* A thread of the client whose alias is already used by another one gets its table opened
+   with a virtual alias "ALIAS_nnnnn", nnnnn is the area number. Index keys and other
+   expressions still name the table "ALIAS": let that symbol point to the active area
+   as long as the request lasts, else they are evaluated with the table of the other thread. */
+static void leto_AliasUnbind( PUSERSTRU pUStru )
+{
+   if( pUStru->pBoundAlias )
+   {
+      hb_dynsymSetAreaHandle( pUStru->pBoundAlias, pUStru->iBoundArea );
+      pUStru->pBoundAlias = NULL;
+   }
+}
+
+static void leto_AliasBind( PUSERSTRU pUStru, AREAP pArea )
+{
+   PHB_DYNS pAlias = pUStru->pCurAStru ? pUStru->pCurAStru->pOwnAlias : NULL;
+
+   leto_AliasUnbind( pUStru );
+   if( pAlias && pArea )
+   {
+      pUStru->iBoundArea = hb_dynsymAreaHandle( pAlias );
+      pUStru->pBoundAlias = pAlias;
+      hb_dynsymSetAreaHandle( pAlias, pArea->uiArea );
+   }
+}
+
+/* the symbol of "ALIAS" for a virtual alias "ALIAS_nnnnn", else NULL */
+static PHB_DYNS leto_OwnAlias( const char * szAlias, HB_ULONG ulAreaID )
+{
+   HB_SIZE nLen = strlen( szAlias );
+   char    szName[ HB_RDD_MAX_ALIAS_LEN + 1 ];
+
+   if( ulAreaID > 2000 && nLen > 6 )
+   {
+      hb_snprintf( szName, sizeof( szName ), "_%05lu", ( unsigned long ) ulAreaID );
+      if( ! strcmp( szAlias + nLen - 6, szName ) )
+      {
+         hb_strncpyUpper( szName, szAlias, nLen - 6 );
+         return hb_dynsymGetCase( szName );
+      }
+   }
+   return NULL;
 }
 
 static AREAP leto_SelectArea( PUSERSTRU pUStru, HB_ULONG ulAreaID )
@@ -1283,6 +1330,7 @@ static AREAP leto_SelectArea( PUSERSTRU pUStru, HB_ULONG ulAreaID )
       pUStru->ulCurAreaID = 0;
       pUStru->pCurAStru = NULL;
    }
+   leto_AliasBind( pUStru, pArea );
 
    return pArea;
 }
@@ -4266,6 +4314,7 @@ static void leto_InitArea( PUSERSTRU pUStru, int iTableStru, HB_ULONG ulAreaID, 
    pAStru->szAlias[ uLen ] = '\0';
    hb_strUpper( pAStru->szAlias, uLen );
    pAStru->uiCrc = leto_hash( pAStru->szAlias, uLen );
+   pAStru->pOwnAlias = leto_OwnAlias( pAStru->szAlias, ulAreaID );
    letoListInit( &pAStru->LocksList, sizeof( HB_ULONG ) );
    pAStru->pTagCurrent = NULL;
 
@@ -4274,6 +4323,7 @@ static void leto_InitArea( PUSERSTRU pUStru, int iTableStru, HB_ULONG ulAreaID, 
       pAStru->bNotDetached = HB_TRUE;
       pUStru->ulCurAreaID = ulAreaID;
       pUStru->pCurAStru = pAStru;
+      leto_AliasBind( pUStru, ( AREAP ) hb_rddGetCurrentWorkAreaPointer() );  /* its index bag may open next */
    }
    else
    {
@@ -14571,6 +14621,8 @@ static void leto_Set( PUSERSTRU pUStru, char * szData )
                PHB_ITEM pItem = hb_itemNew( NULL );
 
                iCmd -= 1000;
+               if( iCmd == HB_SET_DELETED )  /* else the next request with the old setting won't restore it */
+                  pUStru->bDeleted = ( *pAreaID == 'T' );
                if( *pAreaID == 'T' || *pAreaID == 'F' )
                   hb_itemPutL( pItem, *pAreaID == 'T' );
                else
@@ -15666,7 +15718,8 @@ static void leto_GroupBy( PUSERSTRU pUStru, char * szData )
 
          while( ! pUStru->iHbError )
          {
-            leto_setSetDeleted( *pFlag == 0x41 );
+            pUStru->bDeleted = ( *pFlag == 0x41 );
+            leto_setSetDeleted( pUStru->bDeleted );
             if( pTopScope )
                leto_ScopeCommand( pArea, DBOI_SCOPETOP, pTopScope );
             if( pBottomScope )
@@ -16054,7 +16107,8 @@ static void leto_Sum( PUSERSTRU pUStru, char * szData )
             pArea->dbfi.fOptimized = HB_FALSE;
             pArea->dbfi.fFilter = HB_TRUE;
          }
-         leto_setSetDeleted( *pFlag == 0x41 );
+         pUStru->bDeleted = ( *pFlag == 0x41 );
+         leto_setSetDeleted( pUStru->bDeleted );
          if( pTopScope )
             leto_ScopeCommand( pArea, DBOI_SCOPETOP, pTopScope );
          if( pBottomScope )
@@ -21217,6 +21271,8 @@ void leto_CommandSetInit( void )
 HB_BOOL leto_ParseCommand( PUSERSTRU pUStru )
 {
    const unsigned int iCmd = *pUStru->pBuffer - LETOCMD_OFFSET;
+
+   leto_AliasUnbind( pUStru );
    if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
        pUStru->ulDataLen == sizeof( LETO_TXAPP_PROBE ) - 1 &&
        ! memcmp( pUStru->pBuffer, LETO_TXAPP_PROBE, sizeof( LETO_TXAPP_PROBE ) - 1 ) )

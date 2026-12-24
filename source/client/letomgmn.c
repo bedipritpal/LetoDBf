@@ -4157,6 +4157,33 @@ static void LETO_VAREXPRTEST_impl( void )
       hb_retl( HB_FALSE );
 }
 
+/* memvars belong to a thread, but the variables at the server to the connection: each thread
+   gets an own group, "My" for the first one which needs it, then "My2", "My3", .. */
+#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && ! defined( __LETO_C_API__ )
+static HB_TSD_NEW( s_varGroup, sizeof( int ), NULL, NULL );
+static HB_CRITICAL_NEW( s_varGroupMtx );
+#endif
+
+static const char * leto_VarGroup( char * szGroup )
+{
+#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && ! defined( __LETO_C_API__ )
+   static int s_iGroups = 0;
+   int * pGroup = ( int * ) hb_stackGetTSD( &s_varGroup );
+
+   if( ! *pGroup )
+   {
+      hb_threadEnterCriticalSection( &s_varGroupMtx );
+      *pGroup = ++s_iGroups;
+      hb_threadLeaveCriticalSection( &s_varGroupMtx );
+   }
+   if( *pGroup > 1 )
+      sprintf( szGroup, "My%d", *pGroup );
+   else
+#endif
+      strcpy( szGroup, "My" );
+   return szGroup;
+}
+
 /* with szDst == NULL test only and break with first valid memvar -- else collect also into optional 3-dim pArr */
 LETOSPLIT_GLOBAL HB_BOOL Leto_VarExprCreate( LETOCONNECTION * pConnection, const char * szSrc, const HB_SIZE nSrcLen, char ** szDst, PHB_ITEM pArr )
 {
@@ -4167,8 +4194,10 @@ LETOSPLIT_GLOBAL HB_BOOL Leto_VarExprCreate( LETOCONNECTION * pConnection, const
    PHB_DYNS pDyns;
    PHB_ITEM pRefValue, pSub;
    char     szVar[ HB_SYMBOL_NAME_LEN + 1 ];
+   char     szGroup[ 16 ];
    char     cTmp;
 
+   leto_VarGroup( szGroup );
    if( szDst )
       **szDst = '\0';
    while( nStart < nSrcLen )
@@ -4272,11 +4301,11 @@ LETOSPLIT_GLOBAL HB_BOOL Leto_VarExprCreate( LETOCONNECTION * pConnection, const
                   }
 
                   uiRes = 0;
-                  if( Leto_VarSet( pConnection, "My", szVar, pRefValue, LETO_VCREAT | LETO_VOWN, NULL, &uiRes ) )
+                  if( Leto_VarSet( pConnection, szGroup, szVar, pRefValue, LETO_VCREAT | LETO_VOWN, NULL, &uiRes ) )
                   {
-                     nDstLen += ( 18 + 2 );
+                     nDstLen += ( 18 + 2 ) + strlen( szGroup );
                      *szDst = ( char * ) hb_xrealloc( *szDst, nDstLen );
-                     nDst += sprintf( *szDst + nDst, "Leto_VarGet('My',%c%s%c)", '\'', szVar, '\'' );
+                     nDst += sprintf( *szDst + nDst, "Leto_VarGet('%s',%c%s%c)", szGroup, '\'', szVar, '\'' );
                      fValid = HB_TRUE;
                      if( pArr )
                      {
@@ -4285,7 +4314,7 @@ LETOSPLIT_GLOBAL HB_BOOL Leto_VarExprCreate( LETOCONNECTION * pConnection, const
                         pClown = hb_arrayGetItemPtr( pSub, 3 );
                         hb_itemCloneTo( pClown, pRefValue );
                         hb_arraySetSymbol( pSub, 4, ( PHB_SYMB ) pDyns );
-                        hb_arraySetC( pSub, 1, "My" );
+                        hb_arraySetC( pSub, 1, szGroup );
                         hb_arraySetC( pSub, 2, szVar );
                         hb_arrayAdd( pArr, pSub );
                         hb_itemRelease( pSub );
