@@ -1908,7 +1908,7 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  The server has the bag open from USE until the next request of the client. An older server ignores this, and
  also one with No_Save_WA = 0 in letodb.ini, where the open bags of a table are shared by the users.
 
-      LETOF_EXISTSUSE( [ <lSet> ] )                            ==> lOldSet
+      LETOF_EXISTSUSE( [ <lSet> ], [ <cAlias> ] )              ==> lOldSet
 
  By default .F.; can also be switched on for a test with environment LETO_EXISTS_USE=1 on the client.
  For applications which check a table before each USE: dbExists( "t.dbf" ), USE t. If set, the client notes how a
@@ -1924,6 +1924,8 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  exclusive USE by others fails until then. It is noted: a table is opened with dbExists() again only after the same
  USE followed its dbExists() more often in a row than it was expected in vain. So it happens once for a table that
  is only checked, and a table opened with changing aliases is not opened twice again and again.
+ <cAlias> is the alias of the USE that follows, for an application which opens a table with changing aliases. It is
+ valid until the next call with <lSet>.
  A real close stays a real close, no table is held open after it.
  Can be combined with LETOF_OPENBAG() and LETOF_BOTTOMPREFETCH(). An older server ignores it, and also one with
  No_Save_WA = 0 in letodb.ini.

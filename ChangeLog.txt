@@ -10,7 +10,7 @@
   * Readme.txt
   + tests/test_exists_use.prg
   * tests/test_lost_connection.prg
-    + LETOF_EXISTSUSE( [ lSet ] ), or environment LETO_EXISTS_USE=1, OFF by
+    + LETOF_EXISTSUSE( [ lSet ], [ cAlias ] ), or environment LETO_EXISTS_USE=1, OFF by
       default: dbExists( "t.dbf" ) lets the server open the table too, for
       applications which check a table before each USE. The way it is opened
       is learned from the USE that follows a dbExists(), and is sent as third

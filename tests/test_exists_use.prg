@@ -77,6 +77,25 @@ PROCEDURE Main( cAddr, cMode )
    dbCloseArea()
    Check( "other alias, closed", OtherExclusive( T1 ) )
 
+   /* the application tells the alias */
+   Learn()
+   LETOF_EXISTSUSE( .T., "TWO" )
+   dbExists( T1 + ".dbf" )
+   LETOF_EXISTSUSE( .F. )
+   USE ( T1 + ".dbf" ) ALIAS TWO NEW SHARED
+   Check( "alias told", Alias() == "TWO" .AND. LastRec() == 5 )
+   dbCloseArea()
+   Check( "alias told, closed", OtherExclusive( T1 ) )
+
+   Learn()
+   LETOF_EXISTSUSE( .T., "TWO" )
+   dbExists( T1 + ".dbf" )
+   LETOF_EXISTSUSE( .F. )
+   USE ( T1 + ".dbf" ) ALIAS THREE NEW SHARED
+   Check( "wrong alias told", Alias() == "THREE" .AND. LastRec() == 5 )
+   dbCloseArea()
+   Check( "wrong alias told, closed", OtherExclusive( T1 ) )
+
    Learn()
    dbExists( T1 + ".dbf" )
    USE ( T1 + ".dbf" ) ALIAS ONE NEW SHARED READONLY
@@ -142,12 +161,17 @@ PROCEDURE Main( cAddr, cMode )
 
    RETURN
 
+/* more often than a USE was expected in vain before, else dbExists() does not open the table */
 STATIC PROCEDURE Learn()
 
+   LOCAL n
+
    LETOF_EXISTSUSE( .T. )
-   dbExists( T1 + ".dbf" )
-   USE ( T1 + ".dbf" ) ALIAS ONE NEW SHARED
-   dbCloseArea()
+   FOR n := 1 TO 20
+      dbExists( T1 + ".dbf" )
+      USE ( T1 + ".dbf" ) ALIAS ONE NEW SHARED
+      dbCloseArea()
+   NEXT
 
    RETURN
 

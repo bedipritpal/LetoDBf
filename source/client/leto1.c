@@ -11898,7 +11898,7 @@ static void LETOF_OPENBAG_impl( void )
    leto_SwitchFn( pConnection ? &pConnection->fOpenBag : NULL );
 }
 
-/* LETOF_EXISTSUSE( [ lSet ] ) --> lOldSet */
+/* LETOF_EXISTSUSE( [ lSet ], [ cAlias ] ) --> lOldSet */
 static void LETOF_EXISTSUSE_impl( void );
 HB_FUNC( LETOF_EXISTSUSE )
 {
@@ -11911,6 +11911,8 @@ static void LETOF_EXISTSUSE_impl( void )
 {
    LETOCONNECTION * pConnection = letoGetCurrConn();
 
+   if( pConnection && ( HB_ISLOG( 1 ) || HB_ISCHAR( 2 ) ) )
+      hb_strncpy( pConnection->szUseNext, HB_ISCHAR( 2 ) ? hb_parc( 2 ) : "", HB_RDD_MAX_ALIAS_LEN );
    leto_SwitchFn( pConnection ? &pConnection->fExistsUse : NULL );
 }
 

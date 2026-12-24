@@ -4187,6 +4187,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->uiBagMiss = 0;
       pConnection->szBagUse = pConnection->pBagAnswer = NULL;
       pConnection->fExistsUse = leto_EnvSwitch( "LETO_EXISTS_USE" );
+      pConnection->szUseNext[ 0 ] = '\0';
       pConnection->pUses = NULL;
       pConnection->uiUses = pConnection->uiUseNext = 0;
       pConnection->szExists = pConnection->pUseAnswer = pConnection->szUseRequest = NULL;
@@ -5700,7 +5701,13 @@ const LETOUSE * LetoUseFind( LETOCONNECTION * pConnection, const char * szTFileN
       for( ui = 0; ui < pConnection->uiUses; ui++ )
       {
          if( pConnection->pUses[ ui ].szExists && ! strcmp( pConnection->pUses[ ui ].szExists, szTFileName ) )
-            return pConnection->pUses[ ui ].uiSame > pConnection->pUses[ ui ].uiMiss ? pConnection->pUses + ui : NULL;
+         {
+            LETOUSE * pUse = pConnection->pUses + ui;
+
+            if( pConnection->szUseNext[ 0 ] )
+               strcpy( pUse->szAlias, pConnection->szUseNext );
+            return pUse->uiSame > pUse->uiMiss ? pUse : NULL;
+         }
       }
    }
    return NULL;

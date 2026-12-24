@@ -389,6 +389,7 @@ typedef struct _LETOCONNECTION_
    char *            pBagAnswer;           /* answer for OrdListAdd() that came with USE */
    HB_ULONG          ulBagLen;
    HB_BOOL           fExistsUse;           /* let dbExists() open the table for a USE that follows */
+   char              szUseNext[ HB_RDD_MAX_ALIAS_LEN + 1 ];  /* alias of that USE, if the application tells it */
    LETOUSE *         pUses;                /* USEs that followed a dbExists() of their table, */
    HB_USHORT         uiUses;               /* used elements, */
    HB_USHORT         uiUseNext;            /* and the one to replace next */
