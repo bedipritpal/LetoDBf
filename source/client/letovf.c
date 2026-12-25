@@ -137,13 +137,15 @@ static HB_BOOL letoVf_accept( PHB_FILE_FUNCS pFuncs, const char * pszName )
 /* as leto_ConnectionFind(), but without making it the current connection */
 static LETOCONNECTION * letoVf_find( const char * szAddr, int iPort )
 {
-   unsigned int ui, uiCount = letoGetConnCount();
+   unsigned int ui, uiCount;
 
+   letoGetCurrConn();  /* a thread without connection may get one now */
+   uiCount = letoGetConnCount();
    for( ui = 0; ui < uiCount; ui++ )
    {
       LETOCONNECTION * pConnection = letoGetConnPool( ui );
 
-      if( pConnection->iPort == iPort &&
+      if( pConnection->iPort == iPort && leto_ConnectionMine( pConnection ) &&
           ( ( pConnection->pAddr && ! strcmp( pConnection->pAddr, szAddr ) ) ||
             ( pConnection->pAddrDNS && ! strcmp( pConnection->pAddrDNS, szAddr ) ) ) )
          return pConnection;

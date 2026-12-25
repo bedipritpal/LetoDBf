@@ -408,6 +408,9 @@ typedef struct _LETOCONNECTION_
    HB_USHORT         uiUse;                /* its element in pUses */
    HB_USHORT         uiUseArea;            /* workarea and alias it got at the server */
    char              szUseAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
+   void *            pOwner;               /* thread it belongs to, NULL if shared by all threads */
+   HB_BOOL           fLogin;               /* opened with user or password */
+   HB_BOOL           fZombieCheck;         /* the auxiliary thread was asked for */
 } LETOCONNECTION;                          /* 408 */
 
 
@@ -418,8 +421,12 @@ extern HB_EXPORT void leto_mtxLockConnection( unsigned int uiConnection );
 void leto_SqlForgetAreas( LETOCONNECTION * pConnection );
 extern HB_EXPORT void leto_mtxLockCurrent( void );
 extern HB_EXPORT void leto_mtxEnsureExclusive( void );
+extern HB_EXPORT void leto_mtxCallback( void );
 extern HB_EXPORT HB_ERRCODE leto_mtxUnlockArea( void );
 extern HB_EXPORT HB_BOOL leto_mtxHasDelayedError( void );
+extern HB_EXPORT HB_BOOL leto_ConnectionMine( LETOCONNECTION * pConnection );
+extern HB_EXPORT LETOCONNECTION * leto_ConnectionProcess( void );
+extern HB_EXPORT HB_BOOL leto_AreaRegUsed( LETOCONNECTION * pConn );
 extern HB_EXPORT void letof_vfRegister( void );  /* LETOF_VF*() file driver for "letof:" names */
 extern HB_EXPORT void leto_TraceFn( const char * szName );  /* opt-in call log, env LETO_TRACE=<file> */
 extern HB_EXPORT void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_ITEM pItem );

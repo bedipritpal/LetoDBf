@@ -1517,6 +1517,25 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  lead to not found files or even an create error.
 
 
+      Threads and connections
+
+ Each thread of an application works with connections of its own, so threads don't have to wait
+ for each other, and SET values, locks, transactions and open tables of a thread are its own.
+ Each connection counts for <Users_Max> of the server.
+
+ A thread does not need to call LETO_CONNECT(). With its first request it gets its own
+ connection to the server the application connected to first, with the same settings
+ ( timeouts, buffer refresh, prefetch switches, codepage translation ). Not if that one was
+ opened with user and password: these are not kept, then each thread has to call LETO_CONNECT().
+ Not taken over are LETO_TOGGLEZIP() and LETO_SETPATH(). A connection is closed when its thread
+ ends, or by LETO_DISCONNECT() in this thread, which does not touch other threads.
+
+ A table moved to another thread with hb_dbDetach() and hb_dbRequest() keeps its connection.
+
+ With the environment variable LETO_SHARED_POOL=1, or a client built with LETO_SHARED_POOL
+ defined, all threads use one connection, one after the other.
+
+
       7.2 Transaction functions
 
  A transaction is a series of data changes, which is guaranteed to be applied in a sequence alike
@@ -2654,7 +2673,8 @@ does not require disabling Landlock.
       LETO_MUTEXDESTROY( cName )                               ==> lSuccess
  Removes mutex <cName>. Returns .F. if it is locked by another connection.
 
- Ownership belongs to the connection, not to a thread. When a connection ends ( logout,
+ Ownership belongs to the application, not to a thread: all threads use the connection opened
+ first. When a connection ends ( logout,
  broken network, killed application ), all locks it holds are released and all mutexes it
  created are destroyed -- except a mutex locked at that moment by another connection: that one
  passes to its holder and lives on until the holder ends or destroys it. So a crashed client

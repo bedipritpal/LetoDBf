@@ -160,10 +160,14 @@ static void leto_TopKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 static HB_BOOL leto_UseRelease( LETOCONNECTION * pConnection );
 static void leto_UseFree( LETOCONNECTION * pConnection );
 
-/* Explicit disconnect must not close another thread's connection. Keep the
-   pool per thread by default. Applications that deliberately share workareas
-   across threads can opt in to the process-wide pool with LETO_SHARED_POOL. */
-#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && ! defined( LETO_SHARED_POOL )
+/* Each thread works with connections of its own, so an explicit disconnect does not
+   close the one of another thread. They are kept in one list for the process: a
+   workarea keeps its connection when hb_dbDetach() / hb_dbRequest() move it to
+   another thread. A thread without leto_Connect() gets its own connection to the
+   server of the process default with the first request, see leto_ThreadConnect().
+   One connection shared by all threads: define LETO_SHARED_POOL, or without a
+   new build set the environment variable LETO_SHARED_POOL=1. */
+#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && ! defined( LETO_SHARED_POOL ) && defined( __LETO_C_API__ )
    #define LETO_POOL_TSD
 #endif
 #ifndef LETO_POOL_TSD
@@ -194,7 +198,7 @@ static HB_BOOL leto_hasDelayedError( void )
       touch process-wide state retain the exclusive gate. */
    static HB_CRITICAL_NEW( s_letoMtx );
    static HB_COND_NEW( s_letoMtxChanged );
-   static HB_TSD_NEW( s_letoDepth, sizeof( int ) * 2, NULL, NULL );
+   static HB_TSD_NEW( s_letoDepth, sizeof( int ) * 3, NULL, NULL );  /* depth, slot or < 0, see leto_mtxCallback() */
    static unsigned int s_activeConnections = 0, s_waitingLegacy = 0;
    static HB_BOOL s_legacyActive = HB_FALSE;
    static LETOCONNECTION * s_connectionBusy[ LETO_POOL_CAPACITY ];
@@ -223,9 +227,13 @@ static HB_BOOL leto_hasDelayedError( void )
       hb_threadEnterCriticalSectionGC( &s_letoMtx );
    }
 
+   static HB_BOOL leto_PoolShared( void );
+
    void leto_mtxLock( void )
    {
       int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( state[ 0 ] && state[ 2 ] )  /* asked by application code, see leto_mtxCallback() */
+         leto_mtxEnsureExclusive();
       if( state[ 0 ]++ == 0 )
       {
          hb_threadEnterCriticalSectionGC( &s_letoMtx );
@@ -244,6 +252,12 @@ static HB_BOOL leto_hasDelayedError( void )
       int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
       LETOCONNECTION * connection;
       int slot;
+      if( state[ 0 ] && state[ 2 ] && ( connection = letoGetConnPool( uiConnection ) ) != NULL &&
+          leto_ConnectionMine( connection ) )
+      {
+         ++state[ 0 ];
+         return;
+      }
       if( state[ 0 ] || !( connection = letoGetConnPool( uiConnection ) ) )
       {
          leto_mtxLock();
@@ -266,7 +280,10 @@ static HB_BOOL leto_hasDelayedError( void )
       int slot;
       if( state[ 0 ] )
       {
-         leto_mtxLock();
+         if( state[ 2 ] && letoGetCurrConn() )
+            ++state[ 0 ];
+         else
+            leto_mtxLock();
          return;
       }
       hb_threadEnterCriticalSectionGC( &s_letoMtx );
@@ -310,7 +327,24 @@ static HB_BOOL leto_hasDelayedError( void )
          --s_waitingLegacy;
          s_legacyActive = HB_TRUE;
          state[ 1 ] = -2;
+         state[ 2 ] = 0;
          hb_threadLeaveCriticalSection( &s_letoMtx );
+      }
+   }
+
+   /* Before a call of application code: blocks, expressions, error handlers.
+      It may use any workarea. If all are on connections of this thread, others
+      have not to wait for it, else as leto_mtxEnsureExclusive(). What this code
+      asks for a connection of another thread, or for the process, still waits. */
+   void leto_mtxCallback( void )
+   {
+      int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+      if( state[ 0 ] && state[ 1 ] >= 0 )
+      {
+         if( ! leto_PoolShared() && leto_ConnectionMine( s_connectionBusy[ state[ 1 ] ] ) )
+            state[ 2 ] = 1;
+         else
+            leto_mtxEnsureExclusive();
       }
    }
 
@@ -325,6 +359,7 @@ static HB_BOOL leto_hasDelayedError( void )
       int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
       if( state[ 0 ] > 0 && --state[ 0 ] == 0 )
       {
+         state[ 2 ] = 0;
          hb_threadEnterCriticalSectionGC( &s_letoMtx );
          if( state[ 1 ] < 0 )
             s_legacyActive = HB_FALSE;
@@ -355,6 +390,7 @@ static HB_BOOL leto_hasDelayedError( void )
    void leto_mtxLockConnection( unsigned int uiConnection ) { HB_SYMBOL_UNUSED( uiConnection ); leto_mtxLock(); }
    void leto_mtxLockCurrent( void ) { leto_mtxLock(); }
    void leto_mtxEnsureExclusive( void ) { }
+   void leto_mtxCallback( void ) { }
 #endif
 
    HB_ERRCODE leto_mtxUnlockArea( void )
@@ -382,6 +418,7 @@ static HB_BOOL leto_hasDelayedError( void )
    void leto_mtxLockConnection( unsigned int uiConnection ) { HB_SYMBOL_UNUSED( uiConnection ); }
    void leto_mtxLockCurrent( void ) { }
    void leto_mtxEnsureExclusive( void ) { }
+   void leto_mtxCallback( void ) { }
    HB_ERRCODE leto_mtxUnlockArea( void ) { return 0; }
 #endif
 
@@ -527,21 +564,42 @@ void leto_TraceRdd( const char * szName, unsigned int uiIndex, int iResult, PHB_
    static LETOCONNECTION * s_letoConnPool = NULL;
    static LETOCONNECTION * s_pCurrentConn = NULL;
 #if defined( LETO_CONNECTION_LOCKING )
-   /* A selected connection belongs to the calling thread. Threads without
-      a selection inherit the process default. Generations reject reused slots. */
+   /* A selected connection belongs to the calling thread. Generations reject
+      reused slots. The address of this struct identifies the thread. */
    typedef struct
    {
       unsigned int slot;
       unsigned long generation;
+      HB_BOOL      fNoConnect;    /* do not open one by itself: disconnected, failed or just doing it */
    } LETOTHREADCONN;
-   static HB_TSD_NEW( s_threadConn, sizeof( LETOTHREADCONN ), NULL, NULL );
+   static void leto_ThreadConnExit( void * cargo );
+   static HB_TSD_NEW( s_threadConn, sizeof( LETOTHREADCONN ), NULL, leto_ThreadConnExit );
    static unsigned long s_connGeneration[ LETO_POOL_CAPACITY ];
+   #if defined( LETO_SHARED_POOL )
+      static HB_BOOL s_fSharedPool = HB_TRUE;
+   #else
+      static HB_BOOL s_fSharedPool = HB_FALSE;
+   #endif
+
+   static HB_BOOL leto_PoolShared( void )
+   {
+      return s_fSharedPool;
+   }
 
    static void leto_SetThreadConn( LETOCONNECTION * connection )
    {
       LETOTHREADCONN * selected = ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn );
       selected->slot = connection ? connection->iConnection + 1 : 0;
       selected->generation = connection ? s_connGeneration[ connection->iConnection ] : 0;
+   }
+
+   /* The process default is the pattern for threads without a connection: the
+      first one opened, then what its thread selects. */
+   static void leto_SetDefaultConn( LETOCONNECTION * connection )
+   {
+      if( s_fSharedPool || ! s_pCurrentConn || ! s_pCurrentConn->pAddr ||
+          s_pCurrentConn->pOwner == hb_stackGetTSD( &s_threadConn ) )
+         s_pCurrentConn = connection;
    }
 #endif
 #endif
@@ -719,6 +777,17 @@ void letoClearCurrConn( void )
    pLetoPool->pCurrentConn = NULL;
 }
 
+HB_BOOL leto_ConnectionMine( LETOCONNECTION * pConnection )
+{
+   HB_SYMBOL_UNUSED( pConnection );
+   return HB_TRUE;
+}
+
+LETOCONNECTION * leto_ConnectionProcess( void )
+{
+   return letoGetCurrConn();
+}
+
 #else  /* helper funtions without Harbour TSD technic - for non MT usage */
 
 LETOCONNECTION * letoGetConnPool( HB_UINT uiConnection )
@@ -729,6 +798,89 @@ LETOCONNECTION * letoGetConnPool( HB_UINT uiConnection )
       return s_letoConnPool;  /* UGLY try to pacify MinGW GNU C 6.2 warning: return NULL; */
 }
 
+#if defined( LETO_CONNECTION_LOCKING )
+/* The thread has no connection: open one as the process default. Only in a function
+   which holds the exclusive gate, what is always the case without a connection.
+   Not for a default with login, as user and password are not kept. */
+static LETOCONNECTION * leto_ThreadConnect( LETOTHREADCONN * selected )
+{
+   int *            state = ( int * ) hb_stackGetTSD( &s_letoDepth );
+   LETOCONNECTION * pDefault = s_pCurrentConn;
+   LETOCONNECTION * pConnection;
+   PCDPSTRU         pCdps, * ppNext;
+   char             szAddr[ 96 ];
+
+   if( selected->fNoConnect || ! state[ 0 ] || state[ 1 ] >= 0 ||
+       ! pDefault || ! pDefault->pAddr || pDefault->fLogin )
+      return NULL;
+
+   selected->fNoConnect = HB_TRUE;
+   hb_strncpy( szAddr, pDefault->pAddrDNS ? pDefault->pAddrDNS : pDefault->pAddr, sizeof( szAddr ) - 1 );
+   pConnection = LetoConnectionNew( szAddr, pDefault->iPort, NULL, NULL, pDefault->iTimeOut, pDefault->fZombieCheck );
+   if( pConnection )
+   {
+      pConnection->iLockTimeOut = pDefault->iLockTimeOut;
+      pConnection->iBufRefreshTime = pDefault->iBufRefreshTime;
+      pConnection->fRefreshCount = pDefault->fRefreshCount;
+      pConnection->fBufKeyNo = pDefault->fBufKeyNo;
+      pConnection->fBufKeyCount = pDefault->fBufKeyCount;
+      pConnection->fDbEvalCompat = pDefault->fDbEvalCompat;
+      pConnection->fTryOtherConn = pDefault->fTryOtherConn;
+      pConnection->fBottomPrefetch = pDefault->fBottomPrefetch;
+      pConnection->fOpenBag = pDefault->fOpenBag;
+      pConnection->fExistsUse = pDefault->fExistsUse;
+      pConnection->uiDriver = pDefault->uiDriver;
+      strcpy( pConnection->szDriver, pDefault->szDriver );
+      pConnection->uiMemoType = pDefault->uiMemoType;
+      pConnection->uiMemoBlocksize = pDefault->uiMemoBlocksize;
+      strcpy( pConnection->szMemoExt, pDefault->szMemoExt );
+      ppNext = &pConnection->pCdpTable;
+      for( pCdps = pDefault->pCdpTable; pCdps && ! *ppNext; pCdps = pCdps->pNext )
+      {
+         *ppNext = ( PCDPSTRU ) hb_xgrabz( sizeof( CDPSTRU ) );
+         ( *ppNext )->szClientCdp = leto_strdup( pCdps->szClientCdp );
+         ( *ppNext )->szServerCdp = leto_strdup( pCdps->szServerCdp );
+         ppNext = &( *ppNext )->pNext;
+      }
+      selected->fNoConnect = HB_FALSE;
+   }
+
+   return pConnection;
+}
+
+/* The thread ends, its workareas are closed. Not closed are the connections of
+   detached workareas and the process default, as a pattern for other threads. */
+static void leto_ThreadConnExit( void * cargo )
+{
+   unsigned int ui;
+
+   if( s_fSharedPool || ! s_letoConnPool )
+      return;
+   for( ui = 0; ui < s_uiConnCount; ui++ )
+   {
+      LETOCONNECTION * pConnection = s_letoConnPool + ui;
+
+      if( pConnection->pOwner == cargo )
+      {
+         if( pConnection->pAddr && pConnection != s_pCurrentConn && ! leto_AreaRegUsed( pConnection ) )
+            LetoConnectionClose( pConnection );
+         pConnection->pOwner = NULL;  /* last, now the slot is free */
+      }
+   }
+}
+#endif
+
+/* HB_FALSE for the connection of another thread */
+HB_BOOL leto_ConnectionMine( LETOCONNECTION * pConnection )
+{
+#if defined( LETO_CONNECTION_LOCKING )
+   return s_fSharedPool || pConnection->pOwner == hb_stackGetTSD( &s_threadConn );
+#else
+   HB_SYMBOL_UNUSED( pConnection );
+   return HB_TRUE;
+#endif
+}
+
 LETOCONNECTION * letoGetCurrConn( void )
 {
 #if defined( LETO_CONNECTION_LOCKING )
@@ -737,16 +889,37 @@ LETOCONNECTION * letoGetCurrConn( void )
        selected->generation == s_connGeneration[ selected->slot - 1 ] &&
        s_letoConnPool && s_letoConnPool[ selected->slot - 1 ].pAddr )
       return s_letoConnPool + selected->slot - 1;
+   if( ! s_fSharedPool )
+      return leto_ThreadConnect( selected );
 #endif
    return s_pCurrentConn;
 }
 
+/* For what belongs to the application and not to one thread: the process default,
+   if it is one to the server of the current connection */
+LETOCONNECTION * leto_ConnectionProcess( void )
+{
+   LETOCONNECTION * pConnection = letoGetCurrConn();
+
+   if( pConnection && s_pCurrentConn && s_pCurrentConn->pAddr && s_pCurrentConn->iPort == pConnection->iPort &&
+       ! strcmp( s_pCurrentConn->pAddr, pConnection->pAddr ) )
+      return s_pCurrentConn;
+   return pConnection;
+}
+
 void letoClearCurrConn( void )
 {
-   s_pCurrentConn = NULL;
 #if defined( LETO_CONNECTION_LOCKING )
    leto_SetThreadConn( NULL );
+   if( ! s_fSharedPool )
+   {
+      /* the thread doesn't want one any more */
+      ( ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn ) )->fNoConnect = HB_TRUE;
+      if( s_pCurrentConn && s_pCurrentConn->pAddr )
+         return;
+   }
 #endif
+   s_pCurrentConn = NULL;
 }
 
 unsigned int letoGetConnCount( void )
@@ -1434,6 +1607,10 @@ void LetoInit( void )
 #else
    s_letoConnPool = ( LETOCONNECTION * ) hb_xgrabz( sizeof( LETOCONNECTION ) * LETO_POOL_CAPACITY );
    s_uiConnCount = 1;
+#if defined( LETO_CONNECTION_LOCKING )
+   if( leto_EnvSwitch( "LETO_SHARED_POOL" ) )
+      s_fSharedPool = HB_TRUE;
+#endif
 #endif
 
    leto_ipInit();
@@ -1511,6 +1688,7 @@ void LetoExit( unsigned int uiFull )
       }
       hb_xfree( s_letoConnPool );
       s_letoConnPool = NULL;
+      s_pCurrentConn = NULL;
    }
    s_uiConnCount = 0;
 
@@ -2546,18 +2724,20 @@ LETOCONNECTION * leto_ConnectionFind( const char * szAddr, int iPort )
 
    for( i = 0; i < s_uiConnCount; i++ )
    {
-      if( s_letoConnPool[ i ].iPort == iPort )
+      if( s_letoConnPool[ i ].iPort == iPort && leto_ConnectionMine( s_letoConnPool + i ) )
       {
          if( ( s_letoConnPool[ i ].pAddr &&
                ! strcmp( s_letoConnPool[ i ].pAddr, szAddr ) ) ||
              ( s_letoConnPool[ i ].pAddrDNS &&
                ! strcmp( s_letoConnPool[ i ].pAddrDNS, szAddr ) ) )
          {
-            s_pCurrentConn = s_letoConnPool + i;
 #if defined( LETO_CONNECTION_LOCKING )
-            leto_SetThreadConn( s_pCurrentConn );
+            leto_SetDefaultConn( s_letoConnPool + i );
+            leto_SetThreadConn( s_letoConnPool + i );
+#else
+            s_pCurrentConn = s_letoConnPool + i;
 #endif
-            return s_pCurrentConn;
+            return s_letoConnPool + i;
          }
       }
    }
@@ -4269,6 +4449,21 @@ static HB_THREAD_STARTFUNC( leto_elch )
 
 
 
+/* the only open one of this thread, or of the process if shared */
+static HB_BOOL leto_FirstConnection( LETOCONNECTION * pConnection )
+{
+   unsigned int ui;
+
+   for( ui = 0; ui < letoGetConnCount(); ui++ )
+   {
+      LETOCONNECTION * pOther = letoGetConnPool( ui );
+
+      if( pOther != pConnection && leto_ConnectionMine( pOther ) && pOther->pAddr )
+         return HB_FALSE;
+   }
+   return HB_TRUE;
+}
+
 void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
 {
    HB_SOCKET        hSocket;
@@ -4310,9 +4505,11 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
 
       pLetoPool->pCurrentConn = pConnection;
 #else
-      s_pCurrentConn = pConnection;
 #if defined( LETO_CONNECTION_LOCKING )
+      leto_SetDefaultConn( pConnection );
       leto_SetThreadConn( pConnection );
+#else
+      s_pCurrentConn = pConnection;
 #endif
 #endif
 
@@ -4465,7 +4662,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                        hb_setGetSoftSeek() ? 'T' : 'F', hb_setGetDeleted() ? 'T' : 'F',
                        hb_setGetAutOpen() ? 'T' : 'F', hb_setGetAutOrder(),
                        hb_setGetDateFormat(), hb_setGetEpoch() );
-         if( letoGetConnCount() < 2 )  /* set paths only for the first connection */
+         if( leto_FirstConnection( pConnection ) )  /* set paths only for the first connection */
             eprintf( ptr, "%s;%s", hb_setGetDefault(), hb_setGetPath() );
          else
             eprintf( ptr, "%s;%s", "", "" );
@@ -4791,7 +4988,7 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
 
    for( ui = 0; ui < s_uiConnCount; ui++ )
    {
-      if( ! s_letoConnPool[ ui ].pAddr )
+      if( ! s_letoConnPool[ ui ].pAddr && ! s_letoConnPool[ ui ].pOwner )
          break;
    }
 
@@ -4809,6 +5006,8 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
    memset( pConnection, 0, sizeof( LETOCONNECTION ) );
 #if defined( LETO_CONNECTION_LOCKING )
    ++s_connGeneration[ ui ];
+   if( ! s_fSharedPool )
+      pConnection->pOwner = hb_stackGetTSD( &s_threadConn );
 #endif
 
 #endif
@@ -4824,6 +5023,8 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
       iTimeOut = LETO_DEFAULT_TIMEOUT;  /* two minutes */
    }
    pConnection->iConnection = ui;
+   pConnection->fLogin = ( szUser && *szUser ) || ( szPass && *szPass );
+   pConnection->fZombieCheck = fZombieCheck;
    LetoConnectionOpen( pConnection, szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck );
 
    if( pConnection->iConnectRes )
@@ -5019,6 +5220,7 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
       hb_xfree( pConnection->pBufCrypt );
       pConnection->pBufCrypt = NULL;
    }
+   pConnection->pOwner = NULL;  /* last, now the slot is free */
 }
 
 /* unused */

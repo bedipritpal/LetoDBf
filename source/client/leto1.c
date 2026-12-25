@@ -139,7 +139,7 @@ static void LETO_LOOKERROR_impl( void )
 /* Relations may execute application blocks or enter another connection. */
 static HB_ERRCODE leto_ForceRel( AREAP area )
 {
-   leto_mtxEnsureExclusive();
+   leto_mtxCallback();
    return SELF_FORCEREL( area );
 }
 
@@ -161,7 +161,7 @@ static HB_ERRCODE leto_ResetRel( LETOAREAP pArea )
 
 static HB_ERRCODE leto_SyncChildren( AREAP area )
 {
-   leto_mtxEnsureExclusive();
+   leto_mtxCallback();
    return SELF_SYNCCHILDREN( area );
 }
 
@@ -179,7 +179,7 @@ static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE
    char * szFileCopy = szFileName ? hb_strdup( szFileName ) : NULL;
    char * szOperationCopy = szOperation ? hb_strdup( szOperation ) : NULL;
 
-   leto_mtxEnsureExclusive();
+   leto_mtxCallback();
    HB_TRACE( HB_TR_DEBUG, ( "commonError(%p, %d, %d, %d, '%s', %d, %s)", ( void * ) pArea, uiGenCode, uiSubCode, uiOsCode, szFileName, uiFlags, szOperation ) );
 
    if( hb_vmRequestQuery() == 0 )  /* avoid more errormessages, we want to quit */
@@ -459,7 +459,7 @@ static void leto_CreateKeyExpr( LETOAREAP pArea, LETOTAGINFO * pTagInfo, PHB_ITE
       else if( ! pTagInfo->uiFieldTag )
       {
          /* Compilation can call into the VM. Field keys use direct access. */
-         leto_mtxEnsureExclusive();
+         leto_mtxCallback();
          if( SELF_COMPILE( ( AREAP ) pArea, pTagInfo->KeyExpr ) != HB_FAILURE )
          {
             ( ( LETOTAGEXTRAINFO * ) pTagInfo->pExtra )->pKeyItem = pArea->area.valResult;
@@ -798,7 +798,7 @@ static PHB_ITEM leto_KeyEval( LETOAREAP pArea, LETOTAGINFO * pTagInfo )
    else
    {
       int iArea = hb_rddGetCurrentWorkAreaNumber();
-      leto_mtxEnsureExclusive();
+      leto_mtxCallback();
       hb_rddSelectWorkAreaNumber( pArea->area.uiArea );
       pItem = hb_vmEvalBlockOrMacro( ( ( LETOTAGEXTRAINFO * ) pTagInfo->pExtra )->pKeyItem );
       hb_rddSelectWorkAreaNumber( iArea );
@@ -1054,6 +1054,11 @@ static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea )
    LETOTABLE * pTable = pArea->pTable;
    LETOTAGINFO * pTag = pTable->pTagCurrent;
    HB_BOOL fText = HB_FALSE;
+
+   /* first the cheap question: a look for a function in the key expression
+      has to wait for the other threads, with each skip and seek */
+   if( ! pTag || ! leto_HasIndexedTransUpdates( pTable ) )
+      return HB_FALSE;
    /* Compare the fixed-width index bytes with the same Harbour codepage
       used to evaluate the key, including UTF-8 codepages. */
    fText = pTag && pTag->cKeyType == 'C' && pArea->area.cdPage &&
@@ -1065,8 +1070,7 @@ static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea )
           ! pTag->ForExpr && ! pTag->WhileExpr && ! pTag->fUniqueKey &&
           ! pTag->fCustom &&
           ( pArea->area.dbfi.fOptimized ? pArea->pTransFilter != NULL :
-            ( pArea->area.dbfi.itmCobExpr || ! pArea->area.dbfi.abFilterText ) ) &&
-          leto_HasIndexedTransUpdates( pTable );
+            ( pArea->area.dbfi.itmCobExpr || ! pArea->area.dbfi.abFilterText ) );
 }
 
 /* CDX uses the sort table when available. NTX and complex CDX
@@ -1171,7 +1175,7 @@ static HB_BOOL leto_TransFilter( LETOAREAP pArea )
       int iArea = hb_rddGetCurrentWorkAreaNumber();
       PHB_ITEM pResult;
       HB_BOOL fVisible;
-      leto_mtxEnsureExclusive();
+      leto_mtxCallback();
       hb_rddSelectWorkAreaNumber( pArea->area.uiArea );
       pResult = hb_vmEvalBlockOrMacro( pBlock );
       fVisible = hb_itemGetL( pResult );
@@ -1484,7 +1488,7 @@ static HB_ERRCODE letoSkipFilter( LETOAREAP pArea, HB_LONG lUpDown )
 
    if( pArea->area.dbfi.itmCobExpr != NULL && ! pArea->area.dbfi.fOptimized )
    {
-      leto_mtxEnsureExclusive();
+      leto_mtxCallback();
       return SUPER_SKIPFILTER( ( AREAP ) pArea, lUpDown );
    }
    return HB_SUCCESS;
@@ -3092,6 +3096,19 @@ static void leto_AreaRegDel( void * pTable )
    hb_threadLeaveCriticalSection( &s_areaRegMutex );
 }
 
+/* does the connection have open tables */
+HB_BOOL leto_AreaRegUsed( LETOCONNECTION * pConn )
+{
+   HB_BOOL found = HB_FALSE;
+   int     i;
+
+   hb_threadEnterCriticalSectionGC( &s_areaRegMutex );
+   for( i = 0; i < LETO_AREAREG_MAX && ! found; i++ )
+      found = s_areaReg[ i ].pTable && s_areaReg[ i ].pConn == pConn;
+   hb_threadLeaveCriticalSection( &s_areaRegMutex );
+   return found;
+}
+
 /* alias of an open table at the server */
 static HB_BOOL leto_AreaRegAlias( void * pTable, char * szAlias )
 {
@@ -4010,6 +4027,8 @@ static HB_ERRCODE letoOpen( LETOAREAP pArea, LPDBOPENINFO pOpenInfo )
             pConnection->iError = 0;
          if( pConnFirst->iConnection == uiConnNext )
             uiConnNext++;
+         while( uiConnNext < letoGetConnCount() && ! leto_ConnectionMine( letoGetConnPool( uiConnNext ) ) )
+            uiConnNext++;
          if( uiConnNext < letoGetConnCount() )
          {
             pConnection = letoGetConnPool( uiConnNext++ );
@@ -4505,7 +4524,7 @@ static PHB_ITEM leto_mkCodeBlock( const char * szExp, HB_ULONG ulLen )
 static HB_BOOL leto_ChkTransInfo( LPDBTRANSINFO pTransInfo, PHB_ITEM * pFor, PHB_ITEM * pWhile )
 {
    HB_BOOL fValid = HB_TRUE;
-   leto_mtxEnsureExclusive();
+   leto_mtxCallback();
 
    if( ! pTransInfo->dbsci.itmCobFor && pTransInfo->dbsci.lpstrFor )
    {
@@ -5327,7 +5346,7 @@ static HB_BOOL leto_SkipEval( LETOAREAP pArea, LETOTAGINFO * pTagInfo, HB_BOOL f
       return fForward ? ! pArea->area.fEof : ! pArea->area.fBof;
    }
 
-   leto_mtxEnsureExclusive();
+   leto_mtxCallback();
    for( ;; )
    {
       SELF_SKIP( ( AREAP ) pArea, fForward ? 1 : -1 );
@@ -5544,7 +5563,7 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                   /* like DBFCDX: a codeblock scope is evaluated once, its value is the scope, the block itself is kept for read back */
                   if( HB_IS_BLOCK( pOrderInfo->itmNewVal ) )
                   {
-                     leto_mtxEnsureExclusive();
+                     leto_mtxCallback();
                      pScopeVal = hb_vmEvalBlock( pOrderInfo->itmNewVal );
                   }
                   else
@@ -6285,7 +6304,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
          if( fCanOptimize && ! fMemvarAllowed )
          {
             PHB_ITEM pBlock;
-            leto_mtxEnsureExclusive();
+            leto_mtxCallback();
             pBlock = leto_mkCodeBlock( hb_itemGetCPtr( pFilterInfo->abFilterText ),
                                        hb_itemGetCLen( pFilterInfo->abFilterText ) );
 
@@ -6340,11 +6359,11 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
          /* prefere at client-side a given CB, else try to create */
          if( ! pFilterInfo->itmCobExpr && hb_itemGetCLen( pFilterInfo->abFilterText ) )
          {
-            leto_mtxEnsureExclusive();
+            leto_mtxCallback();
             pFilterInfo->itmCobExpr = leto_mkCodeBlock( hb_itemGetCPtr( pFilterInfo->abFilterText ), hb_itemGetCLen( pFilterInfo->abFilterText ) );
             fCBRemove = HB_TRUE;
          }
-         leto_mtxEnsureExclusive();
+         leto_mtxCallback();
          if( ! pFilterInfo->itmCobExpr || ! HB_IS_LOGICAL( hb_vmEvalBlockOrMacro( pFilterInfo->itmCobExpr ) ) )
          {
             commonError( pArea, EG_SYNTAX, 1026, 0, NULL, 0,
@@ -6368,7 +6387,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
       return HB_SUCCESS;
    }
 
-   leto_mtxEnsureExclusive();
+   leto_mtxCallback();
    return SUPER_SETFILTER( ( AREAP ) pArea, pFilterInfo );
 }
 
@@ -6412,7 +6431,7 @@ static HB_ERRCODE letoLocate( LETOAREAP pArea, HB_BOOL fContinue )
 #if 1
    if( ! fOptimizeAble || ( fContinue && ! pArea->area.dbsi.fOptimized ) )
    {
-      leto_mtxEnsureExclusive();
+      leto_mtxCallback();
       errCode = SUPER_LOCATE( ( AREAP ) pArea, fContinue );
    }
    else if( fContinue )
@@ -6449,7 +6468,7 @@ static HB_ERRCODE letoLocate( LETOAREAP pArea, HB_BOOL fContinue )
       if( ! strncmp( pConnection->szBuffer, "-00", 3 ) )  /* CB fail at server ... */
       {
          pArea->area.dbsi.fOptimized = HB_FALSE;
-         leto_mtxEnsureExclusive();
+         leto_mtxCallback();
          errCode = SUPER_LOCATE( ( AREAP ) pArea, fContinue );
       }
       else
@@ -7768,7 +7787,7 @@ static HB_ERRCODE w_letoClose( AREAP area )
    leto_LockArea( area );
    if( pArea->lpdbPendingRel || pArea->area.lpdbRelations ||
        ( pArea->pTable && pArea->pTable->uiUpdated ) )
-      leto_mtxEnsureExclusive();
+      leto_mtxCallback();
    r = letoClose( pArea );
    if( r != HB_SUCCESS ) leto_TraceRdd( "letoClose", 0, r, NULL );
    leto_mtxUnlock();

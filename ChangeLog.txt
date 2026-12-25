@@ -3,6 +3,32 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-25 02:40 UTC  Pritpal Bedi
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/leto1.c
+  * source/client/letovf.c
+  * source/client/letomgmn.c
+  * Readme.txt
+  + tests/test_mt_connection.prg
+    ! one connection for each thread, continued:
+      ! a thread which did not call LETO_CONNECT() got error LETO/101 on USE.
+        It now gets a connection of its own to the server of the first one,
+        with the same settings. Not if that was opened with user and password.
+      ! hb_dbRequest() of a table detached by another thread crashed: a table
+        keeps its connection in any thread. For this the connections are in one
+        pool of the process again, each owned by a thread.
+      ! a thread that ends closes its connections, except the first one of the
+        application and those with a detached table.
+    + environment LETO_SHARED_POOL=1: all threads use one connection, as with
+      the define LETO_SHARED_POOL, but without another build.
+    * LETO_MUTEX*(): all threads use the first connection, so the owner is the
+      application as before, not the thread.
+    % threads with connections of their own don't stop each other for the
+      evaluation of index keys, codeblocks and the search for a connection.
+      Synthetic test, 4 threads: 26.9 s before, 3.5 s now.
+    + test for all this; also passes with LETO_SHARED_POOL=1.
+
 2026-12-24  Pritpal Bedi
   * include/letocl.h
   * include/srvleto.h

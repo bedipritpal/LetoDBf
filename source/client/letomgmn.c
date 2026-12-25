@@ -3168,17 +3168,23 @@ static void leto_MutexTrace( const char * szName )
    leto_mtxUnlock();
 }
 
-/* one request under the client lib mutex */
+/* one request under the lock of the connection. The owner of a mutex is the
+   application, not the thread: always with the connection of the process default. */
 static int leto_MutexDo( char cSub, const char * szName, unsigned long ulWait )
 {
    LETOCONNECTION * pCurrentConn;
    int              iRet = -2;
 
    leto_mtxLock();
-   pCurrentConn = letoGetCurrConn();
-   if( pCurrentConn )
-      iRet = LetoMutex( pCurrentConn, cSub, szName, ulWait );
+   pCurrentConn = leto_ConnectionProcess();
    leto_mtxUnlock();
+   if( pCurrentConn )
+   {
+      leto_mtxLockConnection( pCurrentConn->iConnection );
+      if( pCurrentConn->pAddr )  /* still open */
+         iRet = LetoMutex( pCurrentConn, cSub, szName, ulWait );
+      leto_mtxUnlock();
+   }
 
    return iRet;
 }
