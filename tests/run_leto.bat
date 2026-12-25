@@ -1,7 +1,8 @@
 @echo off
 rem  run_leto.bat <exe> <instances> [RESET]
 rem  run_leto.bat B_BIG_Leto.exe 100          adds to what is there
-rem  run_leto.bat B_BIG_Leto.exe 100 RESET    empties TestFolder first
+rem  run_leto.bat B_BIG_Leto.exe 100 RESET    closes all open windows of this exe,
+rem                                           then empties TestFolder first
 setlocal
 
 if "%~2"=="" (
@@ -15,12 +16,20 @@ set "B_BIG_SERVER=//127.0.0.1:3812/"
 :set "B_BIG_APPEND_ONLY=1"
 :set "USE_RDD=2"
 
-if /i not "%~3"=="RESET" goto launch
+if /i "%~3"=="RESET" goto reset
+echo No RESET: adds to what is in TestFolder.
+goto launch
+
+:reset
+echo Closing open windows of %~nx1 ...
+taskkill /F /IM "%~nx1" >nul 2>&1
+echo Emptying TestFolder ...
 start "" /wait "%~1" RESET
 if errorlevel 1 (
     echo Could not empty TestFolder. Is the server running, or an instance still open?
     exit /b 1
 )
+echo TestFolder is empty now.
 
 :launch
 for /L %%i in (1,1,%~2) do (

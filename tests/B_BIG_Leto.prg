@@ -126,7 +126,11 @@ FUNCTION Main( cMode, cInst, cThreads )
       nRet := iif( ShowLines( CheckAll() ), EXIT_OK, EXIT_FAILED )
    CASE cMode == "RESET"
       IF ! ResetFolder() .OR. ! PrepareTables()
-         ? "Could not empty the folder, is an instance still running ?"
+         IF hb_gtInfo( HB_GTI_ISGRAPHIC )         // a window: else nobody can read it
+            Alert( "Nothing was emptied: a B_BIG_Leto window is still open" )
+         ELSE
+            ? "Could not empty the folder, is an instance still running ?"
+         ENDIF
          nRet := EXIT_FAILED
       ENDIF
    OTHERWISE
@@ -555,9 +559,20 @@ STATIC PROCEDURE OpenTable( cTable, cAlias )
    RETURN
 
 
+// All or nothing: a table in use can't be erased, so the tables go first.
+// Waits up to 10 s for instances which are just ending.
 STATIC FUNCTION ResetFolder()
-   LOCAL aFile
+   LOCAL aFile, cTable, nTry
 
+   FOR EACH cTable IN { "Counter.dbf", "TestIndex.dbf" }
+      nTry := 0
+      DO WHILE hb_vfExists( s_cVfDir + cTable ) .AND. hb_vfErase( s_cVfDir + cTable ) != 0
+         IF ++nTry > 20
+            RETURN .F.
+         ENDIF
+         Snooze( 0.5 )
+      ENDDO
+   NEXT
    FOR EACH aFile IN hb_vfDirectory( s_cVfDir + "*" )
       IF hb_vfErase( s_cVfDir + aFile[ 1 ] ) != 0
          RETURN .F.
