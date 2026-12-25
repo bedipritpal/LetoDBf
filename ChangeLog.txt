@@ -3,6 +3,29 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-25 12:55 UTC  Pritpal Bedi
+  * source/server/leto_2.c
+    % the server collected garbage at every disconnect. That stops all threads
+      and looks at the stack of each, so the end of n connections cost n * n.
+      Now once per ActiveUser / 16 disconnects, up to 15 users as before.
+      300 programs with 10 threads each: 45 s before, 18 s after.
+    % after each connection from the own computer the server slept before it
+      took the next: hb_idleSleep( 0.001 ) lasts 20 ms, so about 40 connections
+      a second. No sleep any more; the wait for connections looks 4 times
+      a second if the server shall stop.
+    * 4096 instead of 256 connections may wait to be accepted, so many programs
+      starting at once are no longer refused.
+    ! with no file handle left the server ran in circles for new connections,
+      and logged nothing as the log could not be opened either. Now it tells
+      so in letodbf.log, every 10 s.
+  * source/client/letovf.c
+    % LETOF_VFLOCK() with HB_FLX_WAIT asks less often the longer it waits,
+      10 ms up to 0.5 s, and really sleeps in between.
+  + tests/B_BIG_Leto.prg
+  + tests/run_leto.bat
+    + stress test: many programs with many threads append, lock and count
+      in the same tables, then every record and every index is checked.
+
 2026-12-25 06:01 UTC  Pritpal Bedi
   * include/letocl.h
   * source/client/letocl.c

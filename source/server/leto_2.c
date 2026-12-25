@@ -179,6 +179,15 @@ double leto_ServerCPU( void )
 extern HB_USHORT leto_ActiveUser( void );
 extern HB_USHORT leto_MaxUsers( void );
 extern int iDebugMode( void );
+
+/* connections which may wait to be accepted, for many clients starting at once;
+   more than 200 must be asked for as negative value in Windows ( SOMAXCONN_HINT ) */
+#if defined( HB_OS_WIN )
+   #define LETO_LISTEN_BACKLOG  ( -4096 )
+#else
+   #define LETO_LISTEN_BACKLOG  4096
+#endif
+
 extern const char * leto_sDirBase( void );
 extern HB_BOOL leto_ConnectIsLock( int iLock );
 
@@ -2332,7 +2341,21 @@ close_connection:
       pUStru->pJmpBuf = NULL;
    }
    if( ! *s_UDPServer )  /* HVM thread */
-      hb_gcCollectAll( HB_FALSE );
+   {
+      /* hb_gcCollectAll() stops all threads and looks at the stack of each: with many connections
+         not at every disconnect, that costs the square of their number */
+      static HB_UINT s_uiClosed = 0;
+      HB_UINT        uiLimit = ( HB_UINT ) leto_ActiveUser() / 16;
+      HB_BOOL        fCollect;
+
+      HB_GC_LOCKS();
+      fCollect = ++s_uiClosed > uiLimit;
+      if( fCollect )
+         s_uiClosed = 0;
+      HB_GC_UNLOCKS();
+      if( fCollect )
+         hb_gcCollectAll( HB_FALSE );
+   }
    hb_vmThreadQuit();
    leto_ReleaseConfinedThread();
    HB_THREAD_END
@@ -2355,6 +2378,7 @@ HB_FUNC( LETO_SERVER )
    HB_SOCKET        hSocketMain;               /* main server socket */
    HB_SOCKET        hSocketErr = HB_NO_SOCKET; /* server second socket */
    HB_FHANDLE       hThreadPipe[ 2 ] = { FS_ERROR, FS_ERROR };
+   HB_FHANDLE       hReserve = FS_ERROR;       /* given back to write the log when files run out */
 
 #if 1 && defined( HB_HAS_POLL )
    struct pollfd pPoll[ 2 ];
@@ -2390,7 +2414,7 @@ HB_FUNC( LETO_SERVER )
          hb_socketSetReuseAddr( hSocketMain, HB_TRUE );
 #endif
          if( hb_socketBind( hSocketMain, pSockAddr, uiLen ) != 0 ||
-                        hb_socketListen( hSocketMain, 256 ) != 0 )
+                        hb_socketListen( hSocketMain, LETO_LISTEN_BACKLOG ) != 0 )
          {
             int iError = hb_socketGetError();
 
@@ -2421,7 +2445,7 @@ HB_FUNC( LETO_SERVER )
             hb_socketSetReuseAddr( hSocketErr, HB_TRUE );
 #endif
             if( hb_socketBind( hSocketErr, pSockAddr, uiLen ) != 0 ||
-                              hb_socketListen( hSocketErr, 256 ) != 0 )
+                              hb_socketListen( hSocketErr, LETO_LISTEN_BACKLOG ) != 0 )
             {
                bFail = HB_TRUE;
             }
@@ -2556,6 +2580,10 @@ HB_FUNC( LETO_SERVER )
    leto_CommandSetInit();
    leto_CommandDescInit();
 
+#if ! defined( HB_OS_WIN )
+   hReserve = hb_fsOpen( "/dev/null", FO_READ );
+#endif
+
    while( ! leto_ExitGlobal( HB_FALSE ) )
    {
       if( szAddr )
@@ -2573,10 +2601,12 @@ HB_FUNC( LETO_SERVER )
 #if 1 && defined( HB_HAS_POLL )
 
       hb_vmUnlock();
-      iChange = poll( pPoll, hSocketErr != HB_NO_SOCKET ? 2 : 1, -1 );
+      iChange = poll( pPoll, hSocketErr != HB_NO_SOCKET ? 2 : 1, 250 );
       hb_vmLock();
 
-      if( iChange <= 0 )
+      if( iChange == 0 )
+         continue;  /* nobody came: look if the server shall end */
+      else if( iChange < 0 )
       {
          if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
             continue;
@@ -2691,7 +2721,29 @@ HB_FUNC( LETO_SERVER )
          }
       }
       else  /* poss. case of too much open files ( include Linux sockets ) */
+      {
+         static HB_MAXUINT s_nLastLog = 0;
+         HB_MAXUINT        nNow = hb_dateMilliSeconds();
+
+         if( nNow - s_nLastLog > 10000 )
+         {
+            HB_ERRCODE iError = hb_socketGetError();
+
+            s_nLastLog = nNow;
+            if( hReserve != FS_ERROR )  /* with no file handle left also the log could not be opened */
+            {
+               hb_fsClose( hReserve );
+               hReserve = FS_ERROR;
+            }
+            leto_writelog( NULL, -1, "ERROR cannot accept a new connection: %s ( %d users ), clients have to wait",
+                           hb_socketErrorStr( iError ), leto_ActiveUser() );
+#if ! defined( HB_OS_WIN )
+            hReserve = hb_fsOpen( "/dev/null", FO_READ );
+#endif
+         }
+         hb_idleSleep( 0.05 );  /* the connection stays in the queue, don't run in circles for it */
          continue;
+      }
 
 #if defined( LETO_TLS )
       /* The legacy auxiliary socket has no TLS session. */
@@ -2811,15 +2863,17 @@ HB_FUNC( LETO_SERVER )
          break;
       }
 
-            /* Reduce local connection delay during concurrent connection bursts */
-      if( bExtraWait )
-                  hb_idleSleep( 0.001 );
+      /* no wait here: the next connections are taken at once, a shutdown command is seen
+         when the wait at the top of the loop times out */
    }
 
    if( szAddr )
       hb_xfree( szAddr );
    if( pSockAddr )
       hb_xfree( pSockAddr );
+
+   if( hReserve != FS_ERROR )
+      hb_fsClose( hReserve );
 
    leto_ExitGlobal( HB_TRUE );  /* set if not ready done */
 

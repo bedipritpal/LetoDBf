@@ -49,6 +49,12 @@
 #include "hbvm.h"
 #include "hbstack.h"
 
+#if defined( HB_OS_WIN )
+   #include <windows.h>
+#else
+   #include <unistd.h>
+#endif
+
 #if ! defined( __HARBOUR30__ )
 
 #define LETOF_PREFIX      "letof:"
@@ -616,6 +622,7 @@ static HB_BOOL letoVf_lock( PHB_FILE pFile, HB_FOFFSET nStart, HB_FOFFSET nLen, 
 {
    LETOVF_REPLY r;
    HB_BOOL      fResult = HB_FALSE;
+   int          iWait = 10;  /* ms */
 
    for( ;; )
    {
@@ -631,7 +638,15 @@ static HB_BOOL letoVf_lock( PHB_FILE pFile, HB_FOFFSET nStart, HB_FOFFSET nLen, 
       if( fResult || ! ( iType & FLX_WAIT ) || ( iType & FL_MASK ) == FL_UNLOCK ||
           ( uiError != 0 && uiError != 5 && uiError != 32 && uiError != 33 ) || hb_vmRequestQuery() != 0 )
          break;
-      hb_idleSleep( 0.01 );
+      /* ask less often the longer it takes: many waiters would keep the server busy with refusals */
+      hb_vmUnlock();
+#if defined( HB_OS_WIN )
+      Sleep( ( DWORD ) iWait );
+#else
+      usleep( iWait * 1000 );
+#endif
+      hb_vmLock();
+      iWait = HB_MIN( iWait + iWait / 5, 500 );
    }
    return fResult;
 }
