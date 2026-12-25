@@ -2007,6 +2007,32 @@ On other platforms, symbolic links and Windows reparse points are checked
 during path validation. These checks do not prevent concurrent changes by
 local filesystem users. Restrict write access to DataPath accordingly.
 
+Linux systemd deployments: temporary files and indexes
+-------------------------------------------------------
+Landlock confines connection threads to DataPath. Temporary files created
+in the OS default directory (usually /tmp) can therefore fail with
+LETO/1006, DOS error 5 (for example /tmp/??????.cdx). Set TMPDIR for the
+server process to an existing private directory inside DataPath.
+
+For example, if DataPath is /srv/letodb/data, create the directory as the
+service user (or assign ownership to that user):
+
+    mkdir -p /srv/letodb/data/.letodb-tmp
+    chmod 700 /srv/letodb/data/.letodb-tmp
+
+Add a systemd service drop-in with the actual absolute DataPath:
+
+    [Service]
+    Environment=TMPDIR=/srv/letodb/data/.letodb-tmp
+
+For a user service, use `systemctl --user edit letodb.service`, then
+`systemctl --user daemon-reload` and `systemctl --user restart letodb.service`.
+For a system service, use the corresponding system-level commands with
+administrative privileges. Ensure the service user can write to the
+directory. Changing the shell environment alone does not update an already
+running service. This setting keeps temporary files within DataPath and
+does not require disabling Landlock.
+
  IMPORTANT: all file commands start at server with the DataPath, so <cFileName> is a relative path
  to the root path defined in letodb.ini with DataPath.  Only ONE ( 1 ) single ".." is allowed.
  Exception: filenames starting with "mem:" redirects into the RAM of server (virtual HbNetIO FS )
@@ -2955,7 +2981,9 @@ local filesystem users. Restrict write access to DataPath accordingly.
      can open such a table only once per connection.
    # You cannot use *in your UDF* in mode No_Save_WA=0 !! [ the very only exception ] ALIAS names
     "Exxxxx", where "xxxxx" is a numeric value, aka: "E123" :-)
-   # Using temporary index orders [ created in Server OS temporary path ] are only possible in
+   # Using temporary index orders [ created in the server temporary path ] requires
+     the TMPDIR configuration described in 7.6 when Linux Landlock is active.
+     Temporary index orders are only possible in
      mode: NO_Save_Wa = 1.
    # maximum numeric value for a field: "N", 20, 0 is: +/- 9223372036854775807
      one more (or less) and rounding will occure with trailing zeroes

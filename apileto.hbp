@@ -1,10 +1,18 @@
+# TLS 1.3 transport requires OpenSSL 1.1.1 or newer.
+-env:__TLS=yes
+{__TLS}-cflag=-DLETO_TLS=1
+{__TLS}-lssl
+{__TLS}-lcrypto
+{win}-lcrypt32
+{win}-lbcrypt
+
 #
 # to create the C-API lib, for access LetoDBf with pure-C [ ! not PRG ! ]
 # most times "rddleto.hbp" is what you are looking for
 #
 
 #-env:__BM=yes
-{!bcc}-env:__LZ4=yes
+-env:__LZ4=yes
 -env:__PMURHASH=yes
 
 -olib/leto
@@ -58,6 +66,8 @@ source/client/letocl.c
 
 source/common/blowfish.c
 source/common/common_c.c
+{__TLS}source/common/letotls.c
+{__TLS}source/common/letoscram.c
 {__LZ4}source/3rd/lz4/lib/lz4.c
 {__LZ4}source/common/lz4net.c
 {__PMURHASH}source/common/PMurHash.c

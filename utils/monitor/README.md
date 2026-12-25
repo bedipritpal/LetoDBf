@@ -9,7 +9,10 @@ oferece pelo protocolo de gerenciamento.
 O monitor consulta apenas essas estatísticas, por padrão a cada 10 segundos.
 Não enumera conexões, tabelas ou arquivos, e não grava amostras no servidor.
 As taxas representam os bytes contabilizados pelo LetoDBf, não os bytes de
-todas as interfaces de rede da máquina.
+todas as interfaces de rede da máquina. O servidor mantém contadores separados
+para comandos de aplicação; comandos de gerenciamento e controle, incluindo a
+consulta do próprio monitor, não entram no gráfico. Com servidores antigos, o
+auxiliar continua usando os contadores gerais disponíveis.
 
 ### Compilação
 
@@ -38,17 +41,18 @@ a janela a mantém em execução na bandeja.
 
 ### Plasmoid KDE Plasma 6
 
-`plasmoid/` contém o widget para o painel do KDE. Um gráfico pequeno de
-download e upload permanece visível no painel e é atualizado em cada consulta;
-clicar nele abre o gráfico ampliado. Ele consulta apenas os contadores
-acumulados de gerenciamento e mantém até 60 amostras em memória. O intervalo
-padrão é 10 segundos (mínimo de 5 segundos).
+`plasmoid/` contém o widget para o painel do KDE. Um leitor nativo Qt mantém o
+helper Harbour ativo e encaminha cada linha de stdout ao QML assim que chega.
+Isso mantém uma conexão TLS persistente com o servidor e atualiza o gráfico sem
+abrir uma conexão LetoDBf a cada amostra. O gráfico mantém até 60 amostras em
+memória. O intervalo padrão é 10 segundos (mínimo de 5 segundos).
 
 Compile o auxiliar Harbour e instale-o em um diretório do `PATH`:
 
 ```sh
 hbmk2 query.hbp
 install -Dm755 ../../bin/leto_monitor_query ~/.local/bin/leto_monitor_query
+./plasmoid/build-native.sh
 ```
 
 Instale o Plasmoid para o usuário:
@@ -92,7 +96,12 @@ by the server through its management protocol.
 By default, the monitor queries only these statistics every 10 seconds. It
 does not enumerate connections, tables, or files, and it does not write
 samples to the server. The rates represent bytes counted by LetoDBf, not all
-traffic on the machine's network interfaces.
+traffic on the machine's network interfaces. On Linux and Windows systems with
+TCP statistics support, the server samples TCP payload counters for its client
+sockets. These include TLS records and the monitor's own queries. The server
+also retains the totals when a connection closes. Older servers and systems
+without socket statistics use the available application counters. TCP and IP
+headers are not included.
 
 ### Build
 
@@ -124,27 +133,22 @@ the tray.
 `plasmoid/` contains the widget for the KDE panel. A small download and upload
 graph remains visible in the panel and updates with each query; clicking it
 opens the enlarged graph. It queries only the cumulative management counters
-and keeps up to 60 samples in memory. The default interval is 10 seconds
+over one persistent connection while active, instead of reconnecting for every
+sample. It keeps up to 60 samples in memory. The default interval is 10 seconds
 (minimum 5 seconds).
 
-Build the Harbour helper and install it in a directory on `PATH`:
+Build and install the TLS helper and KDE Plasmoid with the installer:
 
 ```sh
-hbmk2 query.hbp
-install -Dm755 ../../bin/leto_monitor_query ~/.local/bin/leto_monitor_query
+cd ~/dev/LetoDBf
+utils/monitor/install-plasmoid-tls.sh /path/to/ca.pem
 ```
 
-Install the Plasmoid for the current user:
-
-```sh
-kpackagetool6 --type Plasma/Applet --install plasmoid
-```
-
-Add “LetoDBf Monitor” to the panel. In the widget settings, enter the server,
-the interval, and, if needed, the full path to `leto_monitor_query`. The helper
-accepts the address and port; the connection uses the same management
-permission configured on the server. To validate the widget during
-development, run `plasmoidviewer -a plasmoid`.
+The installer rebuilds the client RDD and helper, installs or upgrades the
+Plasmoid, and assigns the supplied CA file to existing monitor widgets. New
+widgets can set the PEM path in the “CA TLS” setting. The helper validates the
+server certificate using TLS 1.3 and the configured management permission. To
+validate the widget during development, run `plasmoidviewer -a plasmoid`.
 
 ### GNOME Shell 45–51 Extension
 

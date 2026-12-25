@@ -1,0 +1,17 @@
+currency : 0
+open : 0
+lost-connection : 0
+appends : 0
+collation : 0
+isolation-normal : OK
+isolation-locked : OK
+isolation-reserved : OK
+guard-disconnect : OK
+crash-seed : 0
+crash-write-1 : 3
+recovery-1 : 0
+crash-write-4 : 3
+recovery-4 : 0
+commit : 0
+verify-commit : 0
+RESULTADO GERAL: OK

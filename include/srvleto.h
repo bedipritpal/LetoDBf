@@ -195,6 +195,7 @@ typedef struct
    HB_ULONG          ulFlags;                  /* Lock flags, some prehistoric relict ;-) */
    PGLOBESTRU        pGlobe;                   /* 1 to 1 relation into GLOBESTRU, for s_bNoSaveWA: n to 1 */
    HB_BOOL           bModStamp;                /* table with HB_FT_MODTIME/ HB_FT_ROWVER fields */
+   char *            szCdp;                    /* codepage of this work area */
 } TABLESTRU, * PTABLESTRU;                     /* 216 */
 
 typedef struct
@@ -224,6 +225,7 @@ typedef struct
 {
    int               iUserStru;
    HB_CRITICAL_T     pMutex;
+   void *            pTls;                    /* TLS session, NULL for legacy */
    HB_SOCKET         hSocket;                 /* socket for odinary communication */
    HB_SOCKET         hSocketErr;              /* second socket for delayed errors */
    PHB_ZNETSTREAM    zstream;                 /* structure used for compressed traffic */
@@ -245,6 +247,11 @@ typedef struct
    char *            szDateFormat;
    unsigned int      uiEpoch;
    HB_BOOL           bDeleted;                /* value to spare unnecessary leto_setSetDeleted() calls */
+#if defined( LETO_TLS )
+   char              szScramNonce[ 25 ];
+   char              szScramFirst[ 128 ];
+   char              szScramUser[ LETO_MAX_USERNAME + 1 ];
+#endif
    HB_BYTE           szAccess[ 2 ];
    char              cDopcode[ LETO_DOPCODE_LEN + 1 ];   /* random bytes > 0 flexible mixed into LETO_PASSWORD */
    HB_BOOL           bLastAct;                /* temporary value, internal used as replace for void return value */

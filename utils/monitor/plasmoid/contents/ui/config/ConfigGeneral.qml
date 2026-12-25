@@ -29,4 +29,9 @@ Kirigami.FormLayout {
         text: Plasmoid.configuration.helper
         onTextChanged: Plasmoid.configuration.helper = text
     }
+    Controls.TextField {
+        Kirigami.FormData.label: "CA TLS (arquivo PEM)"
+        text: Plasmoid.configuration.tlsCa
+        onTextChanged: Plasmoid.configuration.tlsCa = text
+    }
 }

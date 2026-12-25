@@ -1422,7 +1422,11 @@ static void LETO_SETCONNECTLOOKUP_impl( void )
 static void LETO_SETCURRENTCONNECTION_impl( void );
 HB_FUNC( LETO_SETCURRENTCONNECTION )
 {
-   leto_mtxLock();
+   /* Without an address this only reads the calling thread's selection. */
+   if( ! hb_parclen( 1 ) )
+      leto_mtxLockCurrent();
+   else
+      leto_mtxLock();
    LETO_SETCURRENTCONNECTION_impl();
    leto_TraceFn( "leto_setcurrentconnection" );
    leto_mtxUnlock();
@@ -1651,10 +1655,14 @@ static void LETO_MGGETINFO_impl( void )
          if( *( ptr - 1 ) == '+' )
          {
             const char * ptr2;
-            int          i;
+            int          i, fields = 0;
 
-            aInfo = hb_itemArrayNew( 18 );
-            for( i = 1; i <= 18; i++ )
+            for( ptr2 = ptr; *ptr2; ptr2++ )
+               if( *ptr2 == ';' )
+                  fields++;
+
+            aInfo = hb_itemArrayNew( fields );
+            for( i = 1; i <= fields; i++ )
             {
                if( ( ptr2 = LetoFindCmdItem( ptr ) ) == NULL )
                   break;
@@ -2178,16 +2186,20 @@ static void LETO_USERADD_impl( void )
       {
          if( ulLen )
          {
-            char * szKey = leto_localKey( pConnection->cDopcode, LETO_DOPCODE_LEN );
-
             if( ulLen > LETO_MAX_KEYLENGTH )
                ulLen = LETO_MAX_KEYLENGTH;
 
-            leto_encrypt( hb_parc( 2 ), ulLen, szData, &ulLen, szKey, HB_FALSE );
-            leto_byte2hexchar( szData, ( int ) ulLen, szPass );
+            if( pConnection->pTls )
+               leto_byte2hexchar( hb_parc( 2 ), ( int ) ulLen, szPass );
+            else
+            {
+               char * szKey = leto_localKey( pConnection->cDopcode, LETO_DOPCODE_LEN );
+               leto_encrypt( hb_parc( 2 ), ulLen, szData, &ulLen, szKey, HB_FALSE );
+               leto_byte2hexchar( szData, ( int ) ulLen, szPass );
+               if( szKey )
+                  hb_xfree( szKey );
+            }
             szPass[ ulLen * 2 ] = '\0';
-            if( szKey )
-               hb_xfree( szKey );
          }
          else
             szPass[ 0 ] = '\0';
@@ -2256,15 +2268,20 @@ static void LETO_USERPASSWD_impl( void )
       {
          if( ulLen )
          {
-            char * szKey = leto_localKey( pConnection->cDopcode, LETO_DOPCODE_LEN );
-
             if( ulLen > LETO_MAX_KEYLENGTH )
                ulLen = LETO_MAX_KEYLENGTH;
-            leto_encrypt( hb_parc( 2 ), ulLen, szData, &ulLen, szKey, HB_FALSE );
-            leto_byte2hexchar( szData, ( int ) ulLen, szPass );
+
+            if( pConnection->pTls )
+               leto_byte2hexchar( hb_parc( 2 ), ( int ) ulLen, szPass );
+            else
+            {
+               char * szKey = leto_localKey( pConnection->cDopcode, LETO_DOPCODE_LEN );
+               leto_encrypt( hb_parc( 2 ), ulLen, szData, &ulLen, szKey, HB_FALSE );
+               leto_byte2hexchar( szData, ( int ) ulLen, szPass );
+               if( szKey )
+                  hb_xfree( szKey );
+            }
             szPass[ ulLen * 2 ] = '\0';
-            if( szKey )
-               hb_xfree( szKey );
          }
          else
             szPass[ 0 ] = '\0';

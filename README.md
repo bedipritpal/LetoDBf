@@ -8,6 +8,21 @@
 
 
 ### Welcome to LetoDBf
+
+### Linux temporary files
+
+With Linux Landlock, set the server's `TMPDIR` to a private, writable
+directory inside `DataPath`. For a systemd service, add a drop-in such as:
+
+```ini
+[Service]
+Environment=TMPDIR=/srv/letodb/data/.letodb-tmp
+```
+
+Create the directory with mode 0700 and ownership of the service user,
+replace the example path with your actual DataPath, then reload and restart
+the service. Otherwise temporary indexes in /tmp may fail with LETO/1006
+(DOS error 5). See section 7.6 of [Readme.txt](Readme.txt) for details.
  please note the trailing *f*, this is the *elch fork* of the famous LetoDB Database Server,
  for the origin see: https://sourceforge.net/p/letodb/code/ci/master/tree/
  or visit the original inventor: http://kresin.ru/en/letodb.html

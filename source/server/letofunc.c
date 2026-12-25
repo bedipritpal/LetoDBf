@@ -49,9 +49,17 @@
 #if defined( __linux__ ) && ! defined( _GNU_SOURCE )
 #define _GNU_SOURCE
 #endif
+#if defined( _WIN32 )
+/* Winsock must precede windows.h (also included by Harbour headers). */
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include <setjmp.h>
 #include "srvleto.h"
+#include "letotls.h"
+#include "letoscram.h"
 #include "letotxid.h"
+#include "letocloseareas.h"
 #include "letotxjournal.h"
 #if defined( __linux__ )
 #include <unistd.h>
@@ -59,12 +67,16 @@
 #include <sys/syscall.h>
 #include <sys/prctl.h>
 #include <linux/landlock.h>
+#include <linux/tcp.h>
+#include <netinet/in.h>
+#include <stddef.h>
 #endif
 #if defined( HB_OS_UNIX )
 #include <sys/stat.h>
 #include <errno.h>
 #elif defined( HB_OS_WIN )
 #include <windows.h>
+#include <mstcpip.h>
 #endif
 #if defined( LETO_SQLITE )
 #include "letosqlt.h"
@@ -93,6 +105,41 @@ static DATABASE *  s_pDB = NULL;
 static AVAILAREAID s_AvailIDS = { NULL, 0, 0, 0 };
 
 static PUSERSTRU  s_users = NULL;         /* the users array, one entry for each thread2/ threadx */
+static HB_U64 s_ullClosedSocketRead = 0;
+static HB_U64 s_ullClosedSocketSend = 0;
+
+/* Read TCP payload counters from the kernel only when statistics are requested
+ * or a connection closes. No work is added to the send/receive path. */
+static HB_BOOL leto_SocketCounters( HB_SOCKET socket, HB_U64 * read, HB_U64 * sent )
+{
+#if defined( __linux__ ) && defined( TCP_INFO )
+   struct tcp_info info;
+   socklen_t size = sizeof( info );
+   if( getsockopt( socket, IPPROTO_TCP, TCP_INFO, &info, &size ) == 0 &&
+       size >= offsetof( struct tcp_info, tcpi_bytes_sent ) + sizeof( info.tcpi_bytes_sent ) )
+   {
+      *read = ( HB_U64 ) info.tcpi_bytes_received;
+      *sent = ( HB_U64 ) info.tcpi_bytes_sent;
+      return HB_TRUE;
+   }
+#elif defined( HB_OS_WIN ) && defined( SIO_TCP_INFO )
+   TCP_INFO_v0 info;
+   DWORD version = 0, returned = 0;
+   if( WSAIoctl( socket, SIO_TCP_INFO, &version, sizeof( version ), &info,
+                 sizeof( info ), &returned, NULL, NULL ) == 0 )
+   {
+      *read = ( HB_U64 ) info.BytesIn;
+      *sent = ( HB_U64 ) info.BytesOut;
+      return HB_TRUE;
+   }
+#else
+   ( void ) socket;
+   ( void ) read;
+   ( void ) sent;
+#endif
+   return HB_FALSE;
+}
+
 static HB_USHORT  s_uiUsersAlloc = 99;    /* Number of allocated user structures */
 static HB_USHORT  s_uiUsersMax = 0;       /* Higher index of user structure, which was busy -- now static */
 static HB_USHORT  s_uiUsersFree = 0;      /* first free connection structure */
@@ -317,6 +364,32 @@ static __thread int s_iHeldT = 0, s_iHeldU = 0;   /* locks held by this thread: 
    #define HB_GC_UNLOCKU()     do { s_iHeldU--; hb_threadLeaveCriticalSection( &s_UStruMtx ); } while( 0 )
 #endif
 
+static HB_BOOL leto_SocketTraffic( HB_U64 * read, HB_U64 * sent )
+{
+   HB_USHORT i, remaining;
+   HB_BOOL available = HB_FALSE;
+   HB_GC_LOCKU();
+   *read = s_ullClosedSocketRead;
+   *sent = s_ullClosedSocketSend;
+   remaining = s_uiUsersCurr;
+   for( i = 0; s_users && remaining && i < s_uiUsersAlloc; ++i )
+   {
+      HB_U64 r, w;
+      PUSERSTRU user = s_users + i;
+      if( user->iUserStru )
+         --remaining;
+      if( user->iUserStru && user->hSocket != HB_NO_SOCKET &&
+          leto_SocketCounters( user->hSocket, &r, &w ) )
+      {
+         *read += r;
+         *sent += w;
+         available = HB_TRUE;
+      }
+   }
+   HB_GC_UNLOCKU();
+   return available;
+}
+
 /* called after an internal error ended a request: give back what the failing thread still holds */
 void leto_ReleaseHeldLocks( void )
 {
@@ -332,6 +405,7 @@ void leto_ReleaseHeldLocks( void )
 
 /* two helper functions for statics from leto_2.c */
 extern HB_U64 leto_Statistics( int iEntry );
+extern double leto_ServerCPU( void );
 extern int leto_ExitGlobal( HB_BOOL fExit );
 extern void leto_SrvShutDown( unsigned int uiWait );
 extern void leto_SrvSetPort( int iPort, const char * szAddrSpace, HB_BOOL bCryptTraf, const char * szBackupInfo );
@@ -343,6 +417,11 @@ extern HB_BOOL leto_memowrite( const char * szFilename, const char * pBuffer, HB
 
 extern void leto_acc_release( void );
 extern HB_BOOL leto_acc_find( PUSERSTRU pUStru, const char * szPass );
+#if defined( LETO_TLS )
+extern HB_BOOL leto_acc_scramFirst( const char * user, const char * nonce, char * first );
+extern HB_BOOL leto_acc_scramVerify( PUSERSTRU user, const char * name, const char * nonce,
+                                    const char * first, const char * proof, char * signature );
+#endif
 extern void leto_acc_setPath( const char * szPath );
 extern void leto_ToggleZip( PUSERSTRU pUStru, char * szData );
 extern HB_BOOL leto_ConnectIsLock( int iLock );
@@ -3797,6 +3876,11 @@ static void leto_CloseTable( PTABLESTRU pTStru )
       hb_xfree( pTStru->szDriver );
       pTStru->szDriver = NULL;
    }
+   if( pTStru->szCdp )
+   {
+      hb_xfree( pTStru->szCdp );
+      pTStru->szCdp = NULL;
+   }
    letoListFree( &pTStru->LocksList );
    if( pTStru->uiIndexCount )
    {
@@ -3904,22 +3988,19 @@ static _HB_INLINE_ HB_BOOL leto_InitGlobeValidCP( int iTableStru, const char * s
 {
    PTABLESTRU pTStru = s_tables + iTableStru;
 
-   if( ( s_bNoSaveWA && ! pTStru->bMemIO ) ? pTStru->pGlobe->ulAreas > 1 : HB_TRUE )
+   /* With separate work areas each area has its own codepage. The globe
+    * remains shared for file identity and locking. */
+   if( s_bNoSaveWA && ! pTStru->bMemIO )
+      return HB_TRUE;
+
+   if( pTStru->pGlobe->szCdp )
    {
-      if( pTStru->pGlobe->szCdp )
-      {
-         if( ! szCdp )
-            szCdp = hb_cdpID();
-         if( ! szCdp )
-            return HB_FALSE;
-         else
-            return ! strcmp( pTStru->pGlobe->szCdp, szCdp );
-      }
-      else
-         return ( ! hb_cdpID() );
+      if( ! szCdp )
+         szCdp = hb_cdpID();
+      return szCdp && ! strcmp( pTStru->pGlobe->szCdp, szCdp );
    }
    else
-      return HB_TRUE;
+      return ! hb_cdpID();
 }
 
 /* HB_GC_LOCKT() must be ensured by caller ! */
@@ -3961,6 +4042,9 @@ static int leto_InitTable( HB_ULONG ulAreaID, const char * szName, const char * 
    pTStru->bMemIO = ! strncmp( szName, "mem:", 4 );
    pTStru->bShared = bShared;
    pTStru->bReadonly = bReadonly;
+   if( ! szCdp )
+      szCdp = hb_cdpID();
+   pTStru->szCdp = szCdp ? hb_strdup( szCdp ) : NULL;
    letoListInit( &pTStru->LocksList, sizeof( HB_ULONG ) );
    letoListInit( &pTStru->IndexList, sizeof( INDEXSTRU ) );
    SELF_FIELDCOUNT( pArea, &pTStru->uiFields );
@@ -4802,8 +4886,18 @@ void leto_CloseUS( PUSERSTRU pUStru )
       hb_socketClose( pUStru->hSocketErr );
       pUStru->hSocketErr = HB_NO_SOCKET;
    }
+#if defined( LETO_TLS )
+   leto_tlsClose( pUStru->pTls );
+   pUStru->pTls = NULL;
+#endif
    if( pUStru->hSocket != HB_NO_SOCKET )
    {
+      HB_U64 read, sent;
+      if( leto_SocketCounters( pUStru->hSocket, &read, &sent ) )
+      {
+         s_ullClosedSocketRead += read;
+         s_ullClosedSocketSend += sent;
+      }
       hb_socketClose( pUStru->hSocket );
       pUStru->hSocket = HB_NO_SOCKET;
    }
@@ -5739,7 +5833,7 @@ static void leto_ActionProtocol( PUSERSTRU pUStru, PAREASTRU pAStru, const char 
    {
       EPRINTF( ptr, pTStru->pGlobe->szTable );
       EPRINTF( ptr, pTStru->szDriver );
-      EPRINTF( ptr, pTStru->pGlobe->szCdp );
+      EPRINTF( ptr, pTStru->szCdp ? pTStru->szCdp : "" );
       *ptr++ = cAction;
       HB_PUT_LE_UINT16( ptr, pAStru->ulAreaID );
       ptr += 2;
@@ -5789,7 +5883,7 @@ static void leto_ActionProtocol( PUSERSTRU pUStru, PAREASTRU pAStru, const char 
             *ptr++ = ';';
          EPRINTF( ptr, pTStru->pGlobe->szTable );
          EPRINTF( ptr, pTStru->szDriver );
-         EPRINTF( ptr, pTStru->pGlobe->szCdp );
+         EPRINTF( ptr, pTStru->szCdp ? pTStru->szCdp : "" );
       }
       else
          return;
@@ -13062,15 +13156,24 @@ static void leto_Mgmt( PUSERSTRU pUStru, char * szData )
          case '0':   /* LETO_MGGETINFO */
          {
             char      s[ HB_PATH_MAX + HB_PATH_MAX ];
-            char      s1[ 21 ], s2[ 21 ], s3[ 21 ], s4[ 21 ];
+            char      s1[ 21 ], s2[ 21 ], s3[ 21 ], s4[ 21 ], s5[ 21 ], s6[ 21 ];
+            char      s7[ 21 ] = "-1", s8[ 21 ] = "-1";
+            HB_U64    socketRead, socketSent;
             HB_UINT   uiTablesCurr, uiTablesMax, uiIndexCurr, uiIndexMax;
             HB_USHORT uiUsersCurr, uiUsersMax;
             HB_ULONG  ulLen;
+            double    dCpu = leto_ServerCPU();
 
             HB_GC_LOCKU();
             uiUsersCurr = s_uiUsersCurr;
             uiUsersMax = s_uiUsersMax;
             HB_GC_UNLOCKU();
+
+            if( leto_SocketTraffic( &socketRead, &socketSent ) )
+            {
+               ultostr( socketRead, s7 );
+               ultostr( socketSent, s8 );
+            }
 
             HB_GC_LOCKT();
             uiTablesCurr = s_uiTablesCurr;
@@ -13082,14 +13185,16 @@ static void leto_Mgmt( PUSERSTRU pUStru, char * szData )
             ultostr( leto_Statistics( 2 ), s2 );
             ultostr( leto_Statistics( 3 ), s3 );
             ultostr( leto_Statistics( 4 ), s4 );
+            ultostr( leto_Statistics( 5 ), s5 );
+            ultostr( leto_Statistics( 6 ), s6 );
             /* ToDo: divide these values into high and low frequent changing */
-            ulLen = sprintf( s, "+%d;%d;%d;%d;%f;%s;%s;%s;%u;%u;%s;%s;%d;%lu;%lu;%d;%d;%d;",
+            ulLen = sprintf( s, "+%d;%d;%d;%d;%f;%s;%s;%s;%u;%u;%s;%s;%d;%lu;%lu;%d;%d;%.1f;%s;%s;%s;%s;",
                              uiUsersCurr, uiUsersMax, uiTablesCurr, uiTablesMax,
                              0.0,
                              s1, s3, s2, uiIndexCurr, uiIndexMax,
                              ( s_pDataPath ? s_pDataPath : "" ), s4, leto_CPUCores(),
                              s_ulTransAll, s_ulTransOK, 0 /*ullFreeRam*/, 0 /*hb_xquery( 1002 )*/,
-                             leto_CPULoad() );
+                             dCpu, s5, s6, s7, s8 );
             HB_GC_UNLOCKT();
             leto_SendAnswer( pUStru, s, ulLen );
             break;
@@ -14141,8 +14246,47 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
    char *       pp5 = NULL, * pp6 = NULL;
    int          nParam = leto_GetParam( szData, &pp1, &pp2, &pp3, &pp4, &pp5, &pp6, NULL );
    char         pBuf[ 256 ];
+#if defined( LETO_TLS )
+   HB_BOOL fScramOK = HB_FALSE;
+   char signature[ LETO_SCRAM_B64_SIZE ] = { 0 };
+   if( pUStru->pTls && strstr( szData, LETO_TLS_SCRAM_CLIENT ) &&
+       ( s_bPass4L || s_bPass4M || s_bPass4D ) )
+   {
+      HB_BOOL ok = HB_FALSE;
+      if( nParam >= 5 && pp3 && strlen( pp3 ) > 0 &&
+          strlen( pp3 ) <= LETO_MAX_USERNAME && pp4 )
+      {
+         if( ! strncmp( pp4, "S1:", 3 ) )
+         {
+            char first[ LETO_SCRAM_FIRST_SIZE ], answer[ LETO_SCRAM_FIRST_SIZE + 16 ];
+            pUStru->szScramNonce[ 0 ] = 0;
+            if( leto_acc_scramFirst( pp3, pp4 + 3, first ) )
+            {
+               strcpy( pUStru->szScramNonce, pp4 + 3 );
+               strcpy( pUStru->szScramFirst, first );
+               strcpy( pUStru->szScramUser, pp3 );
+               hb_snprintf( answer, sizeof( answer ), "+SCRAM;%s;", first );
+               leto_SendAnswer( pUStru, answer, strlen( answer ) );
+               return;
+            }
+         }
+         else if( ! strncmp( pp4, "S2:", 3 ) && pUStru->szScramNonce[ 0 ] &&
+                  ! strcmp( pp3, pUStru->szScramUser ) )
+            ok = leto_acc_scramVerify( pUStru, pp3, pUStru->szScramNonce,
+                                       pUStru->szScramFirst, pp4 + 3, signature );
+      }
+      pUStru->szScramNonce[ 0 ] = 0;
+      if( ! ok )
+      {
+         pUStru->bCloseConnection = HB_TRUE;
+         leto_SendAnswer( pUStru, szErrAcc, strlen( szErrAcc ) );
+         return;
+      }
+      fScramOK = HB_TRUE;
+   }
+#endif
 
-   if( nParam < 3 )
+   if( nParam < 3 || ( pUStru->pTls && ! strstr( szData, LETO_TLS_CLIENT_SUFFIX ) ) )
       pData = szErr2;
    else
    {
@@ -14168,13 +14312,23 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
       {
          HB_BOOL fAccepted = HB_FALSE;
 
+#if defined( LETO_TLS )
+         if( fScramOK )
+            fAccepted = HB_TRUE;
+         else
+#endif
          if( nParam >= 5 && ulLen > 0 && ulLen <= LETO_MAX_USERNAME )
          {
             char * szPass;
 
             ulLen = strlen( pp4 );
             szPass = ( char * ) hb_xgrab( ( ulLen / 2 ) + 1 );
-            if( ulLen > 0 && ulLen < 50 )
+            if( pUStru->pTls && ulLen > 0 && ulLen <= LETO_MAX_KEYLENGTH * 2 && !( ulLen % 2 ) )
+            {
+               leto_hexchar2byte( pp4, ( int ) ulLen, szPass );
+               szPass[ ulLen / 2 ] = '\0';
+            }
+            else if( ! pUStru->pTls && ulLen > 0 && ulLen < 50 )
             {
                char * szKey = leto_localKey( pUStru->cDopcode, LETO_DOPCODE_LEN );
 
@@ -14186,7 +14340,10 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
             else
                szPass[ 0 ] = '\0';
 
-            fAccepted = leto_acc_find( pUStru, szPass );
+            fAccepted = ( ! pUStru->pTls || ulLen == 0 ||
+                         ( ulLen <= LETO_MAX_KEYLENGTH * 2 && !( ulLen % 2 ) &&
+                           ! memchr( szPass, '\0', ulLen / 2 ) ) ) &&
+                        leto_acc_find( pUStru, szPass );
             hb_xfree( szPass );
          }
          if( ! fAccepted )
@@ -14327,6 +14484,13 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
                       s_bNoSaveWA ? ( s_bShareTables ? '4' : '3' ) : ( s_bShareTables ? '2' : '1' ),
                       s_bLowerPath ? '1' : '0',
                       LETO_KIT_ID );  /* clients before LETOF_SERVERKIT() ignore it */
+#if defined( LETO_TLS )
+         if( fScramOK )
+         {
+            HB_SIZE n = strlen( pBuf );
+            hb_snprintf( pBuf + n, sizeof( pBuf ) - n, "scram:%s;", signature );
+         }
+#endif
          hb_xfree( szVersion );
          pData = pBuf;
          letoSetUStru( pUStru );
@@ -17142,13 +17306,22 @@ static void leto_Info( PUSERSTRU pUStru, char * szData )
             else if( pp1 && *pp1 )
             {
                PHB_ITEM  pPasswd = NULL;
-               char *    szKey = leto_localKey( pUStru->cDopcode, LETO_DOPCODE_LEN );
+               char *    szKey = NULL;
                char *    szPass;
                HB_ULONG  ulLen = strlen( pp1 );
 
                szPass = ( char * ) hb_xgrab( ulLen / 2 + 1 );
                leto_hexchar2byte( pp1, ( int ) ulLen, szPass );
-               leto_decrypt( szPass, ulLen / 2, szPass, &ulLen, szKey, HB_FALSE );
+               if( pUStru->pTls )
+               {
+                  ulLen /= 2;
+                  szPass[ ulLen ] = '\0';
+               }
+               else
+               {
+                  szKey = leto_localKey( pUStru->cDopcode, LETO_DOPCODE_LEN );
+                  leto_decrypt( szPass, ulLen / 2, szPass, &ulLen, szKey, HB_FALSE );
+               }
                if( szKey )
                   hb_xfree( szKey );
 
@@ -21192,12 +21365,28 @@ static void leto_StopServer( PUSERSTRU pUStru, char * szData )
    {
       char * szStop = ( char * ) hb_xgrabz( ulLen );
 
-      leto_hexchar2byte( szData, ( int ) ulLen, szStop );
-      leto_decrypt( szStop, ulLen / 2, szStop, &ulLen, pUStru->cDopcode, HB_TRUE );
-      if( ulLen && ! strcmp( "ShutDown", szStop ) )
-         leto_SrvShutDown( 0 );
+#if defined( LETO_TLS )
+      if( pUStru->pTls )
+      {
+         if( ulLen == 64 )
+         {
+            leto_hexchar2byte( szData, ( int ) ulLen, szStop );
+            if( leto_tlsCheckStopToken( pUStru->pTls, ( const unsigned char * ) szStop ) )
+               leto_SrvShutDown( 0 );
+            else
+               leto_wUsLog( pUStru, 0, "ERROR: wrong TLS shutdown token" );
+         }
+      }
       else
-         leto_wUsLog( pUStru, 0, "ERROR: wrong secret given to stop server" );
+#endif
+      {
+         leto_hexchar2byte( szData, ( int ) ulLen, szStop );
+         leto_decrypt( szStop, ulLen / 2, szStop, &ulLen, pUStru->cDopcode, HB_TRUE );
+         if( ulLen && ! strcmp( "ShutDown", szStop ) )
+            leto_SrvShutDown( 0 );
+         else
+            leto_wUsLog( pUStru, 0, "ERROR: wrong secret given to stop server" );
+      }
 
       memset( szStop, 0, ulLen );
       hb_xfree( szStop );
@@ -21268,11 +21457,71 @@ void leto_CommandSetInit( void )
 }
 
 /* the beloved heart: central command dispatcher */
+/* Close only IDs owned by this connection. Validate the complete list before
+ * changing any area. A failure after closing starts terminates the connection:
+ * the client must not continue with an uncertain set of open areas. */
+static void leto_CloseAreasBatch( PUSERSTRU pUStru )
+{
+   HB_ULONG ids[ LETO_CLOSEAREAS_MAX ];
+   HB_SIZE count = 0, i;
+   const char * p = ( const char * ) pUStru->pBuffer + sizeof( LETO_CLOSEAREAS_PREFIX ) - 1;
+   const char * end = ( const char * ) pUStru->pBuffer + pUStru->ulDataLen;
+
+   if( letoGetUStru() != pUStru || pUStru->bTransGuard )
+   {
+      leto_SendAnswer( pUStru, LETO_CLOSEAREAS_REJECT, sizeof( LETO_CLOSEAREAS_REJECT ) - 1 );
+      return;
+   }
+   while( p < end && count < LETO_CLOSEAREAS_MAX )
+   {
+      char * next;
+      HB_ULONG id;
+      if( *p < '1' || *p > '9' )
+         break;
+      id = strtoul( p, &next, 10 );
+      if( ! id || next >= end || *next != ';' || ! leto_FindArea( pUStru, id ) )
+         break;
+      for( i = 0; i < count && ids[ i ] != id; ++i )
+         ;
+      if( i != count )
+         break;
+      ids[ count++ ] = id;
+      p = next + 1;
+   }
+   if( ! count || p != end )
+   {
+      leto_SendAnswer( pUStru, LETO_CLOSEAREAS_REJECT, sizeof( LETO_CLOSEAREAS_REJECT ) - 1 );
+      return;
+   }
+   for( i = 0; i < count; ++i )
+   {
+      PAREASTRU area = leto_FindArea( pUStru, ids[ i ] );
+      if( ! area || ! leto_SelectArea( pUStru, ids[ i ] ) || ! leto_CloseArea( pUStru, area ) )
+      {
+         pUStru->bCloseConnection = HB_TRUE;
+         pUStru->bNoAnswer = HB_TRUE;
+         return;
+      }
+   }
+   leto_SendAnswer( pUStru, LETO_CLOSEAREAS_REPLY, sizeof( LETO_CLOSEAREAS_REPLY ) - 1 );
+}
+
 HB_BOOL leto_ParseCommand( PUSERSTRU pUStru )
 {
    const unsigned int iCmd = *pUStru->pBuffer - LETOCMD_OFFSET;
 
    leto_AliasUnbind( pUStru );
+   if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
+       pUStru->ulDataLen >= sizeof( LETO_CLOSEAREAS_PREFIX ) - 1 &&
+       ! memcmp( pUStru->pBuffer, LETO_CLOSEAREAS_PREFIX, sizeof( LETO_CLOSEAREAS_PREFIX ) - 1 ) )
+   {
+      if( pUStru->ulDataLen == sizeof( LETO_CLOSEAREAS_PROBE ) - 1 &&
+          ! memcmp( pUStru->pBuffer, LETO_CLOSEAREAS_PROBE, sizeof( LETO_CLOSEAREAS_PROBE ) - 1 ) )
+         leto_SendAnswer( pUStru, LETO_CLOSEAREAS_REPLY, sizeof( LETO_CLOSEAREAS_REPLY ) - 1 );
+      else
+         leto_CloseAreasBatch( pUStru );
+      return HB_TRUE;
+   }
    if( iCmd == LETOCMD_rddinfo - LETOCMD_OFFSET &&
        pUStru->ulDataLen == sizeof( LETO_TXAPP_PROBE ) - 1 &&
        ! memcmp( pUStru->pBuffer, LETO_TXAPP_PROBE, sizeof( LETO_TXAPP_PROBE ) - 1 ) )

@@ -442,11 +442,6 @@ STATIC FUNCTION UpdateGraphScale()
 RETURN Nil
 
 STATIC FUNCTION UpdateTrafficSummary( nReadRate, nSentRate, cCpu, cConnections )
-   IF cCpu != "--" .AND. VAL( cCpu ) == 0
-      /* The server reports whole CPU percentages and truncates fractions;
-       * zero therefore means less than 1%, not necessarily no CPU use. */
-      cCpu := "<1"
-   ENDIF
    s_oDownload:SetText( "▌ " + MonitorText( "downloadRate" ) )
    s_oDownloadValue:SetText( FormatTrafficRate( nSentRate ) )
    s_oUpload:SetText( "▌ " + MonitorText( "uploadRate" ) )

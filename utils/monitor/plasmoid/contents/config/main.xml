@@ -18,5 +18,9 @@
       <label>Caminho do auxiliar leto_monitor_query</label>
       <default>leto_monitor_query</default>
     </entry>
+    <entry name="tlsCa" type="String">
+      <label>Arquivo CA para validar o certificado TLS</label>
+      <default></default>
+    </entry>
   </group>
 </kcfg>

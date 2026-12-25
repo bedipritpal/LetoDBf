@@ -1,0 +1,166 @@
+12.23.2026 16:22:28 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:22:28 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:22:28 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:22:28 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:22:28 DEBUG second socket: 372 for errors established
+12.23.2026 16:22:28 DEBUG thread3() with pipe handle: 380 started ..
+12.23.2026 16:22:28 INFO: disconnect 127.0.0.1:49818 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:22:28 INFO: connected  127.0.0.1:49819 test_currency.exe client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:22:29 INFO: disconnect 127.0.0.1:49819 test_currency.exe users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:22:29 INFO: connected  127.0.0.1:49821 test_open.exe client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:22:29 INFO: disconnect 127.0.0.1:49821 test_open.exe users=(0 : 1 : 1), tables=(0 : 4)
+12.23.2026 16:22:29 INFO: connected  127.0.0.1:49823 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:22:30 INFO: connected  127.0.0.1:49826 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 1
+12.23.2026 16:22:32 INFO: disconnect 127.0.0.1:49826 test_lost_connection.ex users=(1 : 2 : 2), tables=(0 : 4)
+12.23.2026 16:22:34 INFO: connected  127.0.0.1:49828 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 1
+12.23.2026 16:22:34 INFO: connected  127.0.0.1:49830 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 2
+12.23.2026 16:22:36 INFO: disconnect 127.0.0.1:49830 test_lost_connection.ex users=(2 : 3 : 3), tables=(0 : 4)
+12.23.2026 16:22:38 INFO: connected  127.0.0.1:49833 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 2
+12.23.2026 16:22:38 INFO: connected  127.0.0.1:49835 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 3
+12.23.2026 16:22:40 INFO: disconnect 127.0.0.1:49835 test_lost_connection.ex users=(3 : 4 : 4), tables=(0 : 4)
+12.23.2026 16:22:42 INFO: connected  127.0.0.1:49837 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 3
+12.23.2026 16:22:42 INFO: connected  127.0.0.1:49839 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 4
+12.23.2026 16:22:44 INFO: disconnect 127.0.0.1:49839 test_lost_connection.ex users=(4 : 5 : 5), tables=(0 : 4)
+12.23.2026 16:22:46 INFO: connected  127.0.0.1:49841 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 4
+12.23.2026 16:22:46 INFO: connected  127.0.0.1:49843 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 5
+12.23.2026 16:22:48 INFO: disconnect 127.0.0.1:49843 test_lost_connection.ex users=(5 : 6 : 6), tables=(0 : 4)
+12.23.2026 16:22:50 INFO: connected  127.0.0.1:49845 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 5
+12.23.2026 16:22:50 INFO: connected  127.0.0.1:49847 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 6
+12.23.2026 16:22:53 INFO: disconnect 127.0.0.1:49847 test_lost_connection.ex users=(6 : 7 : 7), tables=(0 : 4)
+12.23.2026 16:22:55 INFO: connected  127.0.0.1:49849 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 6
+12.23.2026 16:22:55 INFO: connected  127.0.0.1:49851 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 7
+12.23.2026 16:22:57 INFO: disconnect 127.0.0.1:49851 test_lost_connection.ex users=(7 : 8 : 8), tables=(0 : 4)
+12.23.2026 16:22:59 INFO: connected  127.0.0.1:49853 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 7
+12.23.2026 16:22:59 INFO: connected  127.0.0.1:49855 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 8
+12.23.2026 16:23:01 INFO: disconnect 127.0.0.1:49855 test_lost_connection.ex users=(8 : 9 : 9), tables=(0 : 4)
+12.23.2026 16:23:03 INFO: connected  127.0.0.1:49857 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 8
+12.23.2026 16:23:03 INFO: connected  127.0.0.1:49859 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 9
+12.23.2026 16:23:05 INFO: disconnect 127.0.0.1:49859 test_lost_connection.ex users=(9 : 10 : 10), tables=(0 : 4)
+12.23.2026 16:23:07 INFO: connected  127.0.0.1:49861 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 9
+12.23.2026 16:23:07 INFO: connected  127.0.0.1:49863 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 10
+12.23.2026 16:23:09 INFO: disconnect 127.0.0.1:49863 test_lost_connection.ex users=(10 : 11 : 11), tables=(0 : 4)
+12.23.2026 16:23:11 INFO: connected  127.0.0.1:49865 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 10
+12.23.2026 16:23:11 INFO: connected  127.0.0.1:49867 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 11
+12.23.2026 16:23:14 INFO: disconnect 127.0.0.1:49867 test_lost_connection.ex users=(11 : 12 : 12), tables=(0 : 4)
+12.23.2026 16:23:16 INFO: connected  127.0.0.1:49869 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 11
+12.23.2026 16:23:16 INFO: connected  127.0.0.1:49871 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 12
+12.23.2026 16:23:18 INFO: disconnect 127.0.0.1:49871 test_lost_connection.ex users=(12 : 13 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: connected  127.0.0.1:49873 test_lost_connection.ex client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 12
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49823 test_lost_connection.ex users=(0 : 13 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49849 test_lost_connection.ex users=(6 : 12 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49853 test_lost_connection.ex users=(7 : 11 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49833 test_lost_connection.ex users=(2 : 10 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49837 test_lost_connection.ex users=(3 : 9 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49845 test_lost_connection.ex users=(5 : 8 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49828 test_lost_connection.ex users=(1 : 7 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49873 test_lost_connection.ex users=(12 : 6 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49841 test_lost_connection.ex users=(4 : 5 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49861 test_lost_connection.ex users=(9 : 4 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49869 test_lost_connection.ex users=(11 : 3 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49865 test_lost_connection.ex users=(10 : 2 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49857 test_lost_connection.ex users=(8 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:20 INFO: connected  127.0.0.1:49874 test_transaction_append client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:20 INFO: disconnect 127.0.0.1:49874 test_transaction_append users=(0 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:21 INFO: connected  127.0.0.1:49876 test_transaction_collat client 3.00+kit:dev CP: CS852  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:21 INFO: disconnect 127.0.0.1:49876 test_transaction_collat users=(0 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:21 INFO: connected  127.0.0.1:49878 test_transaction_isolat client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:21 INFO: connected  127.0.0.1:49880 test_transaction_isolat client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 1
+12.23.2026 16:23:21 INFO: disconnect 127.0.0.1:49880 test_transaction_isolat users=(1 : 2 : 13), tables=(1 : 4)
+12.23.2026 16:23:22 INFO: disconnect 127.0.0.1:49878 test_transaction_isolat users=(0 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:22 INFO: connected  127.0.0.1:49882 test_transaction_isolat client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:22 INFO: connected  127.0.0.1:49884 test_transaction_isolat client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 1
+12.23.2026 16:23:22 INFO: disconnect 127.0.0.1:49884 test_transaction_isolat users=(1 : 2 : 13), tables=(1 : 4)
+12.23.2026 16:23:23 INFO: disconnect 127.0.0.1:49882 test_transaction_isolat users=(0 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:23 INFO: connected  127.0.0.1:49886 test_transaction_isolat client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:23 INFO: connected  127.0.0.1:49888 test_transaction_isolat client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 1
+12.23.2026 16:23:23 INFO: disconnect 127.0.0.1:49888 test_transaction_isolat users=(1 : 2 : 13), tables=(0 : 4)
+12.23.2026 16:23:23 INFO: disconnect 127.0.0.1:49886 test_transaction_isolat users=(0 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:24 INFO: connected  127.0.0.1:49890 test_transaction_guard_ client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:24 INFO: connected  127.0.0.1:49892 test_transaction_guard_ client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 1
+12.23.2026 16:23:24 INFO: disconnect 127.0.0.1:49890 test_transaction_guard_ users=(0 : 2 : 13), tables=(1 : 4)
+12.23.2026 16:23:24 INFO: disconnect 127.0.0.1:49892 test_transaction_guard_ users=(1 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:24 INFO: disconnect 127.0.0.1:49894 (null) users=(0 : 1 : 13), tables=(0 : 4)
+12.23.2026 16:23:24 DEBUG thread3() ending ..
+
+12.23.2026 16:23:25       Have send STOP to server at port 49817 , should soon go down ...
+12.23.2026 16:23:25       Server at port 49817 have shutdown.
+
+12.23.2026 16:23:25 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:23:25 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:23:25 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:23:25 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:23:25 DEBUG second socket: 352 for errors established
+12.23.2026 16:23:25 DEBUG thread3() with pipe handle: 360 started ..
+12.23.2026 16:23:26 INFO: disconnect 127.0.0.1:49895 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:23:26 INFO: connected  127.0.0.1:49896 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:26 INFO: disconnect 127.0.0.1:49896 test_transaction_crash. users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:23:26 INFO: disconnect 127.0.0.1:49898 (null) users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:23:26 DEBUG thread3() ending ..
+
+12.23.2026 16:23:26       Have send STOP to server at port 49817 , should soon go down ...
+12.23.2026 16:23:27       Server at port 49817 have shutdown.
+
+12.23.2026 16:23:27 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:23:27 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:23:27 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:23:27 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:23:27 DEBUG second socket: 380 for errors established
+12.23.2026 16:23:27 DEBUG thread3() with pipe handle: 388 started ..
+12.23.2026 16:23:27 INFO: disconnect 127.0.0.1:49899 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:23:27 INFO: connected  127.0.0.1:49900 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+
+12.23.2026 16:23:28 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:23:28 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:23:28 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:23:28 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:23:28 DEBUG second socket: 348 for errors established
+12.23.2026 16:23:28 DEBUG thread3() with pipe handle: 356 started ..
+12.23.2026 16:23:28 INFO: disconnect 127.0.0.1:49902 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:23:28 INFO: connected  127.0.0.1:49903 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:29 INFO: disconnect 127.0.0.1:49903 test_transaction_crash. users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:23:29 INFO: disconnect 127.0.0.1:49905 (null) users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:23:29 DEBUG thread3() ending ..
+
+12.23.2026 16:23:29       Have send STOP to server at port 49817 , should soon go down ...
+12.23.2026 16:23:29       Server at port 49817 have shutdown.
+
+12.23.2026 16:23:29 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:23:29 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:23:29 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:23:29 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:23:29 DEBUG second socket: 372 for errors established
+12.23.2026 16:23:29 DEBUG thread3() with pipe handle: 380 started ..
+12.23.2026 16:23:30 INFO: disconnect 127.0.0.1:49906 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:23:30 INFO: connected  127.0.0.1:49907 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+
+12.23.2026 16:23:30 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:23:30 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:23:30 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:23:30 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:23:30 DEBUG second socket: 348 for errors established
+12.23.2026 16:23:30 DEBUG thread3() with pipe handle: 356 started ..
+12.23.2026 16:23:31 INFO: disconnect 127.0.0.1:49909 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:23:31 INFO: connected  127.0.0.1:49910 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:31 INFO: disconnect 127.0.0.1:49910 test_transaction_crash. users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:23:31 INFO: disconnect 127.0.0.1:49912 (null) users=(0 : 1 : 1), tables=(0 : 1)
+12.23.2026 16:23:31 DEBUG thread3() ending ..
+
+12.23.2026 16:23:32       Have send STOP to server at port 49817 , should soon go down ...
+12.23.2026 16:23:32       Server at port 49817 have shutdown.
+
+12.23.2026 16:23:32 INFO: LetoDBf Server 3.00 kit dev (20261223), will run at IP 127.0.0.1:49817 ( internal also used :49818 )
+12.23.2026 16:23:32 INFO: DataPath=C:\Users\Itamar\AppData\Local\Temp\LetoDBf-validation-d09a71ed076b4a5bbe7c88fe33f3cdf4\data, ShareTables=0, NoSaveWA=1, Max Tables=999
+12.23.2026 16:23:32 INFO: LoginPassword=0, CacheRecords=10, LockExtended=0, Max Users=99
+12.23.2026 16:23:32 INFO: Encrypted LZ4 traffic=N
+12.23.2026 16:23:32 DEBUG second socket: 348 for errors established
+12.23.2026 16:23:32 DEBUG thread3() with pipe handle: 356 started ..
+12.23.2026 16:23:32 INFO: disconnect 127.0.0.1:49913 (null) users=(0 : 1 : 1), tables=(0 : 0)
+12.23.2026 16:23:33 INFO: connected  127.0.0.1:49914 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:33 INFO: disconnect 127.0.0.1:49914 test_transaction_crash. users=(0 : 1 : 1), tables=(0 : 2)
+12.23.2026 16:23:33 INFO: connected  127.0.0.1:49916 test_transaction_crash. client 3.00+kit:dev CP: EN  DF: mm/dd/yy  conn-ID 0
+12.23.2026 16:23:33 INFO: disconnect 127.0.0.1:49916 test_transaction_crash. users=(0 : 1 : 1), tables=(0 : 2)
+12.23.2026 16:23:34 INFO: disconnect 127.0.0.1:49918 (null) users=(0 : 1 : 1), tables=(0 : 2)
+12.23.2026 16:23:34 DEBUG thread3() ending ..
+
+12.23.2026 16:23:34       Have send STOP to server at port 49817 , should soon go down ...
+12.23.2026 16:23:34       Server at port 49817 have shutdown.

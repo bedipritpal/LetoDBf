@@ -204,10 +204,14 @@ PROCEDURE Main( cCommand, cData )
       oApp := HApp():New()
 
       IF leto_SendMessage( oApp:nPort, LETOCMD_stop, oApp:cAddr )
+         OutStd( "LetoDBf shutdown requested on port " + ;
+            AllTrim( Str( oApp:nPort ) ) + "." + hb_eol() )
          IF oApp:nDebugMode > 0
             WrLog( "Have send STOP to server at port " + ALLTRIM( STR( oApp:nPort ) ) + " , should soon go down ..." )
          ENDIF
       ELSE
+         OutErr( "Unable to request LetoDBf shutdown on port " + ;
+            AllTrim( Str( oApp:nPort ) ) + "." + hb_eol() )
          WrLog( "Can't STOP the server at port " + ALLTRIM( STR( oApp:nPort ) ) + " ( not started ? )" )
       ENDIF
 
@@ -355,7 +359,7 @@ PROCEDURE StartServer()
       WrLog( "Socket error " + hb_socketErrorString( hb_socketGetError() ) )
       ErrorLevel( 1 )
    ELSE
-      WrLog( "Server at port " + ALLTRIM( STR( oApp:nPort ) ) + " have shutdown." )
+      WrLog( "LetoDBf server on port " + ALLTRIM( STR( oApp:nPort ) ) + " has stopped." )
    ENDIF
 
    RETURN

@@ -50,6 +50,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "rddleto.h"
+#include "letotls.h"
+#include "letoscram.h"
 #include "letotxid.h"
 
 #if defined( HB_OS_UNIX )
@@ -158,9 +160,10 @@ static void leto_TopKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable );
 static HB_BOOL leto_UseRelease( LETOCONNECTION * pConnection );
 static void leto_UseFree( LETOCONNECTION * pConnection );
 
-/* LETO_POOL_TSD: old behaviour, connection list per thread. Default now: one list per process,
-   shared by all threads (as DBFCDX workareas are usable by every thread of a process). */
-#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && defined( LETO_TSD_POOL )
+/* Explicit disconnect must not close another thread's connection. Keep the
+   pool per thread by default. Applications that deliberately share workareas
+   across threads can opt in to the process-wide pool with LETO_SHARED_POOL. */
+#if ! defined( LETO_NO_MT ) && ! defined( LETO_NO_THREAD ) && ! defined( LETO_SHARED_POOL )
    #define LETO_POOL_TSD
 #endif
 #ifndef LETO_POOL_TSD
@@ -194,7 +197,22 @@ static HB_BOOL leto_hasDelayedError( void )
    static HB_TSD_NEW( s_letoDepth, sizeof( int ) * 2, NULL, NULL );
    static unsigned int s_activeConnections = 0, s_waitingLegacy = 0;
    static HB_BOOL s_legacyActive = HB_FALSE;
-   static HB_BOOL s_connectionBusy[ LETO_POOL_CAPACITY ];
+   static LETOCONNECTION * s_connectionBusy[ LETO_POOL_CAPACITY ];
+
+   /* Connection numbers are local to a thread's pool. Reserve by address so
+      separate pools using the same number can proceed independently. */
+   static int leto_mtxFreeSlot( LETOCONNECTION * connection )
+   {
+      int i, available = -1;
+      for( i = 0; i < LETO_POOL_CAPACITY; ++i )
+      {
+         if( s_connectionBusy[ i ] == connection )
+            return -1;
+         if( ! s_connectionBusy[ i ] && available < 0 )
+            available = i;
+      }
+      return available;
+   }
 
    static void leto_mtxWait( void )
    {
@@ -224,18 +242,20 @@ static HB_BOOL leto_hasDelayedError( void )
    void leto_mtxLockConnection( unsigned int uiConnection )
    {
       int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
-      if( state[ 0 ] || uiConnection >= LETO_POOL_CAPACITY )
+      LETOCONNECTION * connection;
+      int slot;
+      if( state[ 0 ] || !( connection = letoGetConnPool( uiConnection ) ) )
       {
          leto_mtxLock();
          return;
       }
-      state[ 0 ] = 1;
       hb_threadEnterCriticalSectionGC( &s_letoMtx );
-      while( s_legacyActive || s_waitingLegacy || s_connectionBusy[ uiConnection ] )
+      while( s_legacyActive || s_waitingLegacy || ( slot = leto_mtxFreeSlot( connection ) ) < 0 )
          leto_mtxWait();
-      s_connectionBusy[ uiConnection ] = HB_TRUE;
+      s_connectionBusy[ slot ] = connection;
       ++s_activeConnections;
-      state[ 1 ] = ( int ) uiConnection;
+      state[ 0 ] = 1;
+      state[ 1 ] = slot;
       hb_threadLeaveCriticalSection( &s_letoMtx );
    }
 
@@ -243,7 +263,7 @@ static HB_BOOL leto_hasDelayedError( void )
    {
       int * state = ( int * ) hb_stackGetTSD( &s_letoDepth );
       LETOCONNECTION * connection;
-
+      int slot;
       if( state[ 0 ] )
       {
          leto_mtxLock();
@@ -255,14 +275,15 @@ static HB_BOOL leto_hasDelayedError( void )
          if( ! s_legacyActive && ! s_waitingLegacy )
          {
             connection = letoGetCurrConn();
-            if( ! connection || connection->iConnection >= LETO_POOL_CAPACITY )
+            if( ! connection )
                break;
-            if( ! s_connectionBusy[ connection->iConnection ] )
+            slot = leto_mtxFreeSlot( connection );
+            if( slot >= 0 )
             {
-               state[ 0 ] = 1;
-               state[ 1 ] = ( int ) connection->iConnection;
-               s_connectionBusy[ state[ 1 ] ] = HB_TRUE;
+               s_connectionBusy[ slot ] = connection;
                ++s_activeConnections;
+               state[ 0 ] = 1;
+               state[ 1 ] = slot;
                hb_threadLeaveCriticalSection( &s_letoMtx );
                return;
             }
@@ -280,7 +301,7 @@ static HB_BOOL leto_hasDelayedError( void )
       if( state[ 0 ] && state[ 1 ] >= 0 )
       {
          hb_threadEnterCriticalSectionGC( &s_letoMtx );
-         s_connectionBusy[ state[ 1 ] ] = HB_FALSE;
+         s_connectionBusy[ state[ 1 ] ] = NULL;
          --s_activeConnections;
          ++s_waitingLegacy;
          hb_threadCondBroadcast( &s_letoMtxChanged );
@@ -309,7 +330,7 @@ static HB_BOOL leto_hasDelayedError( void )
             s_legacyActive = HB_FALSE;
          else
          {
-            s_connectionBusy[ state[ 1 ] ] = HB_FALSE;
+            s_connectionBusy[ state[ 1 ] ] = NULL;
             --s_activeConnections;
          }
          hb_threadCondBroadcast( &s_letoMtxChanged );
@@ -1520,6 +1541,24 @@ void LetoExit( unsigned int uiFull )
 }
 #endif
 
+static long leto_ClientRead( LETOCONNECTION * connection, char * buffer, unsigned long size )
+{
+#if defined( LETO_TLS )
+   if( connection->pTls )
+      return leto_tlsRead( connection->pTls, buffer, size, NULL );
+#endif
+   return recv( connection->hSocket, buffer, size, 0 );
+}
+
+static long leto_ClientWrite( LETOCONNECTION * connection, const char * buffer, unsigned long size, int flags )
+{
+#if defined( LETO_TLS )
+   if( connection->pTls )
+      return leto_tlsWrite( connection->pTls, buffer, size );
+#endif
+   return send( connection->hSocket, buffer, size, flags );
+}
+
 /* Note: first answer from server is never compressed, no pConnection->zstream matters */
 static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
 {
@@ -1536,7 +1575,21 @@ static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
       iTimeOut = HB_MAX( 100, pConnection->iTimeOut );
    iTimeOut = HB_MIN( LETO_DEFAULT_TIMEOUT / 10, iTimeOut );
 
-   lRet = hb_socketRecv( hSocket, szRet, LETO_MSGSIZE_LEN, 0, iTimeOut );
+   #if defined( LETO_TLS )
+   if( pConnection->pTls )
+   {
+      lRet = 0;
+      while( lRet < LETO_MSGSIZE_LEN )
+      {
+         long count = leto_tlsRead( pConnection->pTls, szRet + lRet, LETO_MSGSIZE_LEN - lRet, NULL );
+         if( count <= 0 )
+            break;
+         lRet += count;
+      }
+   }
+   else
+#endif
+      lRet = hb_socketRecv( hSocket, szRet, LETO_MSGSIZE_LEN, 0, iTimeOut );
 
    if( lRet < LETO_MSGSIZE_LEN )
       pConnection->iConnectRes = LETO_ERR_RECV;
@@ -1548,7 +1601,12 @@ static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
    {
       do
       {
-         lRet = hb_socketRecv( hSocket, ptr, ulMsgLen, 0, iTimeOut );
+         #if defined( LETO_TLS )
+         if( pConnection->pTls )
+            lRet = leto_tlsRead( pConnection->pTls, ptr, ulMsgLen, NULL );
+         else
+#endif
+            lRet = hb_socketRecv( hSocket, ptr, ulMsgLen, 0, iTimeOut );
          if( lRet <= 0 )
          {
             pConnection->iConnectRes = LETO_ERR_RECV;
@@ -1588,7 +1646,18 @@ static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
             char * szPassTmp = ( char * ) hb_xgrab( ulLen );
 
             leto_hexchar2byte( ptr, ulLen, szPassTmp );
-            leto_decrypt( szPassTmp, ulLen / 2, szPassTmp, &ulLen, szPass ? szPass : LETO_PASSWORD, HB_TRUE );
+            if( pConnection->pTls )
+            {
+               if( ! strstr( pConnection->szVersion, LETO_TLS_GREETING_SUFFIX ) )
+               {
+                  pConnection->iConnectRes = LETO_ERR_PROTO;
+                  ulLen = 0;
+               }
+               else
+                  ulLen /= 2;
+            }
+            else
+               leto_decrypt( szPassTmp, ulLen / 2, szPassTmp, &ulLen, szPass ? szPass : LETO_PASSWORD, HB_TRUE );
             if( ulLen == LETO_DOPCODE_LEN )  /* we urgent need that for encryption of user password */
                memcpy( pConnection->cDopcode, szPassTmp, LETO_DOPCODE_LEN );
             else  /* LETO_PASSWORD different to server --> leto_decrypt() fail about padded bytes -> 0 */
@@ -1785,6 +1854,9 @@ static long leto_Recv( LETOCONNECTION * pConnection )
    pConnection->iTimeOut
 #endif
 
+   #if defined( LETO_TLS )
+   if( ! leto_tlsPending( pConnection->pTls ) )
+#endif
    if( ( lRet = leto_socketSelectRead( pConnection->hSocket, pConnection->iTimeOut ) ) <= 0 )
       return lRet;
 
@@ -1796,7 +1868,7 @@ static long leto_Recv( LETOCONNECTION * pConnection )
       else
 #endif
       {
-         lRet = recv( pConnection->hSocket, pConnection->szBuffer + ulRead, LETO_MSGSIZE_LEN - ulRead, 0 );
+         lRet = leto_ClientRead( pConnection, pConnection->szBuffer + ulRead, LETO_MSGSIZE_LEN - ulRead );
          if( lRet < 0 )
          {
             if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
@@ -1848,7 +1920,7 @@ static long leto_Recv( LETOCONNECTION * pConnection )
       else
 #endif
       {
-         lRet = recv( pConnection->hSocket, pConnection->szBuffer + ulRead, ulMsgLen - ulRead, 0 );
+         lRet = leto_ClientRead( pConnection, pConnection->szBuffer + ulRead, ulMsgLen - ulRead );
          if( lRet < 0 )
          {
             if( LETO_SOCK_IS_EINTR( LETO_SOCK_GETERROR() ) )
@@ -1869,6 +1941,9 @@ static long leto_Recv( LETOCONNECTION * pConnection )
 #endif
       else
       {
+#if defined( LETO_TLS )
+         if( ! leto_tlsPending( pConnection->pTls ) )
+#endif
          if( leto_socketSelectRead( pConnection->hSocket, 1000 ) <= 0 )  // come on !, one ! tiny pause ...
             break;
       }
@@ -1967,7 +2042,7 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
          HB_PUT_LE_UINT32( szMsgSize, ulLen );
          do
          {
-            lTmp = send( pConnection->hSocket, szMsgSize + ulSent, LETO_MSGSIZE_LEN - ulSent, iFlags | MSG_MORE );
+            lTmp = leto_ClientWrite( pConnection, szMsgSize + ulSent, LETO_MSGSIZE_LEN - ulSent, iFlags | MSG_MORE );
             if( lTmp > 0 )
                ulSent += lTmp;
             else
@@ -2020,12 +2095,12 @@ static long leto_Send( LETOCONNECTION * pConnection, const char * szData, unsign
 #ifdef MSG_MORE
    #ifdef USE_LZ4
          if( fUseLZ4Buffer )
-            lTmp = send( pConnection->hSocket, pConnection->szBuffer + ulSent, ulLen - ulSent, iFlags );
+            lTmp = leto_ClientWrite( pConnection, pConnection->szBuffer + ulSent, ulLen - ulSent, iFlags );
          else
    #endif
-            lTmp = send( pConnection->hSocket, szData + ulSent, ulLen - ulSent, iFlags );
+            lTmp = leto_ClientWrite( pConnection, szData + ulSent, ulLen - ulSent, iFlags );
 #else  /* _!_ MSG_MORE */
-         lTmp = send( pConnection->hSocket, pConnection->szBuffer + ulSent, ulLen - ulSent, iFlags );
+         lTmp = leto_ClientWrite( pConnection, pConnection->szBuffer + ulSent, ulLen - ulSent, iFlags );
 #endif
 
       /* ToDo -- add a timer here for the former iTimeCount and break after that */
@@ -2131,7 +2206,7 @@ static HB_BOOL leto_SendPlain( LETOCONNECTION * pConnection, const char * szFram
 
    while( ulSent < ulLen )
    {
-      lTmp = send( pConnection->hSocket, szFrames + ulSent, ulLen - ulSent, iFlags );
+      lTmp = leto_ClientWrite( pConnection, szFrames + ulSent, ulLen - ulSent, iFlags );
       if( lTmp > 0 )
          ulSent += lTmp;
       else
@@ -2613,7 +2688,13 @@ HB_BOOL leto_getIpFromPath( const char * szSource, char * szAddr, int * piPort, 
 
       memcpy( szAddr, ptr, ptrPort - ptr );
       szAddr[ ptrPort - ptr ] = '\0';
-      if( atoi( szAddr ) == 0 )  /* instead a valid hostname ? */
+      /* TLS verifies the name supplied by the caller. Keep DNS names
+       * intact until leto_ipConnect resolves the socket address. */
+      if( atoi( szAddr ) == 0
+#if defined( LETO_TLS )
+          && ! leto_tlsEnabled()
+#endif
+        )  /* hostname in the legacy transport */
       {
          LETOCONNECTION * pFoundConn = leto_ConnectionFind( szAddr, fWithPort && *piPort ? *piPort : LETO_DEFAULT_PORT );
          char * szIP;
@@ -4191,16 +4272,35 @@ static HB_THREAD_STARTFUNC( leto_elch )
 void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
 {
    HB_SOCKET        hSocket;
-   char             szData[ 300 ];
+   char             szData[ 512 ];
    HB_ULONG         ulLen;
 
       /* Initialize descriptors before attempting to connect */
+      pConnection->pTls = NULL;
       pConnection->hSocket = HB_NO_SOCKET;
       pConnection->hSocketErr = HB_NO_SOCKET;
       pConnection->hSockPipe[ 0 ] = FS_ERROR;
       pConnection->hSockPipe[ 1 ] = FS_ERROR;
 
+   if( szUser && szPass && strlen( szPass ) > LETO_MAX_KEYLENGTH )
+   {
+      pConnection->iConnectRes = LETO_ERR_LOGIN;
+      return;
+   }
+
    hSocket = leto_ipConnect( szAddr, iPort, iTimeOut, pConnection );
+#if defined( LETO_TLS )
+   if( hSocket != HB_NO_SOCKET && ! pConnection->iErrorCode && leto_tlsEnabled() )
+   {
+      pConnection->pTls = leto_tlsConnect( hSocket, szAddr, iTimeOut );
+      if( ! pConnection->pTls )
+      {
+         hb_socketClose( hSocket );
+         hSocket = HB_NO_SOCKET;
+      }
+      fZombieCheck = HB_FALSE;
+   }
+#endif
 
    if( hSocket != HB_NO_SOCKET && ! pConnection->iErrorCode )
    {
@@ -4263,6 +4363,18 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          char   szNetName[ 64 ] = { 0 };
          char * szModName;
          int    iMod = 0;
+#if defined( LETO_TLS )
+         HB_BOOL fScram = pConnection->pTls && szUser && *szUser &&
+                          strstr( pConnection->szVersion, LETO_TLS_SCRAM_SUFFIX );
+         char nonce[ LETO_SCRAM_NONCE_SIZE ], expected[ LETO_SCRAM_B64_SIZE ];
+         char * scramField = NULL;
+         if( fScram && ! leto_scramNonce( nonce ) )
+         {
+            pConnection->iConnectRes = LETO_ERR_LOGIN;
+            LetoConnectionClose( pConnection );
+            return;
+         }
+#endif
 
 #if defined( HB_OS_UNIX ) || ( defined( HB_OS_OS2 ) && defined( __GNUC__ ) )
          gethostname( szNetName, 63 );
@@ -4290,8 +4402,14 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          }
 
          /* "3.00+kit:<id>": servers read only the leading major.minor */
-         ptr += eprintf( ptr, "%c;%s+kit:%s;%s;%s;", LETOCMD_intro,
-                         LETO_VERSION_STRING, LETO_KIT_ID, szNetName,
+         ptr += eprintf( ptr, "%c;%s%s%s+kit:%s;%s;%s;", LETOCMD_intro,
+                         LETO_VERSION_STRING, pConnection->pTls ? LETO_TLS_CLIENT_SUFFIX : "",
+#if defined( LETO_TLS )
+                         fScram ? LETO_TLS_SCRAM_CLIENT : "",
+#else
+                         "",
+#endif
+                         LETO_KIT_ID, szNetName,
                          szModName ? szModName + iMod : "LetoClient" );
 #if ! defined( __HARBOUR30__ ) && ! defined( __LETO_C_API__ )
          if( szModName )
@@ -4307,16 +4425,28 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          }
          *ptr++ = ';';
 
+#if defined( LETO_TLS )
+         if( fScram )
+         {
+            scramField = ptr;
+            ptr += eprintf( ptr, "S1:%s", nonce );
+         }
+         else
+#endif
          if( szUser && szPass && ( ulLen = strlen( szPass ) ) > 0 )
          {
-            char * szKey = leto_localKey( pConnection->cDopcode, LETO_DOPCODE_LEN );
-            char * szBuf = ( char * ) hb_xgrab( ( strlen( szPass ) + 9 ) * 2 );
-
-            leto_encrypt( szPass, ulLen, szBuf, &ulLen, szKey, HB_FALSE );
-            leto_byte2hexchar( szBuf, ( int ) ulLen, ptr );
-            if( szKey )
-               hb_xfree( szKey );
-            hb_xfree( szBuf );
+            if( pConnection->pTls )
+               leto_byte2hexchar( szPass, ( int ) ulLen, ptr );
+            else
+            {
+               char * szKey = leto_localKey( pConnection->cDopcode, LETO_DOPCODE_LEN );
+               char * szBuf = ( char * ) hb_xgrab( ( ulLen + 9 ) * 2 );
+               leto_encrypt( szPass, ulLen, szBuf, &ulLen, szKey, HB_FALSE );
+               leto_byte2hexchar( szBuf, ( int ) ulLen, ptr );
+               if( szKey )
+                  hb_xfree( szKey );
+               hb_xfree( szBuf );
+            }
             ptr += ulLen * 2;
          }
          *ptr++ = ';';
@@ -4360,7 +4490,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          }
 
 #ifdef LETO_CLIENTLOG
-         leto_clientlog( NULL, 0, "INTRO : %s", szData + 4 );
+         leto_clientlog( NULL, 0, "INTRO" );
 #endif
          if( ! leto_DataSendRecv( pConnection, szData + LETO_MSGSIZE_LEN, ulLen ) )
          {
@@ -4373,6 +4503,73 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
          }
 
          ptr = leto_firstchar( pConnection );
+#if defined( LETO_TLS )
+         if( fScram && ! strncmp( ptr, "SCRAM;", 6 ) )
+         {
+            char first[ LETO_SCRAM_FIRST_SIZE ], proof[ LETO_SCRAM_B64_SIZE ];
+            char * end = strchr( ptr + 6, ';' );
+            HB_BOOL ok = end && ( HB_SIZE ) ( end - ( ptr + 6 ) ) < sizeof( first );
+            if( ok )
+            {
+               memcpy( first, ptr + 6, end - ( ptr + 6 ) );
+               first[ end - ( ptr + 6 ) ] = 0;
+               if( ! strcmp( first, "none" ) )
+               {
+                  strcpy( proof, "none" );
+                  strcpy( expected, "none" );
+               }
+               else
+                  ok = leto_scramClient( szPass ? szPass : "", nonce, first, proof, expected );
+            }
+            if( ok )
+            {
+               HB_SIZE proofLen = strlen( proof );
+               if( ( scramField - ( szData + LETO_MSGSIZE_LEN ) ) + 3 + proofLen +
+                   strlen( scramField + 3 + strlen( nonce ) ) + 1 >= sizeof( szData ) - LETO_MSGSIZE_LEN )
+                  ok = HB_FALSE;
+               else
+               {
+                  memmove( scramField + 3 + proofLen, scramField + 3 + strlen( nonce ),
+                           strlen( scramField + 3 + strlen( nonce ) ) + 1 );
+                  memcpy( scramField, "S2:", 3 );
+                  memcpy( scramField + 3, proof, proofLen );
+                  ulLen = strlen( szData + LETO_MSGSIZE_LEN );
+                  HB_PUT_LE_UINT32( szData, ulLen );
+                  ok = leto_DataSendRecv( pConnection, szData + LETO_MSGSIZE_LEN, ulLen ) != 0;
+               }
+            }
+            memset( proof, 0, sizeof( proof ) );
+            if( ok )
+            {
+               char * sig;
+               ptr = leto_firstchar( pConnection );
+               sig = strstr( ptr, ";scram:" );
+               if( sig )
+               {
+                  char * endSig = strchr( sig + 7, ';' );
+                  if( endSig && endSig - ( sig + 7 ) == 44 )
+                  {
+                     char received[ LETO_SCRAM_B64_SIZE ];
+                     memcpy( received, sig + 7, 44 );
+                     received[ 44 ] = 0;
+                     ok = leto_scramEqual( received, expected );
+                  }
+                  else
+                     ok = ! strcmp( expected, "none" ) && endSig && endSig - ( sig + 7 ) == 4 &&
+                          ! strncmp( sig + 7, "none", 4 );
+               }
+               else
+                  ok = HB_FALSE;
+            }
+            memset( expected, 0, sizeof( expected ) );
+            if( ! ok )
+            {
+               pConnection->iConnectRes = LETO_ERR_LOGIN;
+               LetoConnectionClose( pConnection );
+               return;
+            }
+         }
+#endif
          if( ! strncmp( ptr, "ACC", 3 ) )
             pConnection->iConnectRes = LETO_ERR_ACCESS;
          else
@@ -4752,6 +4949,10 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
 
    leto_cryptReset( HB_FALSE );
 
+#if defined( LETO_TLS )
+   leto_tlsClose( pConnection->pTls );
+   pConnection->pTls = NULL;
+#endif
    if( pConnection->hSocket != HB_NO_SOCKET )
    {
             hb_socketShutdown( pConnection->hSocket,
@@ -9510,7 +9711,7 @@ int LetoToggleZip( LETOCONNECTION * pConnection, int iZipRecord, const char * sz
       if( iZipRecord <= 9 )
 #endif
       {
-         int    iKeyLen = szPassword ? strlen( szPassword ) : 0;
+         int    iKeyLen = szPassword && ! pConnection->pTls ? strlen( szPassword ) : 0;
          char * szPass = ( char * ) hb_xgrab( ( iKeyLen + 9 ) * 2 );
          char   szData[ 96 ];
 

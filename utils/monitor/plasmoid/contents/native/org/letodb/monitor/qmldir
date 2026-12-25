@@ -1,0 +1,2 @@
+module org.letodb.monitor
+plugin LetoMonitorPlugin

@@ -10,21 +10,19 @@ Português
   1. Monitor nativo HwGUI para GTK4 e Windows
   2. Monitor LetoDBf para KDE Plasma 6
   3. Requisitos do Plasmoid
-  4. Compilar e instalar o auxiliar
-  5. Instalar o Plasmoid
-  6. Adicionar ao painel
-  7. Configurar
-  8. Monitor para GNOME Shell: requisitos, instalação e uso
+  4. Instalar ou atualizar o monitor com TLS
+  5. Adicionar ao painel
+  6. Configurar
+  7. Monitor para GNOME Shell: requisitos, instalação e uso
 
 English
   1. Native HwGUI monitor for GTK4 and Windows
   2. LetoDBf Monitor for KDE Plasma 6
   3. Plasmoid requirements
-  4. Build and install the helper
-  5. Install the Plasmoid
-  6. Add it to the panel
-  7. Configuration
-  8. GNOME Shell monitor: requirements, installation and use
+  4. Install or update the monitor with TLS
+  5. Add it to the panel
+  6. Configuration
+  7. GNOME Shell monitor: requirements, installation and use
 
 
 MONITOR NATIVO HWGUI PARA GTK4 E WINDOWS
@@ -108,9 +106,10 @@ o gráfico volta a ser exibido. Os textos seguem o idioma do sistema quando
 traduzidos: português, inglês, chinês simplificado, francês, espanhol, italiano,
 hindi e russo. Português é usado como alternativa.
 
-O monitor consulta os contadores de gerenciamento do LetoDBf. O intervalo
-padrão é 10 segundos e o mínimo permitido é 5 segundos. A consulta não enumera
-tabelas e não grava dados no servidor.
+O monitor mantém uma conexão TLS de gerenciamento enquanto está ativo e consulta
+os contadores a cada 10 segundos por padrão (mínimo de 5). Um leitor nativo Qt
+encaminha cada amostra ao QML assim que chega. Não enumera tabelas nem grava
+dados no servidor.
 
 REQUISITOS
 ----------
@@ -118,24 +117,16 @@ REQUISITOS
 - Harbour e o cliente LetoDBf compilados.
 - Acesso de gerenciamento permitido pelo servidor LetoDBf.
 
-COMPILAR E INSTALAR O AUXILIAR
-------------------------------
-No terminal:
+INSTALAR OU ATUALIZAR COM TLS
+-----------------------------
+Execute o instalador a partir de qualquer diretório e informe a CA PEM:
 
-    cd ~/dev/LetoDBf/utils/monitor
-    hbmk2 query.hbp
-    install -Dm755 ../../bin/leto_monitor_query ~/.local/bin/leto_monitor_query
+    ~/dev/LetoDBf/utils/monitor/install-plasmoid-tls.sh /caminho/para/ca.pem
 
-INSTALAR O PLASMOID
--------------------
-Na primeira instalação:
-
-    cd ~/dev/LetoDBf
-    kpackagetool6 --type Plasma/Applet --install utils/monitor/plasmoid
-
-Para atualizar uma instalação existente:
-
-    kpackagetool6 --type Plasma/Applet --upgrade utils/monitor/plasmoid
+O instalador compila o RDD, o auxiliar e o leitor Qt nativo, instala ou atualiza
+o Plasmoid e configura a CA nos widgets KDE existentes. Novos widgets podem
+informar o caminho PEM no campo “CA TLS”. O cliente valida o certificado do
+servidor usando TLS 1.3.
 
 ADICIONAR AO PAINEL
 -------------------
@@ -270,9 +261,9 @@ returns when the server reconnects. The interface follows the system locale
 when a translation is available: Portuguese, English, Simplified Chinese,
 French, Spanish, Italian, Hindi, and Russian. Portuguese is the fallback.
 
-The monitor reads the management counters already exposed by LetoDBf. The
-default polling interval is 10 seconds; the minimum is 5 seconds. It does not
-enumerate tables or write data to the server.
+The monitor keeps one management connection open while active and reads the
+existing counters every 10 seconds by default (minimum 5). It does not open a
+new connection per sample, enumerate tables, or write data to the server.
 
 REQUIREMENTS
 ------------
@@ -280,24 +271,16 @@ REQUIREMENTS
 - Harbour and the LetoDBf client library.
 - Management access enabled for the client on the LetoDBf server.
 
-BUILD AND INSTALL THE HELPER
-----------------------------
-Run these commands in a terminal:
+INSTALL OR UPDATE WITH TLS
+--------------------------
+Run the installer from any directory and provide the PEM CA:
 
-    cd ~/dev/LetoDBf/utils/monitor
-    hbmk2 query.hbp
-    install -Dm755 ../../bin/leto_monitor_query ~/.local/bin/leto_monitor_query
+    ~/dev/LetoDBf/utils/monitor/install-plasmoid-tls.sh /path/to/ca.pem
 
-INSTALL THE PLASMOID
---------------------
-For a first-time installation:
-
-    cd ~/dev/LetoDBf
-    kpackagetool6 --type Plasma/Applet --install utils/monitor/plasmoid
-
-To update an existing installation:
-
-    kpackagetool6 --type Plasma/Applet --upgrade utils/monitor/plasmoid
+The installer builds the RDD, helper, and native Qt reader, installs or upgrades
+the Plasmoid, and configures the CA for existing KDE widgets. New widgets can
+set the PEM path in the “CA TLS” field. The client validates the server
+certificate with TLS 1.3.
 
 ADD IT TO THE PANEL
 -------------------

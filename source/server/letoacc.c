@@ -45,6 +45,12 @@
  */
 
 #include "srvleto.h"
+#include "letoscram.h"
+#if defined( LETO_TLS ) && defined( HB_OS_UNIX )
+#include <sys/stat.h>
+#elif defined( LETO_TLS ) && defined( HB_OS_WIN )
+#include <windows.h>
+#endif
 
 #define ACC_REALLOC  20
 
@@ -58,6 +64,12 @@ static PACCSTRU  s_acc = NULL;
 static HB_USHORT s_uiAccAlloc = 0;          // Number of allocated account structures
 static HB_USHORT s_uiAccCurr = 0;           // Current number of accounts
 static HB_BOOL   s_fAccUpdated = HB_FALSE;
+#if defined( LETO_TLS )
+static HB_BOOL   s_fLegacyAccounts = HB_FALSE;
+static HB_BOOL   s_fMigrationFailed = HB_FALSE;
+static char      s_fakeVerifier[ LETO_SCRAM_VERIFIER_SIZE ];
+#define LETO_SCRAM_FILE_HEADER "LETO-SCRAM-1\n"
+#endif
 static char *    s_pAccPath = NULL;
 
 static HB_BOOL   s_fLockConnect = HB_FALSE;
@@ -281,6 +293,38 @@ HB_BOOL leto_filesize( const char * szFilename, HB_ULONG * pulLen )
    return bRes;
 }
 
+#if defined( LETO_TLS )
+/* Convert a legacy encrypted password once, while loading the old file.
+ * The old file is left untouched until an account save is requested.
+ */
+static HB_BOOL leto_acc_upgradePassword( PACCSTRU account )
+{
+   HB_ULONG len = 0;
+   char verifier[ LETO_SCRAM_VERIFIER_SIZE ];
+   char * password;
+   HB_BOOL ok;
+   if( ! account->uiPasslen )
+      return HB_TRUE;
+   password = ( char * ) hb_xgrab( account->uiPasslen / 2 + 1 );
+   leto_hexchar2byte( account->szPass, account->uiPasslen, password );
+   leto_cryptReset( HB_TRUE );
+   leto_decrypt( password, account->uiPasslen / 2, password, &len, __RANDOM_STRING__, HB_TRUE );
+   leto_cryptReset( HB_TRUE );
+   ok = len > 0 && len <= account->uiPasslen / 2 &&
+        leto_scramCreate( password, verifier );
+   memset( password, 0, account->uiPasslen / 2 + 1 );
+   hb_xfree( password );
+   if( ok )
+   {
+      hb_xfree( account->szPass );
+      account->szPass = hb_strdup( verifier );
+      account->uiPasslen = ( HB_USHORT ) strlen( verifier );
+   }
+   memset( verifier, 0, sizeof( verifier ) );
+   return ok;
+}
+#endif
+
 /* called only once by starting master thread over leto_acc_setPath() */
 static void leto_acc_read( const char * szFilename )
 {
@@ -301,9 +345,26 @@ static void leto_acc_read( const char * szFilename )
       const char * ptr, * ptrEnd;
       HB_USHORT    uiUsers = 0;
 
-      leto_cryptReset( HB_TRUE );
-      leto_decrypt( pBuffer, ulLen, pBuffer, &ulLen, __RANDOM_STRING__, HB_TRUE );
-      leto_cryptReset( HB_TRUE );
+#if defined( LETO_TLS )
+      if( ulLen >= sizeof( LETO_SCRAM_FILE_HEADER ) - 1 &&
+          ! memcmp( pBuffer, LETO_SCRAM_FILE_HEADER, sizeof( LETO_SCRAM_FILE_HEADER ) - 1 ) )
+      {
+         ulLen -= sizeof( LETO_SCRAM_FILE_HEADER ) - 1;
+         memmove( pBuffer, pBuffer + sizeof( LETO_SCRAM_FILE_HEADER ) - 1, ulLen );
+         pBuffer[ ulLen ] = '\0';
+      }
+      else
+      {
+         s_fLegacyAccounts = HB_TRUE;
+#endif
+         leto_cryptReset( HB_TRUE );
+         leto_decrypt( pBuffer, ulLen, pBuffer, &ulLen, __RANDOM_STRING__, HB_TRUE );
+         leto_cryptReset( HB_TRUE );
+#if defined( LETO_TLS )
+         if( ! ulLen )
+            s_fMigrationFailed = HB_TRUE;
+      }
+#endif
       ptr = pBuffer;
 
       while( ptr && *ptr )
@@ -341,8 +402,28 @@ static void leto_acc_read( const char * szFilename )
             userLen = ptrEnd ? ( HB_SIZE ) ( ptrEnd - ptr ) : 0;
             passLen = passEnd ? ( HB_SIZE ) ( passEnd - ptrEnd - 1 ) : 0;
 
+            /* Reject damaged records instead of treating them as passwordless. */
+#if defined( LETO_TLS )
+            if( ! accessEnd || ! userLen || userLen > LETO_MAX_USERNAME ||
+                passLen >= LETO_SCRAM_VERIFIER_SIZE ||
+                ( s_fLegacyAccounts && passLen && ( passLen <= 7 || ( passLen % 16 ) ) ) )
+               s_fMigrationFailed = HB_TRUE;
+            else if( ! s_fLegacyAccounts && passLen )
+            {
+               char verifier[ LETO_SCRAM_VERIFIER_SIZE ];
+               memcpy( verifier, ptrEnd + 1, passLen );
+               verifier[ passLen ] = 0;
+               if( ! leto_scramValid( verifier ) )
+                  s_fMigrationFailed = HB_TRUE;
+               memset( verifier, 0, sizeof( verifier ) );
+            }
+#endif
             /* Allocate only after validating the complete record. */
-            if( accessEnd && userLen && userLen <= 0xffff && passLen <= 0xffff )
+            if( accessEnd && userLen && userLen <= LETO_MAX_USERNAME && passLen < LETO_SCRAM_VERIFIER_SIZE
+#if defined( LETO_TLS )
+                && ( ! s_fLegacyAccounts || ! passLen || ( passLen > 7 && !( passLen % 16 ) ) )
+#endif
+              )
             {
                ACCSTRU * pAcc = &s_acc[ uiUsers ];
                int i;
@@ -351,12 +432,20 @@ static void leto_acc_read( const char * szFilename )
                pAcc->szUser = ( char * ) hb_xgrab( userLen + 1 );
                memcpy( pAcc->szUser, ptr, userLen );
                pAcc->szUser[ userLen ] = '\0';
-               if( passLen > 7 )
+               if( passLen > 7
+#if defined( LETO_TLS )
+                   || ( ! s_fLegacyAccounts && passLen > 0 )
+#endif
+                 )
                {
                   pAcc->uiPasslen = ( HB_USHORT ) passLen;
                   pAcc->szPass = ( char * ) hb_xgrab( passLen + 1 );
                   memcpy( pAcc->szPass, ptrEnd + 1, passLen );
                   pAcc->szPass[ passLen ] = '\0';
+#if defined( LETO_TLS )
+                  if( s_fLegacyAccounts && ! leto_acc_upgradePassword( pAcc ) )
+                     s_fMigrationFailed = HB_TRUE;
+#endif
                }
                pAcc->szAccess[ 0 ] = pAcc->szAccess[ 1 ] = '\0';
                for( i = 0; i < 8 && passEnd + 1 + i < accessEnd; i++ )
@@ -380,61 +469,136 @@ static void leto_acc_read( const char * szFilename )
 
 HB_BOOL leto_acc_find( PUSERSTRU pUStru, const char * szPass )
 {
-   const char * szUser = ( char * ) pUStru->szUsername;
-   const char * szRet = NULL;
-   HB_USHORT    uiLen = ( HB_USHORT ) strlen( szUser );
+   const char * szUser = ( const char * ) pUStru->szUsername;
+   HB_SIZE      nUserLen = szUser ? strlen( szUser ) : 0;
+   HB_USHORT    uiPassLen = 0;
+   char *       szStored = NULL;
+   char         szAccess[ 2 ] = { 0, 0 };
+   HB_BOOL      fFound = HB_FALSE, fAccepted = HB_FALSE;
    PACCSTRU     pacc;
+   int          i;
 
-   if( s_acc && uiLen )
+   if( ! nUserLen || nUserLen > LETO_MAX_USERNAME || ! szPass )
+      return HB_FALSE;
+
+   /* Take a snapshot while the account list is protected. Decryption and
+    * password comparison do not need to hold the account-list lock.
+    */
+   HB_GC_LOCKA();
+   for( i = 0, pacc = s_acc; pacc && i < s_uiAccCurr; i++, pacc++ )
    {
-      HB_BOOL fRes = HB_FALSE;
-      int     i;
-
-      HB_GC_LOCKA();
-
-      for( i = 0, pacc = s_acc; i < s_uiAccCurr; i++, pacc++ )
+      if( nUserLen == pacc->uiUslen && ! strncmp( szUser, pacc->szUser, nUserLen ) )
       {
-         if( uiLen == pacc->uiUslen && ! strncmp( szUser, pacc->szUser, uiLen ) )
+         fFound = HB_TRUE;
+         uiPassLen = pacc->uiPasslen;
+         memcpy( szAccess, pacc->szAccess, sizeof( szAccess ) );
+         if( uiPassLen )
          {
-            fRes = HB_TRUE;
-            if( pacc->uiPasslen )
-            {
-               char *   pBuf = ( char * ) hb_xgrab( ( pacc->uiPasslen / 2 ) + 1 );
-               HB_ULONG ulLen = 0;
-
-               leto_hexchar2byte( pacc->szPass, pacc->uiPasslen, pBuf );
-               leto_cryptReset( HB_TRUE );
-               leto_decrypt( pBuf, pacc->uiPasslen / 2, pBuf, &ulLen, __RANDOM_STRING__, HB_TRUE );
-               leto_cryptReset( HB_TRUE );
-
-               if( ulLen && ! strncmp( szPass, pBuf, ulLen ) && ulLen == strlen( szPass ) )
-                  szRet = pacc->szAccess;
-
-               memset( pBuf, 0, pacc->uiPasslen / 2 );  /* bye bye */
-               hb_xfree( pBuf );
-            }
-            else
-               szRet = pacc->szAccess;
-            break;
+            szStored = ( char * ) hb_xgrab( uiPassLen + 1 );
+            memcpy( szStored, pacc->szPass, uiPassLen );
+            szStored[ uiPassLen ] = '\0';
          }
+         break;
       }
-
-      HB_GC_UNLOCKA();
-
-      if( ! fRes && iDebugMode() > 0 )
-         leto_writelog( NULL, -1, "INFO: unknown user %s access denied", szUser );
-      else if( ! szRet && iDebugMode() > 0 )
-         leto_writelog( NULL, -1, "INFO: user %s : wrong password, access denied", szUser );
    }
+   HB_GC_UNLOCKA();
 
-   if( szRet )
+   if( fFound && ! uiPassLen )
+      fAccepted = HB_TRUE;
+   else if( szStored )
    {
-      memcpy( pUStru->szAccess, szRet, 2 );
-      return HB_TRUE;
+#if defined( LETO_TLS )
+      if( ! strncmp( szStored, "SCRAM-SHA-256$", 14 ) )
+         fAccepted = leto_scramPassword( szPass, szStored );
+      else
+         fAccepted = HB_FALSE;
+#else
+      HB_ULONG ulLen = 0;
+      char * pBuf = ( char * ) hb_xgrab( ( uiPassLen / 2 ) + 1 );
+
+      leto_hexchar2byte( szStored, uiPassLen, pBuf );
+      leto_cryptReset( HB_TRUE );
+      leto_decrypt( pBuf, uiPassLen / 2, pBuf, &ulLen, __RANDOM_STRING__, HB_TRUE );
+      leto_cryptReset( HB_TRUE );
+      if( ulLen && ulLen == strlen( szPass ) && ! strncmp( szPass, pBuf, ulLen ) )
+         fAccepted = HB_TRUE;
+      memset( pBuf, 0, uiPassLen / 2 );
+      hb_xfree( pBuf );
+#endif
+      hb_xfree( szStored );
    }
 
-   return HB_FALSE;
+   if( ! fAccepted && iDebugMode() > 0 )
+      leto_writelog( NULL, -1, fFound ? "INFO: user %s : wrong password, access denied" :
+                     "INFO: unknown user %s access denied", szUser );
+   if( fAccepted )
+      memcpy( pUStru->szAccess, szAccess, sizeof( szAccess ) );
+   return fAccepted;
 }
+
+#if defined( LETO_TLS )
+/* Copy the verifier and permissions under the lock. Cryptography runs outside it. */
+static HB_BOOL leto_acc_scramLookup( const char * user, char * verifier, char * access )
+{
+   HB_BOOL found = HB_FALSE;
+   HB_SIZE len = user ? strlen( user ) : 0;
+   int i;
+   PACCSTRU pacc;
+   if( ! len || len > LETO_MAX_USERNAME )
+      return HB_FALSE;
+   HB_GC_LOCKA();
+   for( i = 0, pacc = s_acc; pacc && i < s_uiAccCurr; i++, pacc++ )
+   {
+      if( len == pacc->uiUslen && ! memcmp( user, pacc->szUser, len ) )
+      {
+         found = HB_TRUE;
+         if( pacc->uiPasslen && pacc->uiPasslen < LETO_SCRAM_VERIFIER_SIZE )
+            memcpy( verifier, pacc->szPass, pacc->uiPasslen + 1 );
+         else if( ! pacc->uiPasslen )
+            verifier[ 0 ] = 0;
+         else
+            found = HB_FALSE;
+         memcpy( access, pacc->szAccess, 2 );
+         break;
+      }
+   }
+   HB_GC_UNLOCKA();
+   return found;
+}
+
+HB_BOOL leto_acc_scramFirst( const char * user, const char * nonce, char * first )
+{
+   char verifier[ LETO_SCRAM_VERIFIER_SIZE ] = { 0 }, access[ 2 ];
+   HB_BOOL found = leto_acc_scramLookup( user, verifier, access );
+   HB_BOOL ok = leto_scramFirst( found && verifier[ 0 ] ? verifier : s_fakeVerifier, nonce, first );
+   if( ok && found && ! verifier[ 0 ] )
+      strcpy( first, "none" );
+   memset( verifier, 0, sizeof( verifier ) );
+   return ok;
+}
+
+HB_BOOL leto_acc_scramVerify( PUSERSTRU user, const char * name, const char * nonce,
+                              const char * first, const char * proof, char * signature )
+{
+   char verifier[ LETO_SCRAM_VERIFIER_SIZE ] = { 0 }, access[ 2 ];
+   HB_BOOL ok = leto_acc_scramLookup( name, verifier, access );
+   if( ok )
+   {
+      if( ! verifier[ 0 ] )
+      {
+         ok = ! strcmp( first, "none" ) && ! strcmp( proof, "none" );
+         if( ok )
+            strcpy( signature, "none" );
+      }
+      else
+         ok = leto_scramVerify( verifier, nonce, first, proof, signature );
+   }
+   if( ok )
+      memcpy( user->szAccess, access, 2 );
+   memset( verifier, 0, sizeof( verifier ) );
+   return ok;
+}
+#endif
 
 static HB_BOOL leto_acc_add( const char * szUser, const char * szPass, const char * szAccess )
 {
@@ -442,6 +606,11 @@ static HB_BOOL leto_acc_add( const char * szUser, const char * szPass, const cha
    HB_USHORT uiLen = szUser ? ( HB_USHORT ) strlen( szUser ) : 0;
    PACCSTRU  pacc;
    HB_BOOL   fRes = HB_TRUE;
+#if defined( LETO_TLS )
+   char verifier[ LETO_SCRAM_VERIFIER_SIZE ];
+   if( szPass && *szPass && ! leto_scramCreate( szPass, verifier ) )
+      return HB_FALSE;
+#endif
 
    if( ! uiLen )
       return HB_FALSE;
@@ -482,6 +651,11 @@ static HB_BOOL leto_acc_add( const char * szUser, const char * szPass, const cha
       uiLen = szPass ? ( HB_USHORT ) strlen( szPass ) : 0;
       if( uiLen > 0 )
       {
+#if defined( LETO_TLS )
+         pacc->szPass = hb_strdup( verifier );
+         pacc->uiPasslen = ( HB_USHORT ) strlen( verifier );
+         memset( verifier, 0, sizeof( verifier ) );
+#else
          char *   pBuf = ( char * ) hb_xgrab( uiLen + 8 );
          char *   szPassword;
          HB_ULONG ulLen;
@@ -496,6 +670,7 @@ static HB_BOOL leto_acc_add( const char * szUser, const char * szPass, const cha
          pacc->szPass = szPassword;
 
          hb_xfree( pBuf );
+#endif
       }
 #if 0
       else
@@ -586,6 +761,11 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
    HB_USHORT uiLen = ( HB_USHORT ) strlen( szUser );
    PACCSTRU  pacc;
    HB_BOOL   fRes = HB_FALSE;
+#if defined( LETO_TLS )
+   char verifier[ LETO_SCRAM_VERIFIER_SIZE ];
+   if( szPass && *szPass && ! leto_scramCreate( szPass, verifier ) )
+      return HB_FALSE;
+#endif
 
    HB_GC_LOCKA();
    if( s_acc )
@@ -601,6 +781,11 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
             uiLen = szPass ? ( HB_USHORT ) strlen( szPass ) : 0;
             if( uiLen )
             {
+#if defined( LETO_TLS )
+               pacc->szPass = hb_strdup( verifier );
+               pacc->uiPasslen = ( HB_USHORT ) strlen( verifier );
+               memset( verifier, 0, sizeof( verifier ) );
+#else
                char *   pBuf = ( char * ) hb_xgrab( uiLen + 8 );
                char *   szPassword;
                HB_ULONG ulLen;
@@ -614,6 +799,7 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
                szPassword[ pacc->uiPasslen ] = '\0';
                pacc->szPass = szPassword;
                hb_xfree( pBuf );
+#endif
                s_fAccUpdated = HB_TRUE;
             }
             else
@@ -621,6 +807,7 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
                pacc->szPass = NULL;
                pacc->uiPasslen = 0;
             }
+            s_fAccUpdated = HB_TRUE;
             fRes = HB_TRUE;
             break;
          }
@@ -678,6 +865,10 @@ void leto_acc_setPath( const char * szPath )
          s_pAccPath = ( char * ) hb_xgrab( uiLen + 1 );
          memcpy( s_pAccPath, szPath, uiLen );
          s_pAccPath[ uiLen ] = '\0';
+#if defined( LETO_TLS )
+         if( ! s_fakeVerifier[ 0 ] && ! leto_scramCreate( "unused random account verifier", s_fakeVerifier ) )
+            s_fMigrationFailed = HB_TRUE;
+#endif
          leto_acc_read( szPath );
       }
    }
@@ -700,22 +891,99 @@ static void leto_acc_clear( void )
    s_uiAccAlloc = 0;
 }
 
-static HB_BOOL leto_acc_flush( void )
+/* Save the new file beside the original before replacing it. */
+#if defined( LETO_TLS )
+static HB_BOOL leto_acc_writeScram( const char * data, HB_ULONG len )
 {
-   PACCSTRU   pacc;
-   char       szBuf[ 128 ], * ptr;
-   char *     pData = NULL;
-   HB_ULONG   ulLen;
-   HB_ULONG   ulLenLen = 0;
-   HB_BOOL    fRes = HB_FALSE;
+   HB_SIZE n = strlen( s_pAccPath );
+   char * temp = ( char * ) hb_xgrab( n + 16 );
+   char * backup = ( char * ) hb_xgrab( n + 16 );
+   HB_FHANDLE file;
+   HB_BOOL ok = HB_FALSE;
+   memcpy( temp, s_pAccPath, n );
+   strcpy( temp + n, ".scram-tmp" );
+   memcpy( backup, s_pAccPath, n );
+   strcpy( backup + n, ".pre-scram" );
+   file = hb_fsCreateEx( temp, FC_NORMAL, FO_WRITE | FO_EXCLUSIVE | FO_EXCL );
+   if( file != FS_ERROR )
+   {
+#if defined( HB_OS_UNIX )
+      /* Verifiers are sensitive even though they are not passwords. */
+      ok = chmod( temp, S_IRUSR | S_IWUSR ) == 0;
+#else
+      ok = HB_TRUE; /* Windows uses the directory's inherited ACL. */
+#endif
+      if( ok )
+         ok = hb_fsWriteLarge( file, data, len ) == len;
+      if( ok )
+         hb_fsCommit( file );
+      hb_fsClose( file );
+      if( ok && s_fLegacyAccounts && hb_fsFileExists( s_pAccPath ) )
+      {
+         /* Never overwrite an existing recovery copy. */
+         ok = ! hb_fsFileExists( backup ) && hb_fsCopy( s_pAccPath, backup );
+#if defined( HB_OS_UNIX )
+         if( ok )
+            ok = chmod( backup, S_IRUSR | S_IWUSR ) == 0;
+#endif
+      }
+      if( ok )
+      {
+#if defined( HB_OS_WIN )
+         HB_WCHAR * oldName = hb_fsNameConvU16( temp );
+         HB_WCHAR * newName = hb_fsNameConvU16( s_pAccPath );
+         ok = oldName && newName && MoveFileExW( ( LPCWSTR ) oldName, ( LPCWSTR ) newName,
+                                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH );
+         if( oldName )
+            hb_xfree( oldName );
+         if( newName )
+            hb_xfree( newName );
+#else
+         ok = hb_fsRename( temp, s_pAccPath );
+#endif
+      }
+      if( ! ok )
+         hb_fsDelete( temp );
+   }
+   hb_xfree( backup );
+   hb_xfree( temp );
+   return ok;
+}
+#endif
+
+static HB_BOOL leto_acc_flush( HB_BOOL force )
+{
+   PACCSTRU pacc;
+   char szBuf[ LETO_SCRAM_VERIFIER_SIZE + LETO_MAX_USERNAME + 32 ], * ptr;
+   char * pData = NULL;
+   HB_ULONG ulLen, ulLenLen = 0;
+   HB_BOOL fRes = HB_FALSE;
+#if ! defined( LETO_TLS )
+   ( void ) force;
+#endif
 
    HB_GC_LOCKA();
-   if( s_acc && s_fAccUpdated && s_pAccPath )
+   if( s_acc && ( s_fAccUpdated
+#if defined( LETO_TLS )
+                  || ( force && s_fLegacyAccounts )
+#endif
+                ) && s_pAccPath
+#if defined( LETO_TLS )
+                && ! s_fMigrationFailed
+#endif
+              )
    {
       int i, j;
-
+#if defined( LETO_TLS )
+      ulLenLen = sizeof( LETO_SCRAM_FILE_HEADER ) - 1;
+      pData = ( char * ) hb_xgrab( ulLenLen );
+      memcpy( pData, LETO_SCRAM_FILE_HEADER, ulLenLen );
+#endif
       for( i = 0, pacc = s_acc; i < s_uiAccCurr; i++, pacc++ )
       {
+         if( pacc->uiUslen > LETO_MAX_USERNAME ||
+             pacc->uiPasslen >= LETO_SCRAM_VERIFIER_SIZE )
+            goto cleanup;
          memcpy( szBuf, pacc->szUser, pacc->uiUslen );
          ptr = szBuf + pacc->uiUslen;
          *ptr++ = ';';
@@ -732,51 +1000,45 @@ static HB_BOOL leto_acc_flush( void )
          *ptr++ = '\r';
 #endif
          *ptr++ = '\n';
-
-         if( ulLenLen == 0 )
-         {
-            ulLenLen = ptr - szBuf;
-            pData = ( char * ) hb_xgrab( ulLenLen );
-            memcpy( pData, szBuf, ulLenLen );
-         }
-         else
-         {
-            ulLen = ptr - szBuf;
-            pData = ( char * ) hb_xrealloc( pData, ulLenLen + ulLen );
-            memcpy( pData + ulLenLen, szBuf, ulLen );
-            ulLenLen += ulLen;
-         }
+         ulLen = ptr - szBuf;
+         pData = pData ? ( char * ) hb_xrealloc( pData, ulLenLen + ulLen ) :
+                         ( char * ) hb_xgrab( ulLen );
+         memcpy( pData + ulLenLen, szBuf, ulLen );
+         ulLenLen += ulLen;
       }
-
+#if defined( LETO_TLS )
+      fRes = leto_acc_writeScram( pData, ulLenLen );
+      if( fRes )
+         s_fLegacyAccounts = HB_FALSE;
+#else
       if( ulLenLen )
       {
          pData = ( char * ) hb_xrealloc( pData, ulLenLen + 9 );
          leto_cryptReset( HB_TRUE );
-         leto_encrypt( ( const char * ) pData, ( HB_ULONG ) ulLenLen, pData, &ulLenLen, __RANDOM_STRING__, HB_TRUE );
+         leto_encrypt( pData, ulLenLen, pData, &ulLenLen, __RANDOM_STRING__, HB_TRUE );
          leto_cryptReset( HB_TRUE );
-
          fRes = leto_filewrite( s_pAccPath, pData, 0, ulLenLen, HB_TRUE );
-         hb_xfree( pData );
       }
       else
       {
          leto_filesize( s_pAccPath, &ulLen );
          fRes = ulLen ? hb_fileDelete( s_pAccPath ) : HB_TRUE;
-         if( fRes )
-            leto_acc_clear();
       }
+#endif
       if( fRes )
          s_fAccUpdated = HB_FALSE;
    }
+cleanup:
+   if( pData )
+      hb_xfree( pData );
    HB_GC_UNLOCKA();
-
    return fRes;
 }
 
 /* called only once by master thread EXIT procedure */
 void leto_acc_release( void )
 {
-   leto_acc_flush();
+   leto_acc_flush( HB_FALSE );
 
    if( s_acc )
       leto_acc_clear();
@@ -810,13 +1072,17 @@ void leto_Admin( PUSERSTRU pUStru, char * szData )
 
                   if( ulLen )
                   {
-                     char * szKey = leto_localKey( pUStru->cDopcode, LETO_DOPCODE_LEN );
-
                      szPass = ( char * ) hb_xgrab( ( ulLen / 2 ) + 1 );
                      leto_hexchar2byte( pp2, ulLen, szPass );
-                     leto_decrypt( szPass, ulLen / 2, szPass, &ulLen, szKey, HB_FALSE );
-                     if( szKey )
-                        hb_xfree( szKey );
+                     if( pUStru->pTls )
+                        szPass[ ulLen / 2 ] = '\0';
+                     else
+                     {
+                        char * szKey = leto_localKey( pUStru->cDopcode, LETO_DOPCODE_LEN );
+                        leto_decrypt( szPass, ulLen / 2, szPass, &ulLen, szKey, HB_FALSE );
+                        if( szKey )
+                           hb_xfree( szKey );
+                     }
                   }
                   if( *( szData + 1 ) == 'a' )
                   {
@@ -865,7 +1131,7 @@ void leto_Admin( PUSERSTRU pUStru, char * szData )
          }
          else if( ! strncmp( szData, "flush", 5 ) )
          {
-            if( leto_acc_flush() )
+            if( leto_acc_flush( HB_TRUE ) )
                pData = szOk;
             else
                pData = szErr4;
@@ -1024,7 +1290,7 @@ void leto_ToggleZip( PUSERSTRU pUStru, char * szData )
 #endif
 
       ulLen = pp1 ? strlen( pp1 ) : 0;
-      if( pUStru->zstream && ulLen )
+      if( pUStru->zstream && ulLen && ! pUStru->pTls )
       {
          char * szKey = leto_localKey( pUStru->cDopcode, LETO_DOPCODE_LEN );
          char * szPass = ( char * ) hb_xgrabz( ( ulLen / 2 ) + 1 );

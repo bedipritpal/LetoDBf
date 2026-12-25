@@ -50,6 +50,9 @@
 #ifdef __WIN_SERVICE__
 
 #include "srvleto.h"
+#if defined( LETO_TLS )
+#include "letotls.h"
+#endif
 
 #define _SERVICE_NAME          "LetoDBf_Service"
 #define _SERVICE_NAME_LEN      256
@@ -59,6 +62,43 @@ static char     s_ServiceEntryFunc[ HB_SYMBOL_NAME_LEN + 1 ];
 static TCHAR    s_ServiceName[ _SERVICE_NAME_LEN ] = _SERVICE_NAME;
 static TCHAR    s_ServiceDisplayName[ _SERVICE_NAME_LEN ] = _SERVICE_NAME;
 static HB_ULONG s_ulSvcError = 0;
+
+#if defined( LETO_TLS )
+/* Resolve the installation directory from the executable, independent of
+ * the service working directory. A bin directory uses its parent as root.
+ */
+static void leto_ServiceTlsFiles( void )
+{
+   char cert[ 4096 ], key[ 4096 ];
+   char * slash;
+   DWORD length = GetModuleFileNameA( NULL, cert, sizeof( cert ) );
+   size_t prefix;
+   DWORD attributes;
+
+   if( ! length || length >= sizeof( cert ) )
+      return;
+   slash = strrchr( cert, '\\' );
+   if( ! slash )
+      return;
+   *slash = '\0';
+   slash = strrchr( cert, '\\' );
+   if( slash && lstrcmpiA( slash + 1, "bin" ) == 0 )
+      *slash = '\0';
+   prefix = strlen( cert );
+   if( prefix + sizeof( "\\certs\\server-key.pem" ) > sizeof( key ) )
+      return;
+   strcpy( key, cert );
+   strcat( key, "\\certs\\server-key.pem" );
+   strcat( cert, "\\certs\\servidor.pem" );
+   attributes = GetFileAttributesA( cert );
+   if( attributes == INVALID_FILE_ATTRIBUTES || ( attributes & FILE_ATTRIBUTE_DIRECTORY ) )
+   {
+      cert[ prefix ] = '\0';
+      strcat( cert, "\\certs\\server.pem" );
+   }
+   leto_tlsSetServerFiles( cert, key );
+}
+#endif
 
 extern void leto_SrvShutDown( unsigned int uiWait );
 
@@ -156,6 +196,9 @@ static void WINAPI leto_ServiceMainFunction( DWORD dwArgc, LPTSTR * lpszArgv )
 
       if( pDynSym )
       {
+#if defined( LETO_TLS )
+         leto_ServiceTlsFiles();
+#endif
          leto_SetServiceStatus( SERVICE_RUNNING );
 
          if( hb_vmRequestReenter() )
