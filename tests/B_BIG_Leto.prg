@@ -145,7 +145,7 @@ FUNCTION Main( cMode, cInst, cThreads )
 //-------------------------------------------------------------------//
 
 STATIC FUNCTION Interactive()
-   LOCAL nRet, cReason := ""
+   LOCAL nRet, cReason := "", tStart, tEnd
 
    SetMode( 25, 80 )
    SetColor( "W+/B" )
@@ -156,13 +156,14 @@ STATIC FUNCTION Interactive()
       Alert( "Could not create the tables in " + s_cDir )
       RETURN EXIT_FAILED
    ENDIF
-   nRet := WorkInstance( .F., @cReason )
+   tStart := hb_DateTime()
+   hb_gtInfo( HB_GTI_WINTITLE, "Start " + TimeOnly( tStart ) + "  working ..." )
+   nRet   := WorkInstance( .F., @cReason )
+   tEnd   := hb_DateTime()
    IF nRet != EXIT_OK
       Alert( "Not everything could be written;" + cReason + ";F7 shows all" )
    ENDIF
 
-   hb_gtInfo( HB_GTI_WINTITLE, "B_BIG_LETO   " + RddName() + "   this." + hb_ntos( s_nInst ) + ;
-                               iif( s_lLeto, "   " + leto_GetServerVersion(), "" ) )
    CLS
    @ 0, 00 SAY PadR( RddName(), 6 ) COLOR "B/GR*"
    @ 0, 07 SAY "F2 Zero  F3 Name  F4 City  F5 Inst  F6 GoTo  F7 Check  F9 Seek"
@@ -171,6 +172,10 @@ STATIC FUNCTION Interactive()
       OpenTable( "TestIndex", "STG" )
    ENDIF
    dbSelectArea( "STG" )
+   // LastRec() of now: what all windows together have written when this one was ready
+   hb_gtInfo( HB_GTI_WINTITLE, "#" + hb_ntos( s_nInst ) + "  Start " + TimeOnly( tStart ) + "  End " + TimeOnly( tEnd ) + ;
+                               "  LastRec " + hb_ntos( LastRec() ) + iif( nRet == EXIT_OK, "", "  FAILED" ) + ;
+                               "  B_BIG_LETO " + RddName() )
    dbSetOrder( 0 )
    SetKey( K_F2, {|| dbSetOrder( 0 ) } )
    SetKey( K_F3, {|| dbSetOrder( 1 ) } )
@@ -182,6 +187,10 @@ STATIC FUNCTION Interactive()
    dbGoTop()
    Browse( 1, 0, MaxRow(), MaxCol() )
    RETURN nRet
+
+
+STATIC FUNCTION TimeOnly( tTime )
+   RETURN SubStr( hb_TSToStr( tTime ), 12, 12 )
 
 
 STATIC FUNCTION RddName()
