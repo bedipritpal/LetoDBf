@@ -106,7 +106,12 @@ FUNCTION Main( cMode, cInst, cThreads )
    IF s_lLeto
       // An append waits at the server for its turn, longer than the default 120 s in a big storm
       IF leto_Connect( EnvStr( "B_BIG_SERVER", "//127.0.0.1:2812/" ),,, s_nWait * 1000 ) < 0
-         ? "No connection:", leto_Connect_Err( .T. )
+         IF Empty( cMode )                        // a window must not vanish without a word
+            Alert( "No connection to the server: " + leto_Connect_Err( .T. ) + ;
+                   iif( leto_Connect_Err() == 6, ";Users_Max in letodb.ini of the server is too low", "" ) )
+         ELSE
+            ? "No connection:", leto_Connect_Err( .T. )
+         ENDIF
          ErrorLevel( EXIT_NO_SERVER )
          RETURN NIL
       ENDIF
@@ -140,7 +145,7 @@ FUNCTION Main( cMode, cInst, cThreads )
 //-------------------------------------------------------------------//
 
 STATIC FUNCTION Interactive()
-   LOCAL nRet
+   LOCAL nRet, cReason := ""
 
    SetMode( 25, 80 )
    SetColor( "W+/B" )
@@ -151,9 +156,9 @@ STATIC FUNCTION Interactive()
       Alert( "Could not create the tables in " + s_cDir )
       RETURN EXIT_FAILED
    ENDIF
-   nRet := WorkInstance( .F. )
+   nRet := WorkInstance( .F., @cReason )
    IF nRet != EXIT_OK
-      Alert( "Not everything could be written, press F7 for the reasons" )
+      Alert( "Not everything could be written;" + cReason + ";F7 shows all" )
    ENDIF
 
    hb_gtInfo( HB_GTI_WINTITLE, "B_BIG_LETO   " + RddName() + "   this." + hb_ntos( s_nInst ) + ;
@@ -200,6 +205,7 @@ STATIC FUNCTION RunStorm( nInstances )
 
    ? RddName() + ":", hb_ntos( nInstances ), "instances *", hb_ntos( s_nThreads ), "threads *", ;
      hb_ntos( s_nRecs ), "records =", hb_ntos( nInstances * s_nThreads * s_nRecs )
+   ? ServerLimits()
    IF ! ResetFolder() .OR. ! PrepareTables()
       ? "Could not empty the folder, is an instance still running ?"
       RETURN EXIT_FAILED
@@ -275,7 +281,7 @@ STATIC FUNCTION Seconds2( tFrom )
 //                     The work of one instance
 //-------------------------------------------------------------------//
 
-STATIC FUNCTION WorkInstance( lGate )
+STATIC FUNCTION WorkInstance( lGate, cReason )
    LOCAL aThreads := {}, aLedgers := {}
    LOCAL n, hDoc, cName, tStart, nRet := EXIT_OK
 
@@ -320,7 +326,8 @@ STATIC FUNCTION WorkInstance( lGate )
    ENDIF
    FOR n := 1 TO s_nThreads
       IF ! Empty( aLedgers[ n ][ "errors" ] ) .AND. nRet == EXIT_OK
-         nRet := EXIT_FAILED
+         nRet    := EXIT_FAILED
+         cReason := aLedgers[ n ][ "errors" ][ 1 ] + ";" + ServerLimits()
       ENDIF
    NEXT
    RETURN nRet
@@ -680,6 +687,7 @@ STATIC FUNCTION CheckAll( nStarted )
       cKey := nValue:__enumKey()
       nMissing += Max( 0, nValue - iif( cKey $ hSeen, Len( hSeen[ cKey ] ), 0 ) )
    NEXT
+   AAdd( aLines, ServerLimits() )
    AAdd( aLines, "Instances " + hb_ntos( nInst ) + ", longest wait for one append or lock " + hb_ntos( nMaxWait ) + " s" )
    AAdd( aLines, "Refused and repeated: appends " + hb_ntos( nAppend ) + ", record locks " + hb_ntos( nLock ) )
    AAdd( aLines, "Records   written " + hb_ntos( nAdded ) + ", in the table " + hb_ntos( nRecs ) )
@@ -751,6 +759,21 @@ STATIC FUNCTION CheckAll( nStarted )
    ENDIF
    AAdd( aLines, "VERDICT: " + iif( Empty( aBad ), "PASS", "FAIL" ) )
    RETURN { Empty( aBad ), aLines }
+
+
+// Kits of both sides and what letodb.ini of the running server allows
+STATIC FUNCTION ServerLimits()
+   LOCAL aInfo, cText
+
+   IF ! s_lLeto
+      RETURN "DBFCDX, no server"
+   ENDIF
+   cText := "Kit client " + LETOF_CLIENTKIT() + ", server " + LETOF_SERVERKIT()
+   aInfo := leto_MgGetInfo()
+   IF HB_ISARRAY( aInfo ) .AND. Len( aInfo ) >= 24
+      cText += ", Users_Max " + aInfo[ 23 ] + ", Tables_Max " + aInfo[ 24 ]
+   ENDIF
+   RETURN cText
 
 
 STATIC FUNCTION RecordRow()

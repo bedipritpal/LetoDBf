@@ -2837,7 +2837,27 @@ HB_FUNC( LETO_SERVER )
 
          pUStru = leto_InitUS( incoming );
          if( ! pUStru )
+         {
+            /* tell it, else the client waits for the first answer until its timeout */
+#if defined( LETO_TLS )
+            if( ! leto_tlsEnabled() )
+#endif
+            {
+               char szMsg[ LETO_MSGSIZE_LEN + 14 + 1 ];
+
+               HB_PUT_LE_UINT32( szMsg, 14 );
+               sprintf( szMsg + LETO_MSGSIZE_LEN, "%s", "-ERR:MAX_USERS" );
+               hb_vmUnlock();
+#ifdef USE_LZ4
+               leto_SockSend( incoming, szMsg, LETO_MSGSIZE_LEN + 14, 0 );
+#else
+               leto_SockSend( incoming, szMsg, LETO_MSGSIZE_LEN + 14, NULL, 0 );
+#endif
+               hb_vmLock();
+            }
+            hb_socketClose( incoming );
             continue;
+         }
 
          pUStru->ulBufferLen = LETO_SENDRECV_BUFFSIZE;
          pUStru->pBuffer = ( HB_BYTE * ) hb_xgrab( LETO_SENDRECV_BUFFSIZE + 1 );

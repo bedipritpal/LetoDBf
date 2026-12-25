@@ -3,6 +3,26 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-25 13:26 UTC  Pritpal Bedi
+  * source/server/leto_2.c
+    ! with Users_Max connections in use the server took a further one and never
+      answered nor closed it. The client waited 12 s for it, and all other
+      threads of the application with it. Now it answers "-ERR:MAX_USERS" and
+      closes; clients know "-ERR" already.
+  * source/server/letofunc.c
+    + LETO_MGGETINFO(): Users_Max and Tables_Max as elements 23 and 24
+    * the log entry about too many users names Users_Max in letodb.ini
+  * source/server/server.prg
+    ! Users_Max and Tables_Max above the possible maximum were ignored, so the
+      small default was used. Now the maximum is used.
+  * source/client/leto1.c
+  * source/client/letocl.c
+    ! LETO_CONNECT_ERR() returned 1 after every failed connection, now the
+      reason. Runtime error LETO/101 "CONNECTION ERROR" tells it too.
+  * Readme.txt
+  * tests/B_BIG_Leto.prg
+    + shows the reason of a failure at once, and kits and limits of the server
+
 2026-12-25 12:55 UTC  Pritpal Bedi
   * source/server/leto_2.c
     % the server collected garbage at every disconnect. That stops all threads

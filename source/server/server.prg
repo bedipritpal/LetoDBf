@@ -625,14 +625,14 @@ METHOD New() CLASS HApp
                   EXIT
                CASE "TABLES_MAX"
                   nTmp := INT( Val( cValue ) )
-                  IF nTmp > 100 .AND. nTmp <= 1000000
-                     ::nTables_max := nTmp
+                  IF nTmp > 100
+                     ::nTables_max := Min( nTmp, 1000000 )
                   ENDIF
                   EXIT
                CASE "USERS_MAX"
                   nTmp := INT( Val( cValue ) )
-                  IF nTmp >= 9 .AND. nTmp < 65535
-                     ::nUsers_max := nTmp
+                  IF nTmp >= 9
+                     ::nUsers_max := Min( nTmp, 65534 )
                   ENDIF
                   EXIT
                CASE "DEBUG"

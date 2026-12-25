@@ -4984,7 +4984,7 @@ PUSERSTRU leto_InitUS( HB_SOCKET hSocket )
    if( iUserStru >= s_uiUsersAlloc )
    {
       HB_GC_UNLOCKU();
-      leto_writelog( NULL, -1, "ERROR configured max users ( %d ) outreached ...", iUserStru  );
+      leto_writelog( NULL, -1, "ERROR configured max users ( %d ) outreached, see Users_Max in letodb.ini", iUserStru  );
       return NULL;
    }
    else
@@ -13188,13 +13188,13 @@ static void leto_Mgmt( PUSERSTRU pUStru, char * szData )
             ultostr( leto_Statistics( 5 ), s5 );
             ultostr( leto_Statistics( 6 ), s6 );
             /* ToDo: divide these values into high and low frequent changing */
-            ulLen = sprintf( s, "+%d;%d;%d;%d;%f;%s;%s;%s;%u;%u;%s;%s;%d;%lu;%lu;%d;%d;%.1f;%s;%s;%s;%s;",
+            ulLen = sprintf( s, "+%d;%d;%d;%d;%f;%s;%s;%s;%u;%u;%s;%s;%d;%lu;%lu;%d;%d;%.1f;%s;%s;%s;%s;%d;%u;",
                              uiUsersCurr, uiUsersMax, uiTablesCurr, uiTablesMax,
                              0.0,
                              s1, s3, s2, uiIndexCurr, uiIndexMax,
                              ( s_pDataPath ? s_pDataPath : "" ), s4, leto_CPUCores(),
                              s_ulTransAll, s_ulTransOK, 0 /*ullFreeRam*/, 0 /*hb_xquery( 1002 )*/,
-                             dCpu, s5, s6, s7, s8 );
+                             dCpu, s5, s6, s7, s8, s_uiUsersAlloc, s_uiTablesAlloc );
             HB_GC_UNLOCKT();
             leto_SendAnswer( pUStru, s, ulLen );
             break;

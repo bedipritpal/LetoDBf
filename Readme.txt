@@ -483,7 +483,8 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
                                     for server mode No_Save_WA == 0 this are physical DBF tables,
                                     for server mode No_Save_WA == 1 this are DBF tables opened by all users.
                                     This number can *not* be increased during runtime of server.
-                                    Theoretically maximum value: 999999, minimum: >= 99
+                                    Theoretically maximum value: 1000000, minimum: > 100
+                                    A higher value is taken as the maximum.
                                     Increase default value big enough to your needs,
                                     Example for No_Save_WA == 0: 2 * physical existing DBF
                                     Example for No_Save_WA == 1: Users_Max * physical existing DBF
@@ -493,6 +494,7 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
       Users_Max = 99           -    Number of *MAXIMUM* designated users. do not set too low.
                                     This number can *not* be increased during runtime of server.
                                     Theoretically maximum value: 65534. minimum is >= 9
+                                    A higher value is taken as the maximum.
                                     Increase default value big enough to your needs, example two times as actually
                                     users, but do not exaggerate.
       Debug = 1                -    Debug level, default: 1 --> only minor information about login/ logout of
@@ -2245,6 +2247,8 @@ does not require disabling Landlock.
  aInfo[15]  - count successfully of transactions
  aInfo[16]  - 0 [ current memory used ] -- moved into LETO_MGSYSINFO()
  aInfo[17]  - 0 [ max memory used ] -- moved into LETO_MGSYSINFO()
+ aInfo[23]  - Users_Max the server runs with ( missing with older servers )
+ aInfo[24]  - Tables_Max the server runs with ( missing with older servers )
 
       LETO_MGGETUSERS( [nTable] )                              ==> aInfo[x,5]
  Function returns two-dimensional array, each row is info about user:

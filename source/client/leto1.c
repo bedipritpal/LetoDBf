@@ -171,6 +171,52 @@ static _HB_INLINE_ HB_BOOL leto_ConnLost( LETOCONNECTION * pConnection )
    return pConnection && pConnection->fMustResync && pConnection->iError == 1000;
 }
 
+static const char * leto_ConnectResText( int iResult )
+{
+   const char * szResult;
+
+   switch( iResult )
+   {
+      case LETO_ERR_CONNECT:
+         szResult = "connection error";
+         break;
+      case LETO_ERR_LOGIN:
+         szResult = "login failed";
+         break;
+      case LETO_ERR_ACCESS:
+         szResult = "access error";
+         break;
+      case LETO_ERR_RECV:
+         szResult = "receive error";
+         break;
+      case LETO_ERR_SEND:
+         szResult = "send error";
+         break;
+      case LETO_ERR_MANY_CONN:
+         szResult = "too many connection";
+         break;
+      case LETO_ERR_SOCKET:
+         szResult = "socket error";
+         break;
+      case LETO_ERR_PROTO:
+         szResult = "protocol error";
+         break;
+      case LETO_ERR_LOCKED:
+         szResult = "server locked";
+         break;
+      case LETO_ERR_RESTORE:
+         szResult = "restoring WA failed";
+         break;
+      case 0:
+         szResult = "connection ok";
+         break;
+      default:
+         szResult = "unknown error";  /* ;-) */
+         break;
+   }
+   return szResult;
+}
+
 static HB_ERRCODE commonError( LETOAREAP pArea, HB_ERRCODE uiGenCode, HB_ERRCODE uiSubCode,
                                HB_USHORT uiOsCode, const char * szFileName, HB_USHORT uiFlags,
                                const char * szOperation )
@@ -2981,7 +3027,10 @@ static LETOCONNECTION * leto_OpenConnection( LETOAREAP pArea, LPDBOPENINFO pOpen
 
    if( ! pConnection )
    {
-      commonError( pArea, EG_OPEN, ( fCreate ? 1 : 101 ), 0, *szFile ? szFile : "? FILE ?", 0, "CONNECTION ERROR" );
+      char szOperation[ 64 ];
+
+      hb_snprintf( szOperation, sizeof( szOperation ), "CONNECTION ERROR: %s", leto_ConnectResText( LetoGetConnectRes() ) );
+      commonError( pArea, EG_OPEN, ( fCreate ? 1 : 101 ), 0, *szFile ? szFile : "? FILE ?", 0, szOperation );
       return NULL;
    }
 
@@ -11538,47 +11587,7 @@ static void LETO_CONNECT_ERR_impl( void )
       hb_retni( iResult );
    else
    {
-      const char * szResult;
-      switch( iResult )
-      {
-         case LETO_ERR_CONNECT:
-            szResult = "connection error";
-            break;
-         case LETO_ERR_LOGIN:
-            szResult = "login failed";
-            break;
-         case LETO_ERR_ACCESS:
-            szResult = "access error";
-            break;
-         case LETO_ERR_RECV:
-            szResult = "receive error";
-            break;
-         case LETO_ERR_SEND:
-            szResult = "send error";
-            break;
-         case LETO_ERR_MANY_CONN:
-            szResult = "too many connection";
-            break;
-         case LETO_ERR_SOCKET:
-            szResult = "socket error";
-            break;
-         case LETO_ERR_PROTO:
-            szResult = "protocol error";
-            break;
-         case LETO_ERR_LOCKED:
-            szResult = "server locked";
-            break;
-         case LETO_ERR_RESTORE:
-            szResult = "restoring WA failed";
-            break;
-         case 0:
-            szResult = "connection ok";
-            break;
-         default:
-            szResult = "unknown error";  /* ;-) */
-            break;
-      }
-      hb_retc( szResult );
+      hb_retc( leto_ConnectResText( iResult ) );
    }
 }
 
