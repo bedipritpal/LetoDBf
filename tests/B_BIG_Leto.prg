@@ -24,7 +24,7 @@
 //  B_BIG_Leto RESET            empties the test folder
 //
 //  Environment ( all optional ):
-//     B_BIG_SERVER    //127.0.0.1:2812/   address of the LetoDBf server
+//     B_BIG_SERVER    //127.0.0.1:3812/   address of the LetoDBf server
 //     B_BIG_DIR       TestFolder          below DataPath of the server
 //     B_BIG_THREADS   10                  threads per instance
 //     B_BIG_RECS      10                  records per thread
@@ -105,12 +105,12 @@ FUNCTION Main( cMode, cInst, cThreads )
 
    IF s_lLeto
       // An append waits at the server for its turn, longer than the default 120 s in a big storm
-      IF leto_Connect( EnvStr( "B_BIG_SERVER", "//127.0.0.1:2812/" ),,, s_nWait * 1000 ) < 0
+      IF leto_Connect( ServerAddr(),,, s_nWait * 1000 ) < 0
          IF Empty( cMode )                        // a window must not vanish without a word
-            Alert( "No connection to the server: " + leto_Connect_Err( .T. ) + ;
+            Alert( "No connection to " + ServerAddr() + " : " + leto_Connect_Err( .T. ) + ;
                    iif( leto_Connect_Err() == 6, ";Users_Max in letodb.ini of the server is too low", "" ) )
          ELSE
-            ? "No connection:", leto_Connect_Err( .T. )
+            ? "No connection to", ServerAddr(), ":", leto_Connect_Err( .T. )
          ENDIF
          ErrorLevel( EXIT_NO_SERVER )
          RETURN NIL
@@ -205,7 +205,7 @@ STATIC FUNCTION RunStorm( nInstances )
 
    ? RddName() + ":", hb_ntos( nInstances ), "instances *", hb_ntos( s_nThreads ), "threads *", ;
      hb_ntos( s_nRecs ), "records =", hb_ntos( nInstances * s_nThreads * s_nRecs )
-   ? ServerLimits()
+   ? StrTran( ServerLimits(), ";", "  " )
    IF ! ResetFolder() .OR. ! PrepareTables()
       ? "Could not empty the folder, is an instance still running ?"
       RETURN EXIT_FAILED
@@ -761,6 +761,11 @@ STATIC FUNCTION CheckAll( nStarted )
    RETURN { Empty( aBad ), aLines }
 
 
+// 3812 is the port of the author's server, the LetoDBf default is 2812
+STATIC FUNCTION ServerAddr()
+   RETURN EnvStr( "B_BIG_SERVER", "//127.0.0.1:3812/" )
+
+
 // Kits of both sides and what letodb.ini of the running server allows
 STATIC FUNCTION ServerLimits()
    LOCAL aInfo, cText
@@ -768,7 +773,7 @@ STATIC FUNCTION ServerLimits()
    IF ! s_lLeto
       RETURN "DBFCDX, no server"
    ENDIF
-   cText := "Kit client " + LETOF_CLIENTKIT() + ", server " + LETOF_SERVERKIT()
+   cText := ServerAddr() + ";Kit client " + LETOF_CLIENTKIT() + ", server " + LETOF_SERVERKIT()
    aInfo := leto_MgGetInfo()
    IF HB_ISARRAY( aInfo ) .AND. Len( aInfo ) >= 24
       cText += ", Users_Max " + aInfo[ 23 ] + ", Tables_Max " + aInfo[ 24 ]
@@ -789,7 +794,7 @@ STATIC PROCEDURE BadIf( aBad, nCount, cText )
 
 
 STATIC FUNCTION ShowLines( aCheck )
-   AEval( aCheck[ 2 ], {| c | QOut( c ) } )
+   AEval( aCheck[ 2 ], {| c | QOut( StrTran( c, ";", "  " ) ) } )
    RETURN aCheck[ 1 ]
 
 

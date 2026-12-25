@@ -3,6 +3,11 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-25 13:39 UTC  Pritpal Bedi
+  * tests/B_BIG_Leto.prg
+  * tests/run_leto.bat
+    * default port 3812; the address is shown by F7 and if it fails to connect
+
 2026-12-25 13:26 UTC  Pritpal Bedi
   * source/server/leto_2.c
     ! with Users_Max connections in use the server took a further one and never

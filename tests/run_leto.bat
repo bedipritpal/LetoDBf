@@ -9,7 +9,7 @@ if "%~2"=="" (
     exit /b 1
 )
 
-:set "B_BIG_SERVER=//127.0.0.1:2812/"
+set "B_BIG_SERVER=//127.0.0.1:3812/"
 :set "LETO_SHARED_POOL=1"
 :set "B_BIG_THREADS=10"
 :set "B_BIG_APPEND_ONLY=1"
