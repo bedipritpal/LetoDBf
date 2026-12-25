@@ -3,6 +3,25 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-25 06:01 UTC  Pritpal Bedi
+  * include/letocl.h
+  * source/client/letocl.c
+  * source/client/letomgmn.c
+  * source/common/blowfish.c
+  * Readme.txt
+  + tests/test_mt_login.prg
+    + a thread without LETO_CONNECT() also gets its connection if the
+      application logged in with user and password: with the same login.
+      More general: a connection opened without user and password takes those
+      of the application's connection to the same server, if there is one.
+      The client keeps them in memory while the connection is open, the
+      password masked, and overwrites them at the end. LETO_USERPASSWD() for
+      this user changes them.
+    ! a thread with connections to two servers: the login at the second one
+      failed with "wrong password", as the key of the first was used. Same for
+      other data encrypted for a connection ( LETO_USERADD(), .. ).
+    + test for logins in threads, needs a server with Pass_for_Login = 1.
+
 2026-12-25 02:40 UTC  Pritpal Bedi
   * include/letocl.h
   * source/client/letocl.c

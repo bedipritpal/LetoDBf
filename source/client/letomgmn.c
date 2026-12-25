@@ -2250,10 +2250,10 @@ static void LETO_USERDELETE_impl( void )
 static void LETO_USERPASSWD_impl( void );
 HB_FUNC( LETO_USERPASSWD )
 {
-   leto_mtxLockCurrent();
+   leto_mtxLock();
    LETO_USERPASSWD_impl();
    leto_TraceFn( "leto_userpasswd" );
-   leto_mtxUnlockArea();
+   leto_mtxUnlock();
 }
 static void LETO_USERPASSWD_impl( void )
 {
@@ -2289,7 +2289,11 @@ static void LETO_USERPASSWD_impl( void )
          hb_snprintf( szData, 128, "%c;upsw;%s;%s;", LETOCMD_admin, hb_parc( 1 ), szPass );
          if( leto_DataSendRecv( pConnection, szData, 0 ) )
          {
-            hb_retl( *( leto_firstchar( pConnection ) ) == '+' );
+            HB_BOOL fOk = *( leto_firstchar( pConnection ) ) == '+';
+
+            if( fOk )
+               leto_LoginChanged( pConnection, hb_parc( 1 ), hb_parc( 2 ) );
+            hb_retl( fOk );
             return;
          }
       }

@@ -1525,10 +1525,15 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
  A thread does not need to call LETO_CONNECT(). With its first request it gets its own
  connection to the server the application connected to first, with the same settings
- ( timeouts, buffer refresh, prefetch switches, codepage translation ). Not if that one was
- opened with user and password: these are not kept, then each thread has to call LETO_CONNECT().
- Not taken over are LETO_TOGGLEZIP() and LETO_SETPATH(). A connection is closed when its thread
+ ( timeouts, buffer refresh, prefetch switches, codepage translation ), and logged in as the same
+ user. Not taken over are LETO_TOGGLEZIP() and LETO_SETPATH(). A connection is closed when its thread
  ends, or by LETO_DISCONNECT() in this thread, which does not touch other threads.
+
+ For this the client keeps user name and password in memory as long as the connection is open.
+ They are only used for the same server, and only if a connection is opened without user and
+ password. A thread can connect as another user, if it calls LETO_CONNECT() with that user before
+ its first request. After LETO_USERPASSWD() for this user, new threads use the new password; if it
+ was changed by another application, new threads get no connection: error LETO/101 at USE.
 
  A table moved to another thread with hb_dbDetach() and hb_dbRequest() keeps its connection.
 

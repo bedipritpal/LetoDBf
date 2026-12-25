@@ -801,7 +801,7 @@ LETOCONNECTION * letoGetConnPool( HB_UINT uiConnection )
 #if defined( LETO_CONNECTION_LOCKING )
 /* The thread has no connection: open one as the process default. Only in a function
    which holds the exclusive gate, what is always the case without a connection.
-   Not for a default with login, as user and password are not kept. */
+   User and password are those of the default, see leto_LoginSource(). */
 static LETOCONNECTION * leto_ThreadConnect( LETOTHREADCONN * selected )
 {
    int *            state = ( int * ) hb_stackGetTSD( &s_letoDepth );
@@ -811,7 +811,7 @@ static LETOCONNECTION * leto_ThreadConnect( LETOTHREADCONN * selected )
    char             szAddr[ 96 ];
 
    if( selected->fNoConnect || ! state[ 0 ] || state[ 1 ] >= 0 ||
-       ! pDefault || ! pDefault->pAddr || pDefault->fLogin )
+       ! pDefault || ! pDefault->pAddr )
       return NULL;
 
    selected->fNoConnect = HB_TRUE;
@@ -4464,6 +4464,107 @@ static HB_BOOL leto_FirstConnection( LETOCONNECTION * pConnection )
    return HB_TRUE;
 }
 
+/* For a password: not left out by the compiler as memset() before hb_xfree() may be */
+static void leto_Wipe( char * pData, HB_SIZE nLen )
+{
+   volatile char * ptr = pData;
+
+   while( nLen-- )
+      *ptr++ = '\0';
+}
+
+/* Only that a password is not to read as text in the memory, it is no encryption */
+static void leto_LoginMask( LETOCONNECTION * pConnection, char * pDest, const char * pSrc, HB_USHORT uiLen )
+{
+   HB_USHORT ui;
+
+   for( ui = 0; ui < uiLen; ui++ )
+      pDest[ ui ] = ( char ) ( pSrc[ ui ] ^ pConnection->cDopcode[ ui % LETO_DOPCODE_LEN ] ^ ( 0xA5 + ui * 7 ) );
+}
+
+static void leto_LoginForget( LETOCONNECTION * pConnection )
+{
+   if( pConnection->pLoginPass )
+   {
+      leto_Wipe( pConnection->pLoginPass, pConnection->uiLoginPass );
+      hb_xfree( pConnection->pLoginPass );
+      pConnection->pLoginPass = NULL;
+   }
+   pConnection->uiLoginPass = 0;
+   if( pConnection->szLoginUser )
+   {
+      hb_xfree( pConnection->szLoginUser );
+      pConnection->szLoginUser = NULL;
+   }
+}
+
+/* Keep the login the server accepted, as long as the connection is open */
+static void leto_LoginKeep( LETOCONNECTION * pConnection, const char * szUser, const char * szPass )
+{
+#if defined( LETO_CONNECTION_LOCKING )
+   leto_LoginForget( pConnection );
+   if( szUser && *szUser )
+      pConnection->szLoginUser = leto_strdup( szUser );
+   if( szPass && *szPass )
+   {
+      pConnection->uiLoginPass = ( HB_USHORT ) HB_MIN( strlen( szPass ), 0xFFFF );
+      pConnection->pLoginPass = ( char * ) hb_xgrab( pConnection->uiLoginPass );
+      leto_LoginMask( pConnection, pConnection->pLoginPass, szPass, pConnection->uiLoginPass );
+   }
+#else
+   HB_SYMBOL_UNUSED( pConnection );
+   HB_SYMBOL_UNUSED( szUser );
+   HB_SYMBOL_UNUSED( szPass );
+#endif
+}
+
+#if defined( LETO_CONNECTION_LOCKING )
+static HB_BOOL leto_SameServer( LETOCONNECTION * pConnection, const char * szAddr, int iPort )
+{
+   return pConnection->pAddr && pConnection->iPort == iPort &&
+          ( ! strcmp( pConnection->pAddr, szAddr ) ||
+            ( pConnection->pAddrDNS && ! strcmp( pConnection->pAddrDNS, szAddr ) ) );
+}
+
+/* The connection to this server with the login of the application: the process
+   default, else the first one in the pool. NULL if there is none with a login. */
+static LETOCONNECTION * leto_LoginSource( const char * szAddr, int iPort )
+{
+   unsigned int ui;
+
+   if( s_pCurrentConn && leto_SameServer( s_pCurrentConn, szAddr, iPort ) )
+      return s_pCurrentConn->szLoginUser || s_pCurrentConn->pLoginPass ? s_pCurrentConn : NULL;
+   for( ui = 0; ui < s_uiConnCount; ui++ )
+   {
+      if( ( s_letoConnPool[ ui ].szLoginUser || s_letoConnPool[ ui ].pLoginPass ) &&
+          leto_SameServer( s_letoConnPool + ui, szAddr, iPort ) )
+         return s_letoConnPool + ui;
+   }
+   return NULL;
+}
+#endif
+
+/* The application changed the password of a user at the server of pConnection */
+void leto_LoginChanged( LETOCONNECTION * pConnection, const char * szUser, const char * szPass )
+{
+#if defined( LETO_CONNECTION_LOCKING )
+   unsigned int ui;
+
+   for( ui = 0; ui < s_uiConnCount; ui++ )
+   {
+      LETOCONNECTION * pOther = s_letoConnPool + ui;
+
+      if( pOther->szLoginUser && ! strcmp( pOther->szLoginUser, szUser ) &&
+          leto_SameServer( pOther, pConnection->pAddr, pConnection->iPort ) )
+         leto_LoginKeep( pOther, szUser, szPass );
+   }
+#else
+   HB_SYMBOL_UNUSED( pConnection );
+   HB_SYMBOL_UNUSED( szUser );
+   HB_SYMBOL_UNUSED( szPass );
+#endif
+}
+
 void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
 {
    HB_SOCKET        hSocket;
@@ -4954,6 +5055,9 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
    }
    else
       pConnection->iConnectRes = LETO_ERR_SOCKET;
+
+   if( ! pConnection->iConnectRes )
+      leto_LoginKeep( pConnection, szUser, szPass );
 }
 
 LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
@@ -4963,6 +5067,28 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
 #endif
    LETOCONNECTION * pConnection;
    unsigned int     ui, uiLast = 0;
+#if defined( LETO_CONNECTION_LOCKING )
+   LETOCONNECTION * pSource = NULL;
+   char *           szLoginUser = NULL;
+   char *           szLoginPass = NULL;
+   HB_USHORT        uiLoginPass = 0;
+
+   /* without a login use the one of the application, if it has one at this server */
+   if( ! ( szUser && *szUser ) && ! ( szPass && *szPass ) && ! s_fSharedPool )
+      pSource = leto_LoginSource( szAddr, iPort );
+   if( pSource )
+   {
+      if( pSource->szLoginUser )
+         szUser = szLoginUser = leto_strdup( pSource->szLoginUser );
+      if( pSource->pLoginPass )
+      {
+         uiLoginPass = pSource->uiLoginPass;
+         szLoginPass = ( char * ) hb_xgrabz( uiLoginPass + 1 );
+         leto_LoginMask( pSource, szLoginPass, pSource->pLoginPass, uiLoginPass );
+         szPass = szLoginPass;
+      }
+   }
+#endif
 
 #ifdef LETO_POOL_TSD
 
@@ -4995,7 +5121,18 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
    if( ui == s_uiConnCount )
    {
       if( ui >= LETO_POOL_CAPACITY )
+      {
+#if defined( LETO_CONNECTION_LOCKING )
+         if( szLoginUser )
+            hb_xfree( szLoginUser );
+         if( szLoginPass )
+         {
+            leto_Wipe( szLoginPass, uiLoginPass );
+            hb_xfree( szLoginPass );
+         }
+#endif
          return NULL;
+      }
       if( s_pCurrentConn )
          uiLast = s_pCurrentConn->iConnection + 1;
       s_uiConnCount++;
@@ -5023,9 +5160,17 @@ LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char *
       iTimeOut = LETO_DEFAULT_TIMEOUT;  /* two minutes */
    }
    pConnection->iConnection = ui;
-   pConnection->fLogin = ( szUser && *szUser ) || ( szPass && *szPass );
    pConnection->fZombieCheck = fZombieCheck;
    LetoConnectionOpen( pConnection, szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck );
+#if defined( LETO_CONNECTION_LOCKING )
+   if( szLoginUser )
+      hb_xfree( szLoginUser );
+   if( szLoginPass )
+   {
+      leto_Wipe( szLoginPass, uiLoginPass );
+      hb_xfree( szLoginPass );
+   }
+#endif
 
    if( pConnection->iConnectRes )
    {
@@ -5179,6 +5324,7 @@ void LetoConnectionClose( LETOCONNECTION * pConnection )
    }
    leto_BagForget( pConnection );
    leto_UseFree( pConnection );
+   leto_LoginForget( pConnection );
 
    if( pConnection->pCdpTable )
    {

@@ -409,7 +409,9 @@ typedef struct _LETOCONNECTION_
    HB_USHORT         uiUseArea;            /* workarea and alias it got at the server */
    char              szUseAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
    void *            pOwner;               /* thread it belongs to, NULL if shared by all threads */
-   HB_BOOL           fLogin;               /* opened with user or password */
+   char *            szLoginUser;          /* login for the connections of other threads, */
+   char *            pLoginPass;           /* the password masked, see leto_LoginKeep() */
+   HB_USHORT         uiLoginPass;          /* its length */
    HB_BOOL           fZombieCheck;         /* the auxiliary thread was asked for */
 } LETOCONNECTION;                          /* 408 */
 
@@ -426,6 +428,7 @@ extern HB_EXPORT HB_ERRCODE leto_mtxUnlockArea( void );
 extern HB_EXPORT HB_BOOL leto_mtxHasDelayedError( void );
 extern HB_EXPORT HB_BOOL leto_ConnectionMine( LETOCONNECTION * pConnection );
 extern HB_EXPORT LETOCONNECTION * leto_ConnectionProcess( void );
+extern void leto_LoginChanged( LETOCONNECTION * pConnection, const char * szUser, const char * szPass );
 extern HB_EXPORT HB_BOOL leto_AreaRegUsed( LETOCONNECTION * pConn );
 extern HB_EXPORT void letof_vfRegister( void );  /* LETOF_VF*() file driver for "letof:" names */
 extern HB_EXPORT void leto_TraceFn( const char * szName );  /* opt-in call log, env LETO_TRACE=<file> */

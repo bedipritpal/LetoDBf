@@ -59,6 +59,7 @@ typedef struct
    HB_BOOL     fInitLocal;
    HB_BLOWFISH keyglobal;
    HB_BLOWFISH keylocal;
+   char        szKeyLocal[ 64 ];         /* what keylocal is made of, empty if longer */
 } LETO_BLOW2;
 
 
@@ -104,6 +105,20 @@ typedef struct
 #endif
 
 
+/* each connection has its key, and a thread can work with more than one connection */
+static void leto_keyLocal( LETO_BLOW2 * pBlow, const char * szKey )
+{
+   if( szKey && ( ! pBlow->fInitLocal || strcmp( pBlow->szKeyLocal, szKey ) ) )
+   {
+      hb_blowfishInit( &pBlow->keylocal, szKey, strlen( szKey ) );
+      if( strlen( szKey ) < sizeof( pBlow->szKeyLocal ) )
+         strcpy( pBlow->szKeyLocal, szKey );
+      else
+         pBlow->szKeyLocal[ 0 ] = '\0';
+      pBlow->fInitLocal = HB_TRUE;
+   }
+}
+
 /* pSrc and pDest can be the same, but pDest must be long enough for padded bytes ( max + 8 ) */
 void leto_encrypt( const char * pSrc, HB_U32 ulLen, char * pDest, HB_ULONG * pLen, const char * szKey, HB_BOOL fGlobal )
 {
@@ -128,11 +143,7 @@ void leto_encrypt( const char * pSrc, HB_U32 ulLen, char * pDest, HB_ULONG * pLe
    }
    else
    {
-      if( ! s_bf2->fInitLocal && szKey )
-      {
-         hb_blowfishInit( &s_bf2->keylocal, szKey, strlen( szKey ) );
-         s_bf2->fInitLocal = HB_TRUE;
-      }
+      leto_keyLocal( s_bf2, szKey );
       if( s_bf2->fInitLocal )
          s_bf = ( const HB_BLOWFISH * ) &s_bf2->keylocal;
       else
@@ -208,11 +219,7 @@ void leto_decrypt( const char * pSrc, const HB_SIZE nSize, char * pszData, HB_UL
    }
    else
    {
-      if( ! s_bf2->fInitLocal && szKey )
-      {
-         hb_blowfishInit( &s_bf2->keylocal, szKey, strlen( szKey ) );
-         s_bf2->fInitLocal = HB_TRUE;
-      }
+      leto_keyLocal( s_bf2, szKey );
       if( s_bf2->fInitLocal )
          s_bf = ( const HB_BLOWFISH * ) &s_bf2->keylocal;
       else
@@ -268,6 +275,7 @@ void leto_cryptReset( HB_BOOL fGlobal )
    else if( ! fGlobal && s_bf2->fInitLocal )
    {
       memset( &s_bf2->keylocal, 0, sizeof( HB_BLOWFISH ) );
+      memset( s_bf2->szKeyLocal, 0, sizeof( s_bf2->szKeyLocal ) );
       s_bf2->fInitLocal = HB_FALSE;
    }
 }
