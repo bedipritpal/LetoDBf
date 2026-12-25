@@ -29,6 +29,7 @@
 //     B_BIG_THREADS   10                  threads per instance
 //     B_BIG_RECS      10                  records per thread
 //     B_BIG_JSON      1                   updates of Shared.json per thread, 0 = none
+//     B_BIG_APPEND_ONLY  1                as SPEED, for instances started by hand or .bat
 //     B_BIG_WAIT      600                 seconds to wait for a lock, a gate
 //     USE_RDD         1                   1 = LETO, 2 = DBFCDX ( local folder )
 //
@@ -94,7 +95,7 @@ FUNCTION Main( cMode, cInst, cThreads )
    s_hMutex   := hb_mutexCreate()
    s_hSnooze  := hb_mutexCreate()
 
-   IF cMode == "SPEED" .OR. ( cMode == "WORK" .AND. hb_defaultValue( cInst, "" ) == "SPEED" )
+   IF cMode == "SPEED" .OR. GetEnv( "B_BIG_APPEND_ONLY" ) == "1" .OR. ( cMode == "WORK" .AND. hb_defaultValue( cInst, "" ) == "SPEED" )
       s_lCount := .F.
       s_nJson  := 0
    ENDIF

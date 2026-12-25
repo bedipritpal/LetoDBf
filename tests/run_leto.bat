@@ -12,6 +12,7 @@ if "%~2"=="" (
 :set "B_BIG_SERVER=//127.0.0.1:2812/"
 :set "LETO_SHARED_POOL=1"
 :set "B_BIG_THREADS=10"
+:set "B_BIG_APPEND_ONLY=1"
 :set "USE_RDD=2"
 
 if /i not "%~3"=="RESET" goto launch
