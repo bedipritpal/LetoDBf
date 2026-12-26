@@ -3,6 +3,24 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-26 04:20 UTC  Pritpal Bedi
+  * source/server/letofunc.c
+    ! leto_CloseUS() wrote the log entry of a disconnect with the spinlock of
+      the user list held. While letodbf.log is slow, as on Windows with a virus
+      scanner, all other connections ran in circles for that lock: high CPU
+      load, and new connections waited for many seconds. Now after the lock.
+    * mutex of the log files is no longer a spinlock
+    % Windows: letodbf.log stays open, not opened and closed for each line.
+      It can be read and copied, but not deleted while the server runs.
+  * source/server/leto_2.c
+    ! Windows: thread3(), that serves the second socket of all clients, ended
+      for ever after one error of select(), and did so if a client was slow to
+      send there. The server log now tells the error number.
+  * include/letocl.h
+  * source/client/letocl.c
+    * wait up to 30 s for the first answer of the server, was 6 s; a timeout set
+      by the application may be up to 2 minutes there, was limited to 12 s.
+
 2026-12-25 13:39 UTC  Pritpal Bedi
   * tests/B_BIG_Leto.prg
   * tests/run_leto.bat

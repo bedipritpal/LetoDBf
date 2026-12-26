@@ -1755,7 +1755,7 @@ static void leto_RecvFirst( LETOCONNECTION * pConnection, const char * szPass )
       iTimeOut = LETO_INITIAL_TIMEOUT;
    else
       iTimeOut = HB_MAX( 100, pConnection->iTimeOut );
-   iTimeOut = HB_MIN( LETO_DEFAULT_TIMEOUT / 10, iTimeOut );
+   iTimeOut = HB_MIN( LETO_DEFAULT_TIMEOUT, iTimeOut );
 
    #if defined( LETO_TLS )
    if( pConnection->pTls )

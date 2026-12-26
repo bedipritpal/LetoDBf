@@ -204,16 +204,10 @@ static char      s_szServerLog[ HB_PATH_MAX ] = { 0 };
 static PHB_ITEM  s_pTransAppRecNo = NULL;
 
 
-/* LOG files quick mutex -- also used by s_pDB */
-#if defined( HB_SPINLOCK_INIT ) && ! defined( HB_HELGRIND_FRIENDLY )
-   static HB_SPINLOCK_T s_fileMtx = HB_SPINLOCK_INIT;
-   #define HB_GC_LOCKF()    HB_SPINLOCK_ACQUIRE( &s_fileMtx )
-   #define HB_GC_UNLOCKF()  HB_SPINLOCK_RELEASE( &s_fileMtx )
-#else
-   static HB_CRITICAL_NEW( s_fileMtx );
-   #define HB_GC_LOCKF()    hb_threadEnterCriticalSection( &s_fileMtx )
-   #define HB_GC_UNLOCKF()  hb_threadLeaveCriticalSection( &s_fileMtx )
-#endif
+/* LOG files mutex -- also used by s_pDB, no spinlock as writing into a file may last longer */
+static HB_CRITICAL_NEW( s_fileMtx );
+#define HB_GC_LOCKF()       hb_threadEnterCriticalSectionGC( &s_fileMtx )
+#define HB_GC_UNLOCKF()     hb_threadLeaveCriticalSection( &s_fileMtx )
 
 /* DATA LOG protocol only */
 #if defined( HB_SPINLOCK_INIT ) && ! defined( HB_HELGRIND_FRIENDLY )
@@ -561,6 +555,9 @@ static __thread HB_FHANDLE s_hConfinedLog = FS_ERROR;
 static __thread HB_FHANDLE s_hConfinedUserLog = FS_ERROR;
 #endif
 
+#if defined( HB_OS_WIN )
+static HB_FHANDLE s_hServerLog = FS_ERROR;
+#endif
 static HB_BOOL s_bLogStarted = HB_FALSE;  /* blank line before the first letodbf.log entry of a server start */
 
 void leto_writelog( const char * sFile, int n, const char * s, ... )
@@ -595,7 +592,17 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
 #if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
    handle = s_iConfinedThread ? s_hConfinedLog : hb_fsOpen( sFileDef, FO_WRITE | FO_EXCLUSIVE | FO_CREAT );
 #else
-   handle = hb_fsOpen( sFileDef, FO_WRITE | FO_EXCLUSIVE | FO_CREAT );
+#if defined( HB_OS_WIN )
+   /* letodbf.log stays open: with a virus scanner it costs up to 20 ms to open and close it for each line */
+   if( ! sFile )
+   {
+      if( s_hServerLog == FS_ERROR )
+         s_hServerLog = hb_fsOpen( sFileDef, FO_WRITE | FO_DENYNONE | FO_CREAT );
+      handle = s_hServerLog;
+   }
+   else
+#endif
+      handle = hb_fsOpen( sFileDef, FO_WRITE | FO_EXCLUSIVE | FO_CREAT );
 #endif
    if( handle != FS_ERROR )  /* ToDo: how else to inform, quit */
    {
@@ -637,7 +644,11 @@ void leto_writelog( const char * sFile, int n, const char * s, ... )
 #else
       hb_fsWrite( handle, "\r\n", 2 );
 #endif
+#if defined( HB_OS_WIN )
+      if( handle != s_hServerLog )
+#else
       if( ! leto_ConfinedThread() )
+#endif
          hb_fsClose( handle );
    }
 
@@ -4760,6 +4771,8 @@ static void leto_VfCloseAll( PUSERSTRU pUStru );
 
 void leto_CloseUS( PUSERSTRU pUStru )
 {
+   char szInfo[ 512 ] = "";
+
    hb_threadEnterCriticalSection( &pUStru->pMutex );
 #if defined( LETO_SQLITE )
    leto_SqltDisconnect( pUStru );
@@ -4836,7 +4849,7 @@ void leto_CloseUS( PUSERSTRU pUStru )
    {
       const char * szNull = "(null)";
 
-      leto_writelog( NULL, -1, "INFO: disconnect %s:%d %s users=(%d : %d : %d), tables=(%d : %d)",
+      hb_snprintf( szInfo, sizeof( szInfo ), "INFO: disconnect %s:%d %s users=(%d : %d : %d), tables=(%d : %d)",
                      ( pUStru->szAddr    ? ( char * ) pUStru->szAddr    : szNull ),
                      ( pUStru->iPort     ? ( int ) pUStru->iPort     : 0 ),
                      ( *( pUStru->szExename ) ? ( char * ) pUStru->szExename : szNull ),
@@ -4903,6 +4916,10 @@ void leto_CloseUS( PUSERSTRU pUStru )
    }
 
    HB_GC_UNLOCKU();
+
+   /* not before: the log file can be slow, and meanwhile all others would spin for that lock */
+   if( *szInfo )
+      leto_writelog( NULL, 0, szInfo );
 
    pUStru->bGCCollect = HB_TRUE;  /* indicate a still existing mutex */
    hb_threadLeaveCriticalSection( &pUStru->pMutex );

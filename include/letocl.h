@@ -84,7 +84,7 @@
 
 #define leto_firstchar( pConnection )  pConnection->szBuffer + 1
 #define LETO_DEFAULT_TIMEOUT           120000  /* two minutes */
-#define LETO_INITIAL_TIMEOUT             6000
+#define LETO_INITIAL_TIMEOUT             30000  /* first answer of the server, it may be busy with others */
 #define LETO_ERRSOCK_TIMEOUT             3000  /* connect + ACK of the optional error socket */
 
 #ifndef LETO_DOPCODE_LEN

@@ -1555,15 +1555,30 @@ static HB_THREAD_STARTFUNC( thread3 )
          iChange = iPipeIn = hb_fsPipeIsData( s_paSocks[ 0 ], 1, -1 );
       else
       {
-         int iRound = 0;
+         const fd_set allfds = readfds;
+         int          iRound = 0;
+
          iChange = 0;
          while( iChange == 0 && iRound++ < 150 )
          {
             MicroWait.tv_sec = 0;
             MicroWait.tv_usec = 20000;  /* 20 ms */
+            readfds = allfds;  /* select() has emptied it, and fails for an empty one */
             iChange = select( nfds + 1, &readfds, NULL, NULL, &MicroWait );
-            if( iChange >= 0 )
-               iChange += ( iPipeIn = hb_fsPipeIsData( s_paSocks[ 0 ], 1, 0 ) );
+            if( iChange == SOCKET_ERROR )
+            {
+               /* give up these sockets as after a timeout, but not the thread: all later clients need it */
+               leto_writelog( NULL, -1, "ERROR thread3() select() error: %d", ( int ) LETO_SOCK_GETERROR() );
+               FD_ZERO( &readfds );
+               iPipeIn = 0;
+               iChange = 0;
+               break;
+            }
+            iPipeIn = hb_fsPipeIsData( s_paSocks[ 0 ], 1, 0 );
+            if( iPipeIn < 0 )
+               iChange = -1;
+            else
+               iChange += iPipeIn;
          }
       }
    #else
@@ -1582,7 +1597,7 @@ static HB_THREAD_STARTFUNC( thread3 )
             continue;
          else
          {
-            leto_writelog( NULL, 0, "DEBUG thread3() select() pipe: %d error", hThreadPipe[ 0 ] );
+            leto_writelog( NULL, -1, "ERROR thread3() select() pipe: %d error", ( int ) hThreadPipe[ 0 ] );
             break;
          }
       }
