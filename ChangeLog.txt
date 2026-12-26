@@ -3,6 +3,11 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-26 05:20 UTC  Pritpal Bedi
+  * tests/B_BIG_Leto.prg
+    % a window which is ready looks for a key 8 times a second, not 50 times:
+      400 of them took the CPU time of the instances which still write
+
 2026-12-26 04:20 UTC  Pritpal Bedi
   * source/server/letofunc.c
     ! leto_CloseUS() wrote the log entry of a disconnect with the spinlock of

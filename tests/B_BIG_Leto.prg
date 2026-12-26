@@ -189,6 +189,9 @@ STATIC FUNCTION Interactive()
    SetKey( K_F9, {|| dbSeek( iif( ordNumber() == 3, Ask( 1, "99999" ), Trim( Ask( Space( 10 ), "@!K" ) ) ) ) } )
    SetKey( K_F7, {|| ShowAlert( CheckAll() ) } )
    dbGoTop()
+   // Browse() alone looks for a key 50 times a second: hundreds of ready windows
+   // would take the CPU from those which still write. So about 8 times now.
+   hb_idleAdd( {|| Snooze( 0.1 ) } )
    Browse( 1, 0, MaxRow(), MaxCol() )
    RETURN nRet
 
