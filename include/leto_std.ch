@@ -146,12 +146,15 @@
  * using leto_VarIncr() as private var type '3' ( LETO_VCREAT | LETO_VOWN ), plus connection specific var group "my" [ -> 'my_xxx' ]
  * codeblock arguments are passed as array with first item the Harbour CB for non LETO WA, second item is the Leto literal expression */
 
+/* Keep aggregate scratch variables distinct between threads sharing a connection. */
+#define LETO_AGGKEY( c ) ( (c) + "_" + hb_ntos( hb_threadID() ) )
+
 #command COUNT [TO <v>] [FOR <for>] [WHILE <while>] [NEXT <next>] ;
                [RECORD <rec>] [<rest:REST>] [ALL] [<descend:DESC,DESCENDING>] => ;
-         <v> := 0; leto_dbEval( { {|| <v> := <v> + 1 }, "{|| Leto_VarIncr( 'My', '"+#<v>+"', 3 )}" },;
+         <v> := 0; leto_dbEval( { {|| <v> := <v> + 1 }, "{|| Leto_VarIncr( 'My', '"+LETO_AGGKEY( #<v> )+"', 3 )}" },;
                       { <{for}>, <"for"> }, { <{while}>, <"while"> }, <next>, <rec>, <.rest.>, .F., .F., <.descend.>, .F. );;
-         [ <v> := Leto_VarGetSave( "My", #<v> , <v> )];;
-         Leto_VarDel( "My", #<v> )
+         [ <v> := Leto_VarGetSave( "My", LETO_AGGKEY( #<v> ) , <v> )];;
+         Leto_VarDel( "My", LETO_AGGKEY( #<v> ) )
 
 
 #command SUM [ <x1>[, <xN>]  TO  <v1> [, <vN>]] [ON <result>] ;
@@ -159,27 +162,27 @@
              [RECORD <rec>] [<rest:REST>] [ALL] [<descend:DESC,DESCENDING>] => ;
          <v1> :=[ <vN> :=] 0 ;;
          Leto_dbEval( { {|| <v1> := <v1> + <x1>[, <vN> := <vN> + <xN>] },;
-                        "{|| Leto_VarIncr( 'My', '"+#<v1>+"', 3, "+<"x1">+" )"[+", Leto_VarIncr( 'My', '"+#<vN>+"', 3, "+<"xN">+" )"][+", "+<"result">]+" }" },;
+                        "{|| Leto_VarIncr( 'My', '"+LETO_AGGKEY( #<v1> )+"', 3, "+<"x1">+" )"[+", Leto_VarIncr( 'My', '"+LETO_AGGKEY( #<vN> )+"', 3, "+<"xN">+" )"][+", "+<"result">]+" }" },;
                       { <{for}>, <"for"> }, { <{while}>, <"while"> }, <next>, <rec>, <.rest.>, .F., .F., <.descend.>, .F. );;
-         <v1> := Leto_VarGetSave( "My", #<v1> , <v1> );;
-         [ <vN> := Leto_VarGetSave( "My", #<vN>, <vN> ) ; ];
-         Leto_VarDel( "My", #<v1> );;
-         [ Leto_VarDel( "My", #<vN> ) ]
+         <v1> := Leto_VarGetSave( "My", LETO_AGGKEY( #<v1> ) , <v1> );;
+         [ <vN> := Leto_VarGetSave( "My", LETO_AGGKEY( #<vN> ), <vN> ) ; ];
+         Leto_VarDel( "My", LETO_AGGKEY( #<v1> ) );;
+         [ Leto_VarDel( "My", LETO_AGGKEY( #<vN> ) ) ]
 
 #command AVERAGE [ <x1> [, <xN>]  TO  <v1>[, <vN>]] [ON <result>] ;
                  [FOR <for>] [WHILE <while>] [NEXT <next>] ;
                  [RECORD <rec>] [<rest:REST>] [ALL] [<descend:DESC,DESCENDING>] => ;
          __Avg := <v1> :=[ <vN> :=] 0;;
          Leto_dbEval( { {|| __Avg := __Avg + 1, <v1> := <v1> + <x1>[, <vN> := <vN> + <xN>] },;
-                        "{|z| Leto_VarIncr( 'My','__AVG', 3, 1 ), Leto_VarIncr( 'My', '"+#<v1>+"', 3, "+<"x1">+" )";
-                           [+", Leto_VarIncr( 'My', '"+#<vN>+"', 3, "+<"xN">+" )"][+", "+<"result">]+" }" },;
+                        "{|z| Leto_VarIncr( 'My','" + LETO_AGGKEY( "__AVG" ) + "', 3, 1 ), Leto_VarIncr( 'My', '"+LETO_AGGKEY( #<v1> )+"', 3, "+<"x1">+" )";
+                           [+", Leto_VarIncr( 'My', '"+LETO_AGGKEY( #<vN> )+"', 3, "+<"xN">+" )"][+", "+<"result">]+" }" },;
                       { <{for}>, <"for"> }, { <{while}>, <"while"> }, <next>, <rec>, <.rest.>, .F., .F., <.descend.>, .F. );;
-         __Avg := Leto_VarGetSave( "My", "__AVG", __AVG );;
-         <v1> := Leto_VarGetSave( "My",#<v1>, <v1> );;
-            [ <vN> := Leto_VarGetSave( "My",#<vN>, <vN> ); ];
-         Leto_VarDel( "My", #<v1> );;
-            [ Leto_VarDel( "My", #<vN> ); ];
-         Leto_VarDel( "My", '__AVG' );;
+         __Avg := Leto_VarGetSave( "My", LETO_AGGKEY( "__AVG" ), __Avg );;
+         <v1> := Leto_VarGetSave( "My",LETO_AGGKEY( #<v1> ), <v1> );;
+            [ <vN> := Leto_VarGetSave( "My",LETO_AGGKEY( #<vN> ), <vN> ); ];
+         Leto_VarDel( "My", LETO_AGGKEY( #<v1> ) );;
+            [ Leto_VarDel( "My", LETO_AGGKEY( #<vN> ) ); ];
+         Leto_VarDel( "My", LETO_AGGKEY( "__AVG" ) );;
          <v1> := <v1> / __Avg[ ; <vN> := <vN> / __Avg];;
 
 #if 1

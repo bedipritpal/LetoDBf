@@ -9,6 +9,10 @@ libs=${_HB_DYNPREF}rddleto${_HB_DYNSUFF}
 {unix}libs=ssl crypto
 {win&allmingw}libs=ssl crypto
 {win&clang}libs=ssl crypto
+{win&zig}libs=ssl crypto
+{win&zig&LETO_OPENSSL_ROOT}libpaths=${LETO_OPENSSL_ROOT}/lib
+{win&zig&!LETO_OPENSSL_ROOT&HB_WITH_OPENSSL}libpaths=${HB_WITH_OPENSSL}/../lib
+{win&zig&!LETO_OPENSSL_ROOT&!HB_WITH_OPENSSL}libpaths=C:/msys64/clang64/lib
 {win&allmsvc}libs=libssl libcrypto
 {allwin}libs=crypt32 bcrypt
 

@@ -4317,6 +4317,7 @@ static HB_ERRCODE letoEval( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
    if( fValid && fProved )
    {
       PHB_ITEM pResult, pLast;
+      HB_BYTE * pSavedRecord = pRLocks ? ( HB_BYTE * ) hb_xgrab( pArea->pTable->uiRecordLen ) : NULL;
       HB_SIZE  nLen = 0;
       HB_BOOL  fAsArr, fEof;
 
@@ -4364,7 +4365,19 @@ static HB_ERRCODE letoEval( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
             else
                pLast = pSaveValResult;
 
+            HB_ULONG ulSavedRecNo = 0;
+            if( pSavedRecord )
+            {
+               ulSavedRecNo = pArea->pTable->ulRecNo;
+               memcpy( pSavedRecord, pArea->pTable->pRecord, pArea->pTable->uiRecordLen );
+            }
             pResult = hb_vmEvalBlockV( pEvalInfo->itmBlock, 2, pProces, pLast );
+            /* A block may only update another area. Do not write an unchanged
+               record back after FOR or a nested evaluation has moved it. */
+            if( pSavedRecord && pArea->pTable->ulRecNo == ulSavedRecNo &&
+                ! pArea->pTable->uiUpdated &&
+                memcmp( pSavedRecord, pArea->pTable->pRecord, pArea->pTable->uiRecordLen ) != 0 )
+               pArea->pTable->uiUpdated |= LETO_FLAG_UPD_ALL;
 
             if( fAsArr )
             {
@@ -4383,9 +4396,8 @@ static HB_ERRCODE letoEval( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
          if( pRLocks )
          {
             leto_mtxLockConnection( pArea->pTable->uiConnection );
-            if( ! pArea->pTable->uiUpdated )  /* data changes without RDD methods */
-               pArea->pTable->uiUpdated |= LETO_FLAG_UPD_ALL;
-            leto_PutRec( pArea );
+            if( pArea->pTable->uiUpdated )
+               leto_PutRec( pArea );
             leto_mtxUnlockArea();
             if( ( HB_SIZE ) hb_itemGetNL( pProces ) < hb_arrayLen( pRLocks ) )
                SELF_GOTO( pRawArea, hb_arrayGetNL( pRLocks, hb_itemGetNL( pProces ) + 1 ) );
@@ -4406,6 +4418,8 @@ static HB_ERRCODE letoEval( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
          }
       }
 
+      if( pSavedRecord )
+         hb_xfree( pSavedRecord );
       leto_mtxLockConnection( pArea->pTable->uiConnection );
       leto_SetAreaFlags( pArea );
       leto_mtxUnlockArea();
@@ -9406,6 +9420,8 @@ static void LETO_DBEVAL_impl( void )
    HB_ULONG  ulLastRecNo = 0;
    char *    szBlock = NULL;
    char *    szForOpt = NULL, * szWhileOpt = NULL;
+   char *    szForAlias = NULL, * szWhileAlias = NULL;
+   const char * szForOriginal = szFor, * szWhileOriginal = szWhile;
    PHB_ITEM  pForVar = NULL, pWhileVar = NULL;
 
    HB_TRACE( HB_TR_DEBUG, ( "LETO_DBEVAL(%s, %s, %s, %ld, %ld, %d, %d, %d)",  szBlk, szFor, szWhile,
@@ -9459,6 +9475,12 @@ static void LETO_DBEVAL_impl( void )
 
       if( fOptimized && ( szFor || szWhile || szJoin ) )
       {
+         /* Expressions sent to a shared connection must use the server's
+            aliases for this thread, including the preliminary validation. */
+         if( szFor && ( szForAlias = leto_ServerExpr( szFor ) ) != NULL )
+            szFor = szForAlias;
+         if( szWhile && ( szWhileAlias = leto_ServerExpr( szWhile ) ) != NULL )
+            szWhile = szWhileAlias;
          if( hb_setGetForceOpt() )
          {
             /* test for memvar in FOR/ WHILE expressions */
@@ -9491,6 +9513,11 @@ static void LETO_DBEVAL_impl( void )
             if( szWhileOpt )
                szWhile = szWhileOpt;
          }
+      }
+      if( ! fOptimized )
+      {
+         szFor = szForOriginal;
+         szWhile = szWhileOriginal;
       }
    }
 
@@ -9936,6 +9963,10 @@ static void LETO_DBEVAL_impl( void )
    }
    if( szBlock )
       hb_xfree( szBlock );
+   if( szForAlias )
+      hb_xfree( szForAlias );
+   if( szWhileAlias )
+      hb_xfree( szWhileAlias );
    hb_itemRelease( pRefresh );
 }
 

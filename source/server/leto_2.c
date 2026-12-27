@@ -1861,7 +1861,7 @@ static HB_THREAD_STARTFUNC( thread2 )
    LETO_TLS_ERROR tlsError;
 #endif
 #ifdef USE_LZ4
-   HB_BOOL   bCompressed = HB_FALSE;
+   volatile HB_BOOL bCompressed = HB_FALSE;
 #else
    HB_BOOL   bCheckForNext = HB_FALSE;
 #endif

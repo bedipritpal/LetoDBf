@@ -47,6 +47,37 @@
     * wait up to 30 s for the first answer of the server, was 6 s; a timeout set
       by the application may be up to 2 minutes there, was limited to 12 s.
 
+2026-12-26 00:20 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+    ! Avoid writing unchanged records during autolocked DbEval iterations.
+      Preserve updates made directly to the record buffer.
+  * tests/test_mario_dbeval_for.prg, tests/test_dbeval_nested.prg
+    + Check balances after a FOR callback and compare nested DbEval calls
+      with DBFCDX.
+  * tests/Executar-DbEval-Windows.ps1, tests/package_dbeval_windows.py
+    + Add an isolated Windows TLS validation package and runner. Linux and
+      Windows (Zig) passed the nested and FOR/block regression tests.
+
+2026-12-25 19:41 UTC-0300  Itamar Lins
+  * source/server/leto_2.c
+    ! Mark bCompressed volatile in thread2() to address the compiler's
+      -Wclobbered warning around setjmp/longjmp. Linux build passed.
+
+2026-12-25 19:15 UTC-0300  Itamar Lins
+  * include/leto_std.ch
+    ! Give COUNT, SUM and AVERAGE separate temporary variables per thread
+      when threads share a connection. Recompile applications using these
+      commands to pick up the change.
+  * source/client/leto1.c
+    ! Translate aliases in DBEVAL FOR and WHILE expressions to the server's
+      work area aliases before validation and execution.
+  * letodb.hbc
+    ! Link OpenSSL for Zig applications on Windows.
+  * tests/test_mt_mix.prg
+    + Compare COUNT, SUM and AVERAGE in the multithreaded test.
+      Windows TLS validation passed in 22 scenarios with 4 and 8 threads,
+      using both individual and shared connections.
+
 2026-12-25 13:39 UTC  Pritpal Bedi
   * tests/B_BIG_Leto.prg
   * tests/run_leto.bat

@@ -10,7 +10,7 @@ REQUEST HB_GT_STD_DEFAULT
 REQUEST LETO
 PROCEDURE Main()
    LOCAL cServer := hb_GetEnv("LETO_REPRO_SERVER")
-   LOCAL cMode := hb_ArgV(1), i, nRec := 0
+   LOCAL cMode := hb_ArgV(1), i, nRec := 0, nChecked := 0
    IF Empty(cServer)
       cServer := "//127.0.0.1:12822/"
    ENDIF
@@ -59,6 +59,23 @@ PROCEDURE Main()
    hb_idleSleep(0.5)
    LogLine("AFTER SLEEP")
    ? "COUNT", gltran->(LastRec()), "LAST", nRec
+   IF gltran->(LastRec()) != 10
+      ? "ERROR: unexpected GL count"
+      ErrorLevel(1)
+   ENDIF
+   jbtran->(dbGoTop())
+   DO WHILE ! jbtran->(Eof())
+      IF jbtran->balance != 100
+         ? "ERROR: unexpected balance", jbtran->(RecNo()), jbtran->balance
+         ErrorLevel(1)
+      ENDIF
+      nChecked++
+      jbtran->(dbSkip())
+   ENDDO
+   IF nChecked != 10
+      ? "ERROR: unexpected transaction count", nChecked
+      ErrorLevel(1)
+   ENDIF
    dbCloseAll()
    leto_Disconnect()
 RETURN

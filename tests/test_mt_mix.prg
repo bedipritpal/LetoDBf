@@ -257,6 +257,12 @@ STATIC FUNCTION Walk( cDrv, cPath, cSeed, cSteps )
          COUNT TO x FOR PA->K > 10 .AND. V > 100
          cL += " n" + hb_ntos( x )
          dbGoTop()
+         SUM V TO x FOR PA->K > 10 .AND. V > 100
+         cL += " s" + hb_ntos( x )
+         dbGoTop()
+         AVERAGE V TO y FOR PA->K > 10 .AND. V > 100
+         cL += " a" + hb_ntos( y )
+         dbGoTop()
       CASE op == 24
          LOCATE FOR PA->V > 700
          cL += " f" + hb_CStr( Found() )
