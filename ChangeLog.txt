@@ -3,6 +3,16 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-27 14:55 UTC  Pritpal Bedi
+  * source/server/leto_2.c
+  * source/server/letofunc.c
+    ! hb_vmThreadInit( NULL ) of a new server thread could meet a garbage
+      collection of another thread, as the new one does not count as running
+      yet. The collection then destroyed the state of the new thread: error
+      BASE/1302 "Reference to freed block" in the log of the connection.
+      Repeated with 26,500 short connections: 5 times before, now never with
+      76,000. New leto_vmThreadInit() waits for the end of a collection.
+
 2026-12-27 04:45 UTC  Pritpal Bedi
   * include/letocl.h
   * source/client/letocl.c

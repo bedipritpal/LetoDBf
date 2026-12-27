@@ -402,6 +402,7 @@ extern HB_U64 leto_Statistics( int iEntry );
 extern double leto_ServerCPU( void );
 extern int leto_ExitGlobal( HB_BOOL fExit );
 extern void leto_SrvShutDown( unsigned int uiWait );
+extern void leto_vmThreadInit( void );
 extern void leto_SrvSetPort( int iPort, const char * szAddrSpace, HB_BOOL bCryptTraf, const char * szBackupInfo );
 
 extern char * leto_memoread( const char * szFilename, HB_ULONG * pulLen );
@@ -16861,7 +16862,7 @@ static HB_THREAD_STARTFUNC( threadX )
    jmp_buf   jbX;
    volatile HB_BOOL fDamaged = HB_FALSE;
 
-   hb_vmThreadInit( NULL );
+   leto_vmThreadInit();
    leto_initSet();
 
    pUStru->llLastAct = leto_MilliSec();

@@ -1266,6 +1266,16 @@ HB_FUNC( LETO_SENDMESSAGE )
    hb_retl( bRetVal );
 }
 
+/* Attach a thread, created by hb_threadCreate(), to the HVM; leave with hb_vmThreadQuit().
+   hb_vmThreadInit( NULL ) allocates the state of the thread while it does not count as a running one.
+   If another thread collects garbage in this moment, it destroys that state: runtime error BASE/1302
+   "Reference to freed block". hb_vmRequestReenterExt() waits for the end of a collection first. */
+void leto_vmThreadInit( void )
+{
+   if( ! hb_vmRequestReenterExt() )
+      hb_vmThreadInit( NULL );
+}
+
 /* UDP service request answer thread loop */
 static HB_THREAD_STARTFUNC( udpsvc )
 {
@@ -1281,7 +1291,7 @@ static HB_THREAD_STARTFUNC( udpsvc )
    int          iLenAddr, iLenCmp;
    HB_SYMBOL_UNUSED( Cargo );
 
-   hb_vmThreadInit( NULL );
+   leto_vmThreadInit();
 
    while( ! leto_ExitGlobal( HB_FALSE ) )
    {
@@ -1516,7 +1526,7 @@ static HB_THREAD_STARTFUNC( thread3 )
 
    HB_SYMBOL_UNUSED( Cargo );
 #if defined( HB_OS_WIN )
-   hb_vmThreadInit( NULL );
+   leto_vmThreadInit();
 #endif
 
    if( iDebugMode() > 0 )
@@ -1821,7 +1831,7 @@ static HB_THREAD_STARTFUNC( healthy )
    HB_SYMBOL_UNUSED( Cargo );
    /* we check 3 times per interval, to more early detect if a zombie outreached it's time */
 
-   hb_vmThreadInit( NULL );
+   leto_vmThreadInit();
 
    if( iDebugMode() > 0 )
       leto_writelog( NULL, -1, "DEBUG zombie watch thread active with %d sec interval", s_iZombieCheck );
@@ -1889,7 +1899,7 @@ static HB_THREAD_STARTFUNC( thread2 )
    #endif
 #endif
 
-   hb_vmThreadInit( NULL );
+   leto_vmThreadInit();
    leto_initSet();
 #if defined( LETO_TLS )
    if( leto_tlsEnabled() )
