@@ -1460,6 +1460,31 @@ static HB_BOOL leto_BroadcastIP( const char * szAddr, char * szBroadcast )
    return fSuccess;
 }
 
+/* the other side has closed the connection, nothing left to read */
+static HB_BOOL leto_SocketEnded( HB_SOCKET hSocket )
+{
+   char c;
+#if 1 && defined( HB_HAS_POLL )
+   struct pollfd pPoll[ 1 ];
+
+   pPoll[ 0 ].fd = hSocket;
+   pPoll[ 0 ].events = POLLIN | POLLRDNORM;
+   pPoll[ 0 ].revents = 0;
+   if( poll( pPoll, 1, 0 ) <= 0 )
+      return HB_FALSE;
+#else
+   fd_set         readfds;
+   struct timeval tv;
+
+   tv.tv_sec = tv.tv_usec = 0;
+   FD_ZERO( &readfds );
+   FD_SET( hSocket, &readfds );
+   if( select( ( int ) hSocket + 1, &readfds, NULL, NULL, &tv ) <= 0 )
+      return HB_FALSE;
+#endif
+   return recv( hSocket, &c, 1, MSG_PEEK ) <= 0;
+}
+
 /*
  * Note: without HVM
  * Thread3 will wait max 3 second to establish a second socket for error feedback
@@ -1679,7 +1704,9 @@ static HB_THREAD_STARTFUNC( thread3 )
 
                         /* we seek and countercheck IPport, set hSocket for pUStru .. */
                         /* not found means client have disapeared right after LETOCMD_intro reqquest */
-                        if( leto_SeekUS( iServerPort, hSocket ) )
+                        /* nor use it if client was tired of waiting and closed it: it would not get our errors,
+                           and wait for ever for the answers we leave out if there is a second socket */
+                        if( ! leto_SocketEnded( hSocket ) && leto_SeekUS( iServerPort, hSocket ) )
                         {
                            fConfirmed = fFound = HB_TRUE;
                            if( ( ptr = strchr( ptr, ';' ) ) != NULL )

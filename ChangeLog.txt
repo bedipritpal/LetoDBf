@@ -3,6 +3,27 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-27 04:45 UTC  Pritpal Bedi
+  * include/letocl.h
+  * source/client/letocl.c
+    ! A connection could hang for ever, and with it all threads of the program:
+      the client gave up the second socket if the server did not confirm it in
+      3 s, but a busy server took it a moment later. Without a second socket
+      the client waits for the answer of a flush, with one the server sends
+      none. Now the client starts again with a new connection in this case, for
+      which the server never hears of a second socket. Also right with older
+      servers.
+    * wait up to 10 s for that confirmation, connect to port + 1 still 3 s
+  * source/server/leto_2.c
+    ! thread3() doesn't take a second socket that the client has closed
+      meanwhile. So older clients don't hang either, and the check for dead
+      clients no longer ends a living one.
+  * source/server/letofunc.c
+    ! Windows: a connection ended by the server was closed twice, the second
+      time it could hit the connection of another client.
+  * tests/B_BIG_Leto.prg
+    + the check tells the time to connect and open, and the CPU time
+
 2026-12-26 05:20 UTC  Pritpal Bedi
   * tests/B_BIG_Leto.prg
     % a window which is ready looks for a key 8 times a second, not 50 times:

@@ -4649,6 +4649,7 @@ static HB_BOOL LetoMgKillUser( int iUser )
                else
                {
                   hb_socketClose( pUStru1->hSocket );
+                  pUStru1->hSocket = HB_NO_SOCKET;  /* else closed again, may be already the one of another client */
                   pUStru1->bCloseConnection = HB_TRUE;
                }
 #endif
@@ -5105,6 +5106,7 @@ int leto_PingForZombies( long lTimeInactive )
             else
             {
                hb_socketClose( pUStru->hSocket );
+               pUStru->hSocket = HB_NO_SOCKET;  /* else closed again, may be already the one of another client */
                pUStru->bCloseConnection = HB_TRUE;
             }
 #endif
@@ -13998,6 +14000,7 @@ static void leto_Mgmt( PUSERSTRU pUStru, char * szData )
                               else
                               {
                                  hb_socketClose( pUStru1->hSocket );
+                                 pUStru1->hSocket = HB_NO_SOCKET;  /* else closed again, may be already the one of another client */
                                  pUStru1->bCloseConnection = HB_TRUE;
                               }
 #endif
@@ -14077,6 +14080,7 @@ static void leto_Mgmt( PUSERSTRU pUStru, char * szData )
                               else
                               {
                                  hb_socketClose( pUStru1->hSocket );
+                                 pUStru1->hSocket = HB_NO_SOCKET;  /* else closed again, may be already the one of another client */
                                  pUStru1->bCloseConnection = HB_TRUE;
                               }
 #endif

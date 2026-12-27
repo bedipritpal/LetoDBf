@@ -308,7 +308,8 @@ STATIC FUNCTION WorkInstance( lGate, cReason )
 
    FOR n := 1 TO s_nThreads
       AAdd( aLedgers, { "thd" => n, "added" => 0, "counted" => 0, "json" => 0, "found" => -1, ;
-                        "append" => 0, "lock" => 0, "maxwait" => 0, "errors" => {} } )
+                        "append" => 0, "lock" => 0, "maxwait" => 0, "sumwait" => 0, ;
+                        "open" => 0, "errors" => {} } )
    NEXT
    FOR n := 2 TO s_nThreads                       // number 1 is this thread
       AAdd( aThreads, hb_threadStart( @Worker(), aLedgers[ n ] ) )
@@ -336,6 +337,8 @@ STATIC FUNCTION WorkInstance( lGate, cReason )
    AEval( aThreads, {| p | hb_threadJoin( p ) } )
 
    hDoc[ "done" ]    := .T.
+   hDoc[ "cpu" ]     := hb_SecondsCPU( 3 )
+   hDoc[ "srvcpu" ]  := ServerCPU()
    hDoc[ "ledgers" ] := aLedgers
    IF ! hb_vfSave( cName, hb_jsonEncode( hDoc ) )
       nRet := EXIT_FAILED
@@ -361,7 +364,7 @@ STATIC PROCEDURE Worker( hLedger )
 
 
 STATIC FUNCTION OpenAll( hLedger )
-   LOCAL oErr, lOk := .F.
+   LOCAL oErr, lOk := .F., tStart := hb_MilliSeconds()
 
    BEGIN SEQUENCE WITH {| e | Break( e ) }
       OpenTable( "Counter", "CNT" )
@@ -371,6 +374,7 @@ STATIC FUNCTION OpenAll( hLedger )
    RECOVER USING oErr
       AddError( hLedger, "open", oErr )
    END SEQUENCE
+   hLedger[ "open" ] := Seconds2( tStart )        // with the connection of this thread
 
    hb_mutexLock( s_hMutex )                       // also after an error: nobody waits for me
    s_nReady++
@@ -472,6 +476,7 @@ STATIC FUNCTION KeepTrying( bTry, hLedger, cWhat )
       nSleep := Min( nSleep * 1.5, 2 )            // longer the queue the less often each asks
    ENDDO
    hLedger[ "maxwait" ] := Max( hLedger[ "maxwait" ], Seconds2( tStart ) )
+   hLedger[ "sumwait" ] += ( hb_MilliSeconds() - tStart ) / 1000
    RETURN lOk
 
 
@@ -636,6 +641,7 @@ STATIC FUNCTION CheckAll( nStarted )
    LOCAL aLines := {}, aBad := {}, hWant := { => }, hErrors := { => }
    LOCAL aFile, cText, hDoc, hLed, cErr, cKey, xPrev, xKey, nOrder, hSeen, hJson
    LOCAL nInst := 0, nAdded := 0, nCounted := 0, nJson := 0, nMaxWait := 0, nAppend := 0, nLock := 0
+   LOCAL nMaxOpen := 0, nOpen := 0, nWait := 0, nCPU := 0, nServer := 0, nThreads := 0
    LOCAL cFirst := "9", cLast := "0", cRowF := "", cRowL := "", nSpan
    LOCAL nRecs := 0, nTwice := 0, nWrong := 0, nMissing := 0, nUnknown := 0, nSort, nTimes, nValue
 
@@ -652,7 +658,13 @@ STATIC FUNCTION CheckAll( nStarted )
          AAdd( aBad, aFile[ 1 ] + ": still running, or crashed" )
          LOOP
       ENDIF
+      nCPU    += hDoc[ "cpu" ]
+      nServer += hDoc[ "srvcpu" ]
       FOR EACH hLed IN hDoc[ "ledgers" ]
+         nThreads++
+         nOpen    += hLed[ "open" ]
+         nWait    += hLed[ "sumwait" ]
+         nMaxOpen := Max( nMaxOpen, hLed[ "open" ] )
          nAdded   += hLed[ "added" ]
          nCounted += hLed[ "counted" ]
          nJson    += hLed[ "json" ]
@@ -688,7 +700,7 @@ STATIC FUNCTION CheckAll( nStarted )
                                 Str( FIELD->THD ) + Str( FIELD->INS ) + Str( FIELD->SEQ ) ) ) )
          nWrong++
       ENDIF
-      IF CHK->TS < cFirst
+      IF CHK->TS < cFirst .AND. ! Empty( CHK->TS )
          cFirst := CHK->TS
          cRowF  := RecordRow()
       ENDIF
@@ -716,6 +728,12 @@ STATIC FUNCTION CheckAll( nStarted )
    NEXT
    AAdd( aLines, ServerLimits() )
    AAdd( aLines, "Instances " + hb_ntos( nInst ) + ", longest wait for one append or lock " + hb_ntos( nMaxWait ) + " s" )
+   IF nThreads > 0
+      AAdd( aLines, "Connect and open: longest " + hb_ntos( nMaxOpen ) + " s, average " + hb_ntos( Round( nOpen / nThreads, 2 ) ) + ;
+                    " s; all appends of a thread: average " + hb_ntos( Round( nWait / nThreads, 2 ) ) + " s" )
+      AAdd( aLines, "CPU time of the programs " + hb_ntos( Int( nCPU ) ) + " s, server used " + ;
+                    hb_ntos( Int( nServer / nInst ) ) + "% of one CPU" )
+   ENDIF
    AAdd( aLines, "Refused and repeated: appends " + hb_ntos( nAppend ) + ", record locks " + hb_ntos( nLock ) )
    AAdd( aLines, "Records   written " + hb_ntos( nAdded ) + ", in the table " + hb_ntos( nRecs ) )
    IF nRecs > 0
@@ -806,6 +824,12 @@ STATIC FUNCTION ServerLimits()
       cText += ", Users_Max " + aInfo[ 23 ] + ", Tables_Max " + aInfo[ 24 ]
    ENDIF
    RETURN cText
+
+
+// Percent of one CPU, since the instance before has asked
+STATIC FUNCTION ServerCPU()
+   LOCAL aInfo := iif( s_lLeto, leto_MgGetInfo(), NIL )
+   RETURN iif( HB_ISARRAY( aInfo ) .AND. Len( aInfo ) >= 18, Val( aInfo[ 18 ] ), 0 )
 
 
 STATIC FUNCTION RecordRow()
