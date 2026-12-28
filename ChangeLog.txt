@@ -3,6 +3,28 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-28 08:54 UTC  Pritpal Bedi
+  * source/client/leto1.c, source/client/letocl.c, include/letocl.h,
+    source/server/letofunc.c, include/srvleto.h
+    ; The same result as DBFCDX, where random steps with both still differed:
+    ! DbAppend() from Eof(), and a new lock at Eof(), move the related child
+      areas as DBFCDX does. Setting a filter leaves a pending relation
+      pending, so the child is moved with the values the parent has when the
+      child is used.
+    ! OrdKeyNo() was 0 without an active order. OrdKeyNo(), OrdKeyCount() and
+      OrdKeyGoto() with a filter or SET DELETED ON give the numbers of the
+      visible records, also right after the filter or the SET has changed.
+    ! Bof() and Found() after DbSeek(), DbGoTop() and DbGoBottom() with a
+      filter, DbSkip( 0 ), a skip to Eof() and the OrdKey*() functions.
+    ! Leto_Sum() and Leto_GroupBy() with a filter of their own left the table
+      without its SET FILTER, and the server with a filter already released:
+      wrong records after it, up to an end of the server.
+    ! After a temporary table was closed, the server took the next table at
+      the same place for temporary too: INDEX ON made a temporary index, which
+      was gone after the table was closed.
+  * tests/test_as_dbfcdx.prg
+    + random steps with DBFCDX and LETO compared, and the two server fixes
+
 2026-12-28 07:15 UTC  Pritpal Bedi
   * source/client/letocl.c, source/server/letofunc.c, source/server/server.prg,
     bin/letodb.ini
