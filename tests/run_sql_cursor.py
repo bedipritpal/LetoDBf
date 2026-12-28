@@ -49,6 +49,8 @@ def main():
     parser.add_argument("server", type=Path)
     parser.add_argument("client", type=Path)
     parser.add_argument("--timeout", type=int, default=45)
+    parser.add_argument("--separate-workareas", action="store_true",
+                        help="Use shared tables with separate server work areas")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout must be positive")
@@ -68,7 +70,10 @@ def main():
                 port = available_port()
                 (root / "letodb.ini").write_text(
                     f"[MAIN]\nIP=127.0.0.1\nPort={port}\nDataPath={root / 'data'}\n"
-                    "Default_Driver=CDX\nShare_Tables=0\nNo_Save_WA=1\nDebug=0\nPass_for_Login=0\n"
+                    "Default_Driver=CDX\n" +
+                    ("Share_Tables=1\nNo_Save_WA=0\n" if args.separate_workareas else
+                     "Share_Tables=0\nNo_Save_WA=1\n") +
+                    "Debug=0\nPass_for_Login=0\n"
                 )
                 subprocess.run([str(exe)], cwd=root, env=env, check=True, timeout=15,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

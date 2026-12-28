@@ -122,6 +122,7 @@ typedef struct _LETOFIELD
 typedef struct _LETOTAGEXTRAINFO
 {
    PHB_ITEM   pKeyItem;
+   PHB_ITEM   pForItem;
    PHB_ITEM   pTopScope;
    PHB_ITEM   pBottomScope;
    PHB_ITEM   pTopScopeValue;

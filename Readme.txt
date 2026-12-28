@@ -1912,7 +1912,8 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  ( or RDDI_BUFREFRESHTIME, if less ). So it is for the first DbGoBottom() directly after opening, any other one
  asks the server. It does not see a record that another application appended within that time after USE. For a next
  number lock first, then DbGoBottom(): the lock is a request, so it gets the current record. A lock after
- DbGoBottom() reads that record again, but does not go to a newer last one, as with DBFCDX. An older server ignores the request, then DbGoBottom() asks the server as before.
+ DbGoBottom() reads that record again, but does not go to a newer last one, as with DBFCDX. An older server
+ ignores the request, then DbGoBottom() asks the server as before.
 
       RddInfo( RDDI_ORDBAGEXT[, <cExt> ] )                     ==> cOldExt
 

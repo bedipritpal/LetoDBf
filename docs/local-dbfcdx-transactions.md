@@ -20,7 +20,7 @@ value is the affected count or NIL on failure.
 ## Atomic local SQL batches
 
 `leto_SQLExecLocalBatch()` executes a declared set of INSERT, UPDATE and
-DELETE statements against one to four local DBFCDX tables in one directory.
+DELETE statements against one to four local DBFCDX or DBFNTX tables in one directory.
 The entire batch commits or rolls back together. The return value is an array
 of affected counts, or NIL with an error. For example
 
@@ -33,10 +33,17 @@ aResult := leto_SQLExecLocalBatch( ;
 ```
 
 All tables are declared and locked before the first statement. The batch
+accepts an optional third mapping element, `"DBFCDX_EXCLUSIVE"` or
+`"DBFNTX_EXCLUSIVE"`, for each table. Omitting it selects DBFCDX.
+CDX and NTX tables may be mixed in the same batch. NTX batches open the
+same-name NTX index when present. Independently named NTX indexes are not
+supported in batches.
+
+The batch
 uses a full snapshot by default. Setting `LETO_LOCAL_INCREMENTAL=1`
 enables a shared incremental undo journal for all enlisted tables.
-Structural CDX and same-name memo companions are included. The managed-directory contract
-applies to every table. Nested batches, DBFNTX and cross-directory batches
+Structural CDX, same-name NTX and memo companions are included. The managed-directory contract
+applies to every table. Nested batches and cross-directory batches
 are currently unsupported. An uncertain commit or failed recovery requires
 recovery before further access. The API executes a batch in one call and does
 not expose a transaction spanning separate calls.
@@ -44,6 +51,10 @@ not expose a transaction spanning separate calls.
 The bounded multi-table comparison in `internal-test-results.md` favored
 incremental journaling for small updates to large synthetic tables. Retain
 the snapshot default until representative workloads justify a change.
+An anonymized comparison on private copies also favored incremental writes
+for single-row updates. A bounded bulk test in `internal-test-results.md`
+used less journal space with incremental mode but took longer on Linux.
+The snapshot remains the default.
 
 Run `python3 tests/run_sql_local_batch.py` on Linux or
 `tests/Executar-SQLLocalBatch-Windows.ps1` with Zig on Windows after building

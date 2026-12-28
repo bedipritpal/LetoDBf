@@ -133,10 +133,26 @@ PROCEDURE Main(cPort,cFlag)
          ENDIF
 #ifndef TEST_NTX
          WB->(OrdSetFocus("CONDID"))
-         IF !RejectedIndex({|| WB->(dbGoTop())})
-            OutStd("Conditional order was not rejected"+Chr(10))
+         WB->(dbGoTop())
+         IF WB->ID!=2 .OR. !WB->(dbSeek(3)) .OR. WB->ID!=3 .OR. WB->(dbSeek(1))
+            OutStd("Conditional order included or missed a pending record"+Chr(10))
             ok:=.F.
          ENDIF
+         nSecond:=WA->(RecNo())
+         WA->(dbGoto(nFirst))
+         WA->ID:=0
+         WA->(dbCommit())
+         IF WB->(dbSeek(2)) .OR. !WB->(dbSeek(3))
+            OutStd("Conditional order retained a key outside FOR"+Chr(10))
+            ok:=.F.
+         ENDIF
+         WA->ID:=2
+         WA->(dbCommit())
+         IF !WB->(dbSeek(2)) .OR. WB->ID!=2
+            OutStd("Conditional order missed a restored key"+Chr(10))
+            ok:=.F.
+         ENDIF
+         WA->(dbGoto(nSecond))
          WB->(OrdSetFocus("UNIQUEID"))
          IF !RejectedIndex({|| WB->(dbSeek(2))})
             OutStd("Unique order was not rejected"+Chr(10))

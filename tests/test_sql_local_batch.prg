@@ -1,7 +1,11 @@
 REQUEST DBFCDX
+REQUEST DBFNTX
 PROCEDURE Main(cMode,cFlag)
    LOCAL a:=hb_DirBase()+"a.dbf", b:=hb_DirBase()+"b.dbf"
    LOCAL tables:={{"A",a},{"B",b}}, err, result, affected, path
+#if defined(TEST_NTX) || defined(TEST_MIXED)
+   tables:={{"A",a,Mode(a)},{"B",b,Mode(b)}}
+#endif
    IF cFlag!="--disposable"
       ErrorLevel(2)
       RETURN
@@ -33,11 +37,11 @@ PROCEDURE Main(cMode,cFlag)
       IF path==NIL .OR. leto_LocalTxAddTable(b)==NIL
          Fail("Prepare: "+err)
       ENDIF
-      dbUseArea(.T.,"DBFCDX",leto_LocalTxPath(a),"A1",.T.,.F.)
+      OpenTable(leto_LocalTxPath(a),"A1",.F.)
       IF ! FLock()
          Fail("Lock A")
       ENDIF
-      dbUseArea(.T.,"DBFCDX",leto_LocalTxPath(b),"B1",.T.,.F.)
+      OpenTable(leto_LocalTxPath(b),"B1",.F.)
       IF ! FLock() .OR. ! leto_LocalTxSeal()
          Fail("Seal")
       ENDIF
@@ -68,23 +72,47 @@ STATIC PROCEDURE Seed(file,qty)
    IF File(file)
       Fail("File exists")
    ENDIF
-   dbCreate(file,{{"ID","N",6,0},{"QTY","N",4,0},{"NOTE","M",10,0}},"DBFCDX")
-   dbUseArea(.T.,"DBFCDX",file,"SEED",.F.,.F.)
+   dbCreate(file,{{"ID","N",6,0},{"QTY","N",4,0},{"NOTE","M",10,0}},Driver(file))
+   dbUseArea(.T.,Driver(file),file,"SEED",.F.,.F.)
    dbAppend()
    FieldPut(1,1)
    FieldPut(2,qty)
    FieldPut(3,"memo")
-   INDEX ON QTY TAG QTY
+   IF Driver(file)=="DBFNTX"
+      INDEX ON QTY TO (Left(file,Len(file)-4)+".ntx")
+   ELSE
+      INDEX ON QTY TAG QTY
+   ENDIF
    dbCloseArea()
    RETURN
 
 STATIC PROCEDURE Verify(file,qty,note)
-   dbUseArea(.T.,"DBFCDX",file,"VERIFY",.F.,.T.)
-   OrdSetFocus("QTY")
+   OpenTable(file,"VERIFY",.T.)
+   OrdSetFocus(1)
    IF ! dbSeek(qty) .OR. FieldGet(2)!=qty .OR. RTrim(FieldGet(3))!=note
       Fail("Data or index mismatch")
    ENDIF
    dbCloseArea()
+   RETURN
+
+STATIC FUNCTION Driver(file)
+#ifdef TEST_NTX
+   RETURN "DBFNTX"
+#elif defined(TEST_MIXED)
+   RETURN iif(hb_FNameName(file)=="a","DBFNTX","DBFCDX")
+#else
+   HB_SYMBOL_UNUSED(file)
+   RETURN "DBFCDX"
+#endif
+
+STATIC FUNCTION Mode(file)
+   RETURN Driver(file)+"_EXCLUSIVE"
+
+STATIC PROCEDURE OpenTable(file,alias,readonly)
+   dbUseArea(.T.,Driver(file),file,alias,.T.,readonly)
+   IF Driver(file)=="DBFNTX"
+      OrdListAdd(Left(file,Len(file)-4)+".ntx")
+   ENDIF
    RETURN
 
 STATIC PROCEDURE Fail(message)

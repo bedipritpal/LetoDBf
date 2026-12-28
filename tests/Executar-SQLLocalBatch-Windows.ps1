@@ -11,12 +11,17 @@ try {
         & hbmk2 rddleto.hbp -comp=zig -rebuild
         if ($LASTEXITCODE -ne 0) { throw 'RDD build failed' }
     }
-    $client = Join-Path $work 'client.exe'
-    & hbmk2 tests\test_sql_local_batch.prg letodb.hbc -comp=zig -mt -gtstd ("-o" + $client)
-    if ($LASTEXITCODE -ne 0) { throw 'Client build failed' }
-    $ErrorActionPreference = 'Stop'
-    foreach ($mode in @('snapshot','incremental')) {
-        $dir = Join-Path $work $mode
+    foreach ($format in @('cdx','ntx','mixed')) {
+      $client = Join-Path $work ("client-" + $format + ".exe")
+      $flags = @()
+      if ($format -eq 'ntx') { $flags = @('-dTEST_NTX') }
+      if ($format -eq 'mixed') { $flags = @('-dTEST_MIXED') }
+      $ErrorActionPreference = 'Continue'
+      & hbmk2 tests\test_sql_local_batch.prg letodb.hbc -comp=zig -mt -gtstd @flags ("-o" + $client)
+      if ($LASTEXITCODE -ne 0) { throw 'Client build failed' }
+      $ErrorActionPreference = 'Stop'
+      foreach ($mode in @('snapshot','incremental')) {
+        $dir = Join-Path $work ($format + '-' + $mode)
         New-Item -ItemType Directory $dir | Out-Null
         $copy = Join-Path $dir 'client.exe'
         Copy-Item $client $copy
@@ -28,6 +33,16 @@ try {
             }
             & $copy $step --disposable
             if ($LASTEXITCODE -ne 0) { throw "$mode $step failed" }
+            if ($step -eq 'seed') {
+                $indexes = switch ($format) {
+                    'cdx' { 'a.cdx'; 'b.cdx' }
+                    'ntx' { 'a.ntx'; 'b.ntx' }
+                    'mixed' { 'a.ntx'; 'b.cdx' }
+                }
+                foreach ($index in $indexes) {
+                    if (!(Test-Path (Join-Path $dir $index))) { throw "Missing index $index" }
+                }
+            }
             if ($step -eq 'interrupt') {
                 $active = Join-Path $dir '.letodb-tx-active'
                 if (!(Test-Path $active)) { throw 'Journal missing' }
@@ -44,6 +59,7 @@ try {
             }
         }
         if (Test-Path (Join-Path $dir '.letodb-tx-active')) { throw 'Journal not retired' }
+      }
     }
     Write-Host 'Managed local SQL batch: PASS'
 } finally {

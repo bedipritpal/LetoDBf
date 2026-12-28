@@ -1294,11 +1294,12 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected,aLocal)
          ENDIF
       ENDIF
       IF t_aLocalBatch!=NIL
-         IF ! localMode .OR. localDriver!="DBFCDX"
-            Break("The local batch accepts only enlisted DBFCDX tables")
+         IF ! localMode
+            Break("The local batch accepts only enlisted local tables")
          ENDIF
          FOR i:=1 TO Len(t_aLocalBatch)
-            IF Upper(aLocal[1])==t_aLocalBatch[i][1] .AND. aLocal[2]==t_aLocalBatch[i][2]
+            IF Upper(aLocal[1])==t_aLocalBatch[i][1] .AND. aLocal[2]==t_aLocalBatch[i][2] .AND. ;
+               localDriver==t_aLocalBatch[i][4] .AND. Len(aLocal)==3
                batchArea:=t_aLocalBatch[i][3]
                EXIT
             ENDIF
@@ -1588,6 +1589,7 @@ FUNCTION leto_SQLExecLocalBatch(aStatements,aTables,cError,aAffected)
    LOCAL oldArea:=Select(), oldError:=ErrorBlock({|e| Break(e)})
    LOCAL opened:={}, mappings:={}, results:={}, active:=.F., success:=.F.
    LOCAL i, j, name, path, err, area, alias, idx, value, failure, closeFailed:=.F.
+   LOCAL driver, mode, ext
    cError:=""
    aAffected:=NIL
    BEGIN SEQUENCE
@@ -1599,10 +1601,22 @@ FUNCTION leto_SQLExecLocalBatch(aStatements,aTables,cError,aAffected)
          Break("A local batch requires one to four tables and at least one statement")
       ENDIF
       FOR i:=1 TO Len(aTables)
-         IF ValType(aTables[i])!="A" .OR. Len(aTables[i])!=2 .OR. ;
+         IF ValType(aTables[i])!="A" .OR. !(Len(aTables[i])==2 .OR. Len(aTables[i])==3) .OR. ;
             ValType(aTables[i][1])!="C" .OR. ValType(aTables[i][2])!="C"
             Break("Invalid local batch table mapping")
          ENDIF
+         mode:="DBFCDX_EXCLUSIVE"
+         IF Len(aTables[i])==3
+            mode:=aTables[i][3]
+         ENDIF
+         DO CASE
+         CASE mode=="DBFCDX_EXCLUSIVE"
+            driver:="DBFCDX"
+         CASE mode=="DBFNTX_EXCLUSIVE"
+            driver:="DBFNTX"
+         OTHERWISE
+            Break("Invalid local batch driver")
+         ENDCASE
          name:=Upper(aTables[i][1])
          IF Empty(name)
             Break("Empty local batch table name")
@@ -1624,7 +1638,7 @@ FUNCTION leto_SQLExecLocalBatch(aStatements,aTables,cError,aAffected)
                Break("Tables must be distinct local DBFs in one directory")
             ENDIF
          ENDIF
-         AAdd(mappings,{name,path,0})
+         AAdd(mappings,{name,path,0,driver,mode})
       NEXT
       FOR i:=1 TO Len(aStatements)
          IF ValType(aStatements[i])!="A" .OR. Len(aStatements[i])!=3 .OR. ;
@@ -1642,7 +1656,7 @@ FUNCTION leto_SQLExecLocalBatch(aStatements,aTables,cError,aAffected)
             j++
          ENDDO
          alias:="LB"+StrZero(j,6)
-         dbUseArea(.T.,"DBFCDX",leto_LocalTxPath(mappings[i][2]),alias,.T.,.F.)
+         dbUseArea(.T.,mappings[i][4],leto_LocalTxPath(mappings[i][2]),alias,.T.,.F.)
          area:=Select(alias)
          IF area==0
             Break("Cannot open local batch table")
@@ -1652,14 +1666,15 @@ FUNCTION leto_SQLExecLocalBatch(aStatements,aTables,cError,aAffected)
          IF ! FLock()
             Break("Cannot lock local batch table")
          ENDIF
-         idx:=Left(mappings[i][2],Len(mappings[i][2])-4)+".cdx"
+         ext:=iif(mappings[i][4]=="DBFNTX",".ntx",".cdx")
+         idx:=Left(mappings[i][2],Len(mappings[i][2])-4)+ext
          IF ! File(idx)
             idx:=Left(mappings[i][2],Len(mappings[i][2])-4)+".CDX"
          ENDIF
          IF File(idx) .AND. OrdCount()==0
             OrdListAdd(leto_LocalTxPath(idx))
             IF OrdCount()==0
-               Break("Cannot open local batch CDX")
+            Break("Cannot open local batch index")
             ENDIF
          ENDIF
          OrdSetFocus(0)
@@ -1671,7 +1686,7 @@ FUNCTION leto_SQLExecLocalBatch(aStatements,aTables,cError,aAffected)
       FOR i:=1 TO Len(aStatements)
          j:=AScan(mappings,{|m| m[1]==Upper(aStatements[i][3])})
          value:=leto_SQLExec(aStatements[i][1],aStatements[i][2],@err,NIL, ;
-                    {mappings[j][1],mappings[j][2],"DBFCDX_EXCLUSIVE"})
+                    {mappings[j][1],mappings[j][2],mappings[j][5]})
          IF value==NIL
             Break(err)
          ENDIF

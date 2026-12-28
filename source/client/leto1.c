@@ -82,6 +82,7 @@ static HB_BYTE * leto_TableType( void )
 static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea );
 static HB_BOOL leto_HasIndexedTransUpdates( LETOTABLE * pTable );
 static HB_ERRCODE leto_MoveTransFieldOrder( LETOAREAP pArea, int iDirection, HB_BOOL fBoundary );
+static PHB_ITEM leto_mkCodeBlock( const char * szExp, HB_ULONG ulLen );
 
 #ifndef LETO_NO_THREAD
    HB_ERRCODE delayedError( void );
@@ -1001,18 +1002,15 @@ HB_FUNC( LETO_TRANSKEYFUNCTION )
 
 /* Only evaluate expressions made of fields, literals, operators and
    deterministic Harbour functions. Reject macros, aliases and UDFs. */
-static HB_BOOL leto_TransFieldExpression( LETOAREAP pArea, LETOTAGINFO * pTag )
+static HB_BOOL leto_TransSafeExpression( LETOAREAP pArea, const char * p )
 {
    static const char * const functions[] = {
       "UPPER", "LOWER", "DTOS", "STOD", "LEFT", "RIGHT", "SUBSTR",
       "PADL", "PADR", "ALLTRIM", "LTRIM", "RTRIM", "LEN", "ABS",
       "INT", "ROUND", "YEAR", "MONTH", "DAY", "IIF", NULL
    };
-   const char * p;
-   if( ! pTag->KeyExpr || ! pTag->pExtra ||
-       !( ( LETOTAGEXTRAINFO * ) pTag->pExtra )->pKeyItem )
+   if( ! p || ! *p )
       return HB_FALSE;
-   p = pTag->KeyExpr;
    while( *p )
    {
       if( *p == ' ' || *p == '\t' )
@@ -1099,6 +1097,46 @@ static HB_BOOL leto_TransFieldExpression( LETOAREAP pArea, LETOTAGINFO * pTag )
    return HB_TRUE;
 }
 
+static HB_BOOL leto_TransFieldExpression( LETOAREAP pArea, LETOTAGINFO * pTag )
+{
+   return pTag->pExtra && ( ( LETOTAGEXTRAINFO * ) pTag->pExtra )->pKeyItem &&
+          leto_TransSafeExpression( pArea, pTag->KeyExpr );
+}
+
+/* Compile only validated FOR expressions. Failure keeps the order guarded. */
+static HB_BOOL leto_TransForSupported( LETOAREAP pArea, LETOTAGINFO * pTag )
+{
+   LETOTAGEXTRAINFO * pExtra;
+   if( ! pTag->ForExpr || ! *pTag->ForExpr )
+      return HB_TRUE;
+   pExtra = ( LETOTAGEXTRAINFO * ) pTag->pExtra;
+   if( ! pExtra || ! leto_TransSafeExpression( pArea, pTag->ForExpr ) )
+      return HB_FALSE;
+   if( ! pExtra->pForItem )
+   {
+      leto_mtxCallback();
+      pExtra->pForItem = leto_mkCodeBlock( pTag->ForExpr, ( HB_ULONG ) strlen( pTag->ForExpr ) );
+   }
+   return pExtra->pForItem != NULL;
+}
+
+static HB_BOOL leto_TransForVisible( LETOAREAP pArea, LETOTAGINFO * pTag )
+{
+   LETOTAGEXTRAINFO * pExtra = ( LETOTAGEXTRAINFO * ) pTag->pExtra;
+   int iArea;
+   HB_BOOL visible;
+   if( ! pTag->ForExpr || ! *pTag->ForExpr )
+      return HB_TRUE;
+   if( ! pExtra || ! pExtra->pForItem )
+      return HB_FALSE;
+   iArea = hb_rddGetCurrentWorkAreaNumber();
+   leto_mtxCallback();
+   hb_rddSelectWorkAreaNumber( pArea->area.uiArea );
+   visible = hb_itemGetL( hb_vmEvalBlockOrMacro( pExtra->pForItem ) );
+   hb_rddSelectWorkAreaNumber( iArea );
+   return visible;
+}
+
 static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea )
 {
    LETOTABLE * pTable = pArea->pTable;
@@ -1117,7 +1155,8 @@ static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea )
    return pTag && ( pTag->cKeyType == 'N' || pTag->cKeyType == 'D' || pTag->cKeyType == 'L' || fText ) &&
           ( pTag->uiFieldTag || ( pArea->area.cdPage == HB_CDP_PAGE() &&
                                   leto_TransFieldExpression( pArea, pTag ) ) ) &&
-          ! pTag->ForExpr && ! pTag->WhileExpr && ! pTag->fUniqueKey &&
+          leto_TransForSupported( pArea, pTag ) &&
+          ! pTag->WhileExpr && ! pTag->fUniqueKey &&
           ! pTag->fCustom &&
           ( pArea->area.dbfi.fOptimized ? pArea->pTransFilter != NULL :
             ( pArea->area.dbfi.itmCobExpr || ! pArea->area.dbfi.abFilterText ) );
@@ -1297,7 +1336,8 @@ static HB_ERRCODE leto_MoveTransFieldOrder( LETOAREAP pArea, int iDirection, HB_
       {
          PHB_ITEM pValue;
          err = LetoDbGoTo( pTable, pEntry->ulRecNo );
-         if( err != HB_SUCCESS || ( hb_setGetDeleted() && pTable->fDeleted ) || ! leto_TransFilter( pArea ) )
+         if( err != HB_SUCCESS || ( hb_setGetDeleted() && pTable->fDeleted ) ||
+             ! leto_TransFilter( pArea ) || ! leto_TransForVisible( pArea, pTag ) )
             continue;
          pValue = leto_KeyEval( pArea, pTag );
          if( ! leto_TransInScope( pArea, pTag, pValue ) )
@@ -1386,6 +1426,7 @@ static HB_ERRCODE leto_SeekTransFieldField( LETOAREAP pArea, PHB_ITEM pKey, HB_B
             return HB_FAILURE;
          }
          if( !( hb_setGetDeleted() && pTable->fDeleted ) && leto_TransFilter( pArea ) &&
+             leto_TransForVisible( pArea, pTag ) &&
              leto_TransInScope( pArea, pTag, leto_KeyEval( pArea, pTag ) ) &&
              leto_TransSeekCompare( pArea, pTag, leto_KeyEval( pArea, pTag ), pKey ) == 0 )
          {
@@ -1444,7 +1485,8 @@ static HB_ERRCODE leto_SoftSeekTransFieldField( LETOAREAP pArea, PHB_ITEM pKey )
          PHB_ITEM pValue;
          int iCmp;
          err = LetoDbGoTo( pTable, pEntry->ulRecNo );
-         if( err != HB_SUCCESS || ( hb_setGetDeleted() && pTable->fDeleted ) || ! leto_TransFilter( pArea ) )
+         if( err != HB_SUCCESS || ( hb_setGetDeleted() && pTable->fDeleted ) ||
+             ! leto_TransFilter( pArea ) || ! leto_TransForVisible( pArea, pTag ) )
             continue;
          pValue = leto_KeyEval( pArea, pTag );
          if( ! leto_TransInScope( pArea, pTag, pValue ) )

@@ -1,9 +1,23 @@
 # Internal test results
 
-Locally obtained results using synthetic test records. No customer records
-or generated DBF, CDX or FPT files are included in this report.
+Locally obtained results using synthetic records and anonymized measurements.
+No customer records or generated DBF, CDX or FPT files are included.
 Environment identifiers use neutral aliases. Customer names, hostnames,
 addresses and credentials must never be included in test reports.
+
+## Local SQL journal on private copies — local-linux-02
+
+Three private DBF copies, approximately 88–195 MiB each, were tested with
+one-row local SQL updates. Three runs per journal mode alternated between
+snapshot and incremental. Each update and its affected count were verified.
+The incremental median was 12.7% to 29.6% lower across the three copies.
+Temporary copies were removed. No source paths, field names or record values
+are included here.
+
+This small sample includes SQL scan time and is sensitive to cache and
+workload. It does not establish performance for bulk updates or server LETO
+traffic. Keep snapshots as the default and opt in with
+`LETO_LOCAL_INCREMENTAL=1` for suitable managed local writes.
 
 ## Incremental local SQL journal — 2026-12-28
 
@@ -225,3 +239,60 @@ then run `tests/Executar-Integrated-Windows.ps1` in PowerShell.
 The runner retries temporary directory cleanup when Windows retains an
 executable handle. An initial cleanup failure was resolved on the passing
 repeat. See `tests/Integrated-Windows-report.txt`.
+
+## Connection options integration — 2026-12-28
+
+Linux and Windows/Zig builds of the client and server passed. On isolated
+TLS servers, the navigation test and the four-thread DBFCDX comparison
+passed with open-bag, bottom-prefetch and exists/use options both off and
+on. The exists/use test passed with the options enabled. The JOIN
+transaction test also passed with the options enabled on both platforms.
+The Linux JOIN cursor test passed as well.
+
+These were functional checks with synthetic data. No throughput gain was
+measured. All three options remain off by default. In particular, exists/use
+can hold a shared table open until the next request, and bottom-prefetch
+can miss an append from another process during its short cache window.
+
+## Local CDX and NTX batches — 2026-12-28
+
+Linux and Windows/Zig passed commit, rollback and interrupted recovery
+for CDX-only, NTX-only and mixed batches. Each combination ran with
+snapshot and incremental journals. The tests verified the expected index
+files and reopened indexed records after recovery. These are local file
+tests; no network or TLS connection is involved.
+
+## Transactional conditional CDX orders — 2026-12-28
+
+The pending-append test passed on Linux and Windows/Zig with TLS on isolated
+servers. It checks conditional navigation, seeking, and a pending key
+leaving and re-entering the FOR condition. Unique and custom orders remain
+guarded while changes are pending. This check does not establish full
+transactional visibility for every index type.
+
+## Transactional alias identity — 2026-12-28
+
+Linux and Windows/Zig passed the isolated TLS alias test with both shared
+and separate server work areas. It verified equal identities, pending field
+and memo values, indexed seeks and rollback across aliases. This check
+covers equal resolved table names and supported index orders. It does not
+establish equivalence for filesystem links or custom indexes.
+
+## Bulk local SQL journal comparison — local-linux-03, 2026-12-28
+
+A synthetic 12,000-row DBFCDX table (6,516,163 DBF bytes) was updated
+in 6,000 rows per run. Three alternating runs per mode verified all
+updated and untouched rows after each statement.
+
+| Mode | SQL time (ms) | Median (ms) | Observed peak journal bytes |
+| --- | --- | ---: | ---: |
+| Snapshot | 274 / 263 / 255 | 263 | 6,573,603 |
+| Incremental | 285 / 291 / 282 | 285 | 3,278,195 |
+
+Incremental mode used about 50% less observed journal space and took
+about 8% longer in this workload. Journal size was sampled every 2 ms
+and is a lower bound on the actual peak. These results cover one local
+synthetic workload and do not justify changing the snapshot default.
+
+Reproduce with `python3 tests/run_benchmark_local_mass.py` after
+building the RDD on Linux.

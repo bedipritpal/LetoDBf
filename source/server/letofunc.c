@@ -150,6 +150,60 @@ static HB_UINT    s_uiTablesMax = 0;      /* Highest index of table structure, w
 static HB_UINT    s_uiTablesCurr = 0;     /* Current number of opened tables */
 static HB_UINT    s_uiTablesFree = 0;     /* first free table structure */
 static HB_U64 s_ullTableIdentity = 0;     /* protected by the table lock */
+
+/* Separate server work areas may still refer to the same file. Keep their
+   identity shared without sharing their RDD state. Protected by HB_GC_LOCKT. */
+typedef struct _LETO_FILE_ID
+{
+   struct _LETO_FILE_ID * next;
+   char * name;
+   HB_U32 hash;
+   HB_U64 id;
+   HB_ULONG refs;
+} LETO_FILE_ID;
+
+#define LETO_FILE_ID_BUCKETS 1024
+static LETO_FILE_ID * s_fileIds[ LETO_FILE_ID_BUCKETS ];
+
+static HB_U64 leto_FileIdAcquire( const char * name, HB_U32 hash )
+{
+   LETO_FILE_ID ** link = &s_fileIds[ hash % LETO_FILE_ID_BUCKETS ];
+   LETO_FILE_ID * entry;
+   for( entry = *link; entry; entry = entry->next )
+      if( entry->hash == hash && ! strcmp( entry->name, name ) )
+      {
+         ++entry->refs;
+         return entry->id;
+      }
+   entry = ( LETO_FILE_ID * ) hb_xgrab( sizeof( LETO_FILE_ID ) );
+   entry->name = hb_strdup( name );
+   entry->hash = hash;
+   entry->id = ++s_ullTableIdentity;
+   entry->refs = 1;
+   entry->next = *link;
+   *link = entry;
+   return entry->id;
+}
+
+static void leto_FileIdRelease( const char * name, HB_U32 hash )
+{
+   LETO_FILE_ID ** link = &s_fileIds[ hash % LETO_FILE_ID_BUCKETS ];
+   while( *link )
+   {
+      LETO_FILE_ID * entry = *link;
+      if( entry->hash == hash && ! strcmp( entry->name, name ) )
+      {
+         if( --entry->refs == 0 )
+         {
+            *link = entry->next;
+            hb_xfree( entry->name );
+            hb_xfree( entry );
+         }
+         return;
+      }
+      link = &entry->next;
+   }
+}
 static PGLOBESTRU s_globes = NULL;        /* global values for s_tables, n to 1 relation for s_bNoSaveWA */
 static HB_UINT    s_uiGlobesCurr = 0;     /* used with s_bNoSaveWA: current number of active globes */
 static HB_UINT    s_uiIndexMax = 0;       /* Higher index of index structure, which was busy */
@@ -3873,6 +3927,7 @@ static void leto_CloseGlobe( PGLOBESTRU pGStru )
 
    if( pGStru->szTable )
    {
+      leto_FileIdRelease( ( const char * ) pGStru->szTable, pGStru->uiCrc );
       hb_xfree( pGStru->szTable );
       pGStru->szTable = NULL;
    }
@@ -3975,7 +4030,7 @@ static PGLOBESTRU leto_InitGlobe( const char * szTable, HB_U32 uiCrc, HB_UINT ui
    if( pGStru->ulAreas == 1 )
    {
       /* Assigned under HB_GC_LOCKT; never expose an address to clients. */
-      pGStru->ullTableIdentity = ++s_ullTableIdentity;
+      pGStru->ullTableIdentity = leto_FileIdAcquire( szTable, uiCrc );
       pGStru->szTable = ( HB_BYTE * ) hb_xgrab( uiLen + 1 );
       memcpy( pGStru->szTable, szTable, uiLen );
       pGStru->szTable[ uiLen ] = '\0';

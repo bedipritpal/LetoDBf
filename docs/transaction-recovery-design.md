@@ -32,6 +32,17 @@ exclusivas, memo, reposicionamento, busca, commit e rollback.
 `tests/test_transaction_locked_appends.prg` cobre o caso com `FLock()`.
 O teste de isolamento aceita `--file-lock` para verificar dois clientes.
 
+O servidor atribui a mesma identidade aos aliases cujo nome de arquivo
+resolvido é igual, inclusive com `No_Save_WA=0` e `Share_Tables=1`.
+O estado de cada área permanece independente. A identidade vale enquanto
+houver áreas abertas para esse nome no servidor. Caminhos diferentes que
+apontem fisicamente ao mesmo arquivo, como links, não têm equivalência
+garantida. A visibilidade continua limitada às ordens transacionais
+suportadas.
+
+Para verificar os dois modos após compilar o cliente e o servidor, execute
+`python3 tests/run_transaction_alias_identity.py /caminho/letodb`.
+
 O servidor valida referências e locks de registros existentes antes de
 aplicar o lote. Antes de alterar um registro, guarda em memória os valores
 dos campos envolvidos e o estado de exclusão. Em falhas retornadas pelo
@@ -103,7 +114,10 @@ aplicação e não são verificadas automaticamente.
 
 Macros e referências a outras áreas permanecem sem suporte. Outras páginas
 UTF-8 e comparadores personalizados precisam de testes próprios. Ordens
-condicionais, únicas ou customizadas permanecem limitadas. Quando há
+condicionais podem usar a expressão FOR quando ela passa pela mesma
+validação de expressões determinísticas da chave. A condição é avaliada
+na imagem pendente antes de incluir a chave na navegação. Ordens únicas,
+customizadas, com WHILE ou com FOR não validável permanecem limitadas. Quando há
 alterações pendentes, a navegação por uma ordem sem suporte gera erro
 `EG_UNSUPPORTED` para evitar resultados incompletos. Não se deve
 presumir isolamento completo nesses casos. Para executar as suítes com
@@ -227,9 +241,9 @@ DBF, memo e índices, além de testar suas operações reais.
 
 ## CDX order guard validation
 
-The pending-append test verifies that navigation on conditional, unique
-and custom CDX orders is rejected while transaction updates are pending. The TLS test
-passed. These orders remain unsupported for pending transaction navigation.
+The pending-append test covers conditional CDX navigation and changes to
+FOR membership. Unique and custom CDX orders remain rejected during
+pending transaction navigation.
 
 ## Windows recovery ownership validation
 

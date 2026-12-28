@@ -68,6 +68,60 @@
       With length 0 leto_writelog() writes the text as it is, only a negative
       length formats it.
 
+2026-12-28 08:37 UTC-0300  Itamar Lins
+  * tests/benchmark_local_journal.prg, tests/run_benchmark_local_mass.py
+    + Add a bounded synthetic bulk-update journal comparison.
+  * docs/internal-test-results.md, docs/local-dbfcdx-transactions.md
+    ; Record elapsed time and sampled journal space. Retain the snapshot
+      default after the bulk workload showed a time/space tradeoff.
+
+2026-12-28 08:35 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Share file identities across separate server work areas for the same
+      resolved table name, preserving independent RDD state.
+  * tests/test_transaction_alias_identity.prg,
+    tests/run_transaction_alias_identity.py, tests/run_sql_cursor.py
+    ; Check pending values, memo and indexed seeks across aliases on Linux
+      and Windows/TLS in both server work-area modes.
+  * docs/transaction-recovery-design.md
+    ; Document identity lifetime and path limitations.
+
+2026-12-28 08:06 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Allow managed local SQL batches to enlist DBFNTX tables alongside
+      DBFCDX tables. Open same-name NTX indexes within the shared journal.
+  * tests/test_sql_local_batch.prg, tests/run_sql_local_batch.py,
+    tests/Executar-SQLLocalBatch-Windows.ps1
+    ; Verify CDX, NTX and mixed batches with snapshot and incremental
+      journals, including rollback and interrupted recovery.
+  * docs/local-dbfcdx-transactions.md, docs/internal-test-results.md
+    ; Document batch driver selection and supported index limits.
+
+2026-12-28 07:48 UTC-0300  Itamar Lins
+  * include/letocl.h, source/client/leto1.c, source/client/letocl.c
+    + Support deterministic FOR conditions in transactional index navigation.
+      Evaluate membership on pending record images. Keep unique, custom and
+      unsupported expressions guarded.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Cover conditional key changes and document the remaining restrictions.
+
+2026-12-28 07:37 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Fix disconnect log formatting (Pritpal Bedi, PR #5).
+  * source/client/leto1.c, source/client/letocl.c, include/letocl.h,
+    source/server/letofunc.c, source/server/server.prg, bin/letodb.ini
+    + Integrate Pritpal Bedi's optional open-bag, bottom-prefetch and
+      exists/use optimizations (PR #6). Keep all three disabled by default.
+    ! Invalidate prefetched data when another thread changes records.
+  * Readme.txt, tests/test_ahead.prg, tests/test_exists_use.prg,
+    tests/test_lost_connection.prg, tests/test_open.prg
+    ; Document configuration and cache limitations and add regression tests.
+
+2026-12-28 07:19 UTC-0300  Itamar Lins
+  * docs/internal-test-results.md, docs/local-dbfcdx-transactions.md
+    ; Record anonymized local single-row measurements on private copies.
+      Keep snapshots as the default pending broader workload evidence.
+
 2026-12-28 01:53 UTC-0300  Itamar Lins
   * tests/benchmark_local_batch.prg, tests/run_benchmark_local_batch.py,
     tests/Executar-Benchmark-LocalBatch-Windows.ps1,

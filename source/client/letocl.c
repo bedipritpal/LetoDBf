@@ -3595,6 +3595,8 @@ static void LetoDbFreeTagExtra( LETOTAGINFO * pTagInfo )
 
    if( pExtra->pKeyItem != NULL )
       hb_vmDestroyBlockOrMacro( pExtra->pKeyItem );
+   if( pExtra->pForItem != NULL )
+      hb_vmDestroyBlockOrMacro( pExtra->pForItem );
    if( pExtra->pTopScope )
       hb_itemRelease( pExtra->pTopScope );
    if( pExtra->pBottomScope )
