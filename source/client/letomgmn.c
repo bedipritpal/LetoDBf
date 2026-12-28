@@ -2123,7 +2123,7 @@ static void LETO_MGGETTIME_impl( void )
             ptrEnd = strchr( ptr, ';' );
             if( ! ptrEnd )
                break;
-            hb_itemPutCL( pTmp, ptr, ptrEnd - ptr );
+            pTmp = hb_itemPutCL( pTmp, ptr, ptrEnd - ptr );
             ptr = ptrEnd + 1;
             if( i == 1 )
             {

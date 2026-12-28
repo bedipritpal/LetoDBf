@@ -1,0 +1,2 @@
+Windows integrated regression 2026-12-27T19:09:56.0072098-03:00
+10 checks passed; peak CPU=49%; minimum free MB=3325

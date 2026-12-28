@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sys/wait.h>
 #include <stdint.h>
 #include <inttypes.h>
 
@@ -28,10 +29,14 @@
 static int rootfd = -1, buildfd = -1;
 static char rootpath[ PATH_MAX ];
 static HB_BOOL enabled = HB_FALSE, poisoned = HB_FALSE, sealed = HB_FALSE;
+static HB_BOOL localmode = HB_FALSE;
 static pthread_rwlock_t journalGate = PTHREAD_RWLOCK_INITIALIZER;
 static char ** files;
 static size_t count;
 static uint64_t hashes[ MAX_FILES ];
+#if defined( LETO_CLIENT_JOURNAL )
+extern HB_BOOL leto_LocalUndoRecover( const char * root );
+#endif
 
 static int writeall( int fd, const void * data, size_t len )
 {
@@ -172,7 +177,7 @@ static int cleandir( const char * name )
    {
       const char * p = e->d_name;
       if( ! strcmp( p, "." ) || ! strcmp( p, ".." ) ) continue;
-      if( strcmp( p, "manifest" ) )
+      if( strcmp( p, "manifest" ) && strcmp( p, "incremental" ) && strcmp( p, "undo" ) )
       {
          while( *p >= '0' && *p <= '9' ) ++p;
          if( *p || ! *e->d_name ) { ok = 0; break; }
@@ -251,10 +256,9 @@ static int restore( void )
    return cleandir( DONE );
 }
 
-HB_BOOL leto_JournalInit( const char * root, HB_BOOL shareTables, HB_BOOL noSaveWA )
+static HB_BOOL journalinit( const char * root, HB_BOOL shareTables, HB_BOOL noSaveWA, HB_BOOL requested )
 {
-   const char * opt = getenv( "LETO_TX_RECOVERY" );
-   HB_BOOL requested = opt && ! strcmp( opt, "1" );
+   if( rootfd >= 0 ) return HB_FALSE;
    if( ! root || ! *root || ! realpath( root, rootpath ) || ! strcmp( rootpath, "/" ) )
       return ! requested;
    if( requested && ( shareTables || ! noSaveWA ) ) return HB_FALSE;
@@ -268,11 +272,133 @@ HB_BOOL leto_JournalInit( const char * root, HB_BOOL shareTables, HB_BOOL noSave
       struct stat st;
       return fstatat( rootfd, ACTIVE, &st, AT_SYMLINK_NOFOLLOW ) != 0 && errno == ENOENT;
    }
-   if( ! cleandir( BUILD ) || ! cleandir( DONE ) || ! restore() ) return HB_FALSE;
+   if( ! cleandir( BUILD ) || ! cleandir( DONE ) ) return HB_FALSE;
+#if defined( LETO_CLIENT_JOURNAL )
+   if( localmode )
+   {
+      int dir = openat( rootfd, ACTIVE, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC );
+      if( dir >= 0 )
+      {
+         struct stat st;
+         int marker = openat( dir, "incremental", O_RDONLY | O_NOFOLLOW | O_CLOEXEC );
+         if( marker >= 0 )
+         {
+            int valid = ! fstat( dir, &st ) && st.st_uid == geteuid() && !( st.st_mode & 0077 ) &&
+                        ! fstat( marker, &st ) && S_ISREG( st.st_mode ) && st.st_size == 0 &&
+                        st.st_uid == geteuid() && st.st_nlink == 1;
+            close( marker ); close( dir );
+            if( ! valid || ! leto_LocalUndoRecover( rootpath ) ||
+                renameat( rootfd, ACTIVE, rootfd, DONE ) || fsync( rootfd ) || ! cleandir( DONE ) )
+               return HB_FALSE;
+         }
+         else { close( dir ); if( errno != ENOENT ) return HB_FALSE; }
+      }
+      else if( errno != ENOENT ) return HB_FALSE;
+   }
+#endif
+   if( ! restore() ) return HB_FALSE;
    files = ( char ** ) calloc( MAX_FILES, sizeof( char * ) );
    if( ! files ) return HB_FALSE;
    enabled = HB_TRUE;
    return HB_TRUE;
+}
+
+#if defined( LETO_CLIENT_JOURNAL )
+HB_BOOL leto_JournalDeltaBuild( char * path, size_t capacity )
+{
+   int marker, n;
+   if( ! localmode || rootfd < 0 || buildfd >= 0 || ! path ) return HB_FALSE;
+   n = snprintf( path, capacity, "%s/%s/undo", rootpath, BUILD );
+   if( n < 0 || ( size_t ) n >= capacity || mkdirat( rootfd, BUILD, 0700 ) ) return HB_FALSE;
+   buildfd = openat( rootfd, BUILD, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC );
+   if( buildfd < 0 ) { cleandir( BUILD ); return HB_FALSE; }
+   marker = openat( buildfd, "incremental", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600 );
+   if( marker < 0 ) { close( buildfd ); buildfd = -1; cleandir( BUILD ); return HB_FALSE; }
+   n = fsync( marker ); close( marker );
+   if( n ) { close( buildfd ); buildfd = -1; cleandir( BUILD ); return HB_FALSE; }
+   return HB_TRUE;
+}
+HB_BOOL leto_JournalDeltaPublish( void )
+{
+   int ok;
+   if( buildfd < 0 ) return HB_FALSE;
+   ok = fsync( buildfd ) == 0;
+   close( buildfd ); buildfd = -1;
+   if( ! ok || renameat( rootfd, BUILD, rootfd, ACTIVE ) ) return HB_FALSE;
+   /* A failed directory sync leaves ACTIVE in place for recovery. */
+   return fsync( rootfd ) == 0;
+}
+HB_BOOL leto_JournalDeltaRetire( void )
+{
+   return rootfd >= 0 && renameat( rootfd, ACTIVE, rootfd, DONE ) == 0 &&
+          fsync( rootfd ) == 0 && cleandir( DONE );
+}
+void leto_JournalDeltaCancel( void )
+{
+   if( buildfd >= 0 ) { close( buildfd ); buildfd = -1; }
+   if( rootfd >= 0 ) cleandir( BUILD );
+}
+#endif
+
+HB_BOOL leto_JournalInit( const char * root, HB_BOOL shareTables, HB_BOOL noSaveWA )
+{
+   const char * opt = getenv( "LETO_TX_RECOVERY" );
+   return journalinit( root, shareTables, noSaveWA, opt && ! strcmp( opt, "1" ) );
+}
+HB_BOOL leto_JournalInitLocal( const char * root )
+{
+   if( rootfd >= 0 ) return HB_FALSE;
+   localmode = HB_TRUE;
+   if( journalinit( root, HB_FALSE, HB_TRUE, HB_TRUE ) ) return HB_TRUE;
+   leto_JournalCloseLocal();
+   return HB_FALSE;
+}
+void leto_JournalCloseLocal( void )
+{
+   if( ! localmode ) return;
+   if( buildfd >= 0 ) { close( buildfd ); buildfd = -1; }
+   if( rootfd >= 0 ) { close( rootfd ); rootfd = -1; }
+   freefiles();
+   enabled = poisoned = sealed = localmode = HB_FALSE;
+}
+HB_BOOL leto_JournalRollbackLocal( void )
+{
+   HB_BOOL ok;
+   if( ! localmode || ! sealed ) return HB_FALSE;
+   ok = restore();
+   if( ok ) { sealed = poisoned = HB_FALSE; freefiles(); }
+   return ok;
+}
+
+/* Closing a second descriptor in the RDD process can release its DBF locks.
+   Copy in a child which only uses async-signal-safe file operations. */
+static int localcopy( const char * rel, int dst, uint64_t * hash )
+{
+   int pipefd[ 2 ], status, ok;
+   pid_t child;
+   if( pipe( pipefd ) ) return 0;
+   child = fork();
+   if( child == 0 )
+   {
+      int src;
+      uint64_t h;
+      close( pipefd[ 0 ] );
+      src = openrelative( rel, O_RDONLY );
+      ok = src >= 0 && copyfd( src, dst, &h ) && writeall( pipefd[ 1 ], &h, sizeof( h ) );
+      if( src >= 0 ) close( src );
+      close( pipefd[ 1 ] );
+      _exit( ok ? 0 : 1 );
+   }
+   close( pipefd[ 1 ] );
+   ok = child > 0 && readexact( pipefd[ 0 ], ( char * ) hash, sizeof( *hash ) );
+   close( pipefd[ 0 ] );
+   if( child > 0 )
+   {
+      while( waitpid( child, &status, 0 ) < 0 )
+         if( errno != EINTR ) return 0;
+      ok = ok && WIFEXITED( status ) && WEXITSTATUS( status ) == 0;
+   }
+   return ok;
 }
 
 HB_BOOL leto_JournalEnabled( void ) { return enabled; }
@@ -317,13 +443,14 @@ HB_BOOL leto_JournalAdd( const char * path, HB_BOOL optional )
    if( buildfd < 0 || ! relativepath( path, rel ) ) return HB_FALSE;
    for( i = 0; i < count; ++i ) if( ! strcmp( files[ i ], rel ) ) return HB_TRUE;
    if( count >= MAX_FILES ) return HB_FALSE;
-   src = openrelative( rel, O_RDONLY );
-   if( src < 0 ) return HB_FALSE;
+   src = localmode ? -1 : openrelative( rel, O_RDONLY );
+   if( ! localmode && src < 0 ) return HB_FALSE;
    snprintf( name, sizeof( name ), "%zu", count );
    dst = openat( buildfd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600 );
-   if( dst < 0 || ! copyfd( src, dst, &hashes[ count ] ) )
-   { if( dst >= 0 ) close( dst ); close( src ); return HB_FALSE; }
-   close( src ); close( dst );
+   if( dst < 0 || ! ( localmode ? localcopy( rel, dst, &hashes[ count ] ) : copyfd( src, dst, &hashes[ count ] ) ) )
+   { if( dst >= 0 ) close( dst ); if( src >= 0 ) close( src ); return HB_FALSE; }
+   if( src >= 0 ) close( src );
+   close( dst );
    files[ count ] = strdup( rel );
    if( ! files[ count ] ) return HB_FALSE;
    ++count;
@@ -382,6 +509,9 @@ HB_BOOL leto_JournalFinish( HB_BOOL success )
    return HB_TRUE;
 }
 #elif ! defined( HB_OS_WIN )
+HB_BOOL leto_JournalInitLocal( const char * root ) { ( void ) root; return HB_FALSE; }
+void leto_JournalCloseLocal( void ) {}
+HB_BOOL leto_JournalRollbackLocal( void ) { return HB_FALSE; }
 HB_BOOL leto_JournalInit( const char * root, HB_BOOL shareTables, HB_BOOL noSaveWA )
 { ( void ) root; ( void ) shareTables; ( void ) noSaveWA; return getenv( "LETO_TX_RECOVERY" ) == NULL || strcmp( getenv( "LETO_TX_RECOVERY" ), "1" ); }
 HB_BOOL leto_JournalEnabled( void ) { return HB_FALSE; }

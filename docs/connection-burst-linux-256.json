@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "transport": "TLS",
+  "data": "synthetic",
+  "programs": 32,
+  "threads_per_program": 8,
+  "reads_per_connection": 3,
+  "runs": [
+    {
+      "build": "before",
+      "repeat": 1,
+      "connections": 256,
+      "elapsed_seconds": 5.635,
+      "connect": {
+        "median_ms": 2640.0,
+        "p95_ms": 5131,
+        "max_ms": 5331
+      },
+      "session": {
+        "median_ms": 5165.5,
+        "p95_ms": 5453,
+        "max_ms": 5508
+      },
+      "integrity": "passed"
+    },
+    {
+      "build": "after",
+      "repeat": 1,
+      "connections": 256,
+      "elapsed_seconds": 1.006,
+      "connect": {
+        "median_ms": 320.0,
+        "p95_ms": 627,
+        "max_ms": 675
+      },
+      "session": {
+        "median_ms": 810.0,
+        "p95_ms": 927,
+        "max_ms": 970
+      },
+      "integrity": "passed"
+    },
+    {
+      "build": "after",
+      "repeat": 2,
+      "connections": 256,
+      "elapsed_seconds": 0.967,
+      "connect": {
+        "median_ms": 386.0,
+        "p95_ms": 612,
+        "max_ms": 722
+      },
+      "session": {
+        "median_ms": 775.0,
+        "p95_ms": 883,
+        "max_ms": 950
+      },
+      "integrity": "passed"
+    },
+    {
+      "build": "before",
+      "repeat": 2,
+      "connections": 256,
+      "elapsed_seconds": 5.659,
+      "connect": {
+        "median_ms": 2653.0,
+        "p95_ms": 5151,
+        "max_ms": 5381
+      },
+      "session": {
+        "median_ms": 5189.0,
+        "p95_ms": 5493,
+        "max_ms": 5562
+      },
+      "integrity": "passed"
+    },
+    {
+      "build": "before",
+      "repeat": 3,
+      "connections": 256,
+      "elapsed_seconds": 5.622,
+      "connect": {
+        "median_ms": 2663.0,
+        "p95_ms": 5156,
+        "max_ms": 5371
+      },
+      "session": {
+        "median_ms": 5184.0,
+        "p95_ms": 5479,
+        "max_ms": 5545
+      },
+      "integrity": "passed"
+    },
+    {
+      "build": "after",
+      "repeat": 3,
+      "connections": 256,
+      "elapsed_seconds": 0.867,
+      "connect": {
+        "median_ms": 318.5,
+        "p95_ms": 517,
+        "max_ms": 544
+      },
+      "session": {
+        "median_ms": 703.5,
+        "p95_ms": 798,
+        "max_ms": 834
+      },
+      "integrity": "passed"
+    }
+  ]
+}

@@ -8525,6 +8525,24 @@ static void leto_SqlReleaseAreas( LETOCONNECTION * pConnection )
    hb_rddSelectWorkAreaNumber( iOldArea );
 }
 
+static void leto_LockTransArea( void );
+
+/* Compare actual connection objects, including thread-local connection pools. */
+HB_FUNC( LETO_SQLSAMECONNECTION )
+{
+   LETOAREAP a, b;
+   HB_BOOL same = HB_FALSE;
+   leto_mtxLock();
+   a = ( LETOAREAP ) hb_rddGetWorkAreaPointer( hb_parni( 1 ) );
+   b = ( LETOAREAP ) hb_rddGetWorkAreaPointer( hb_parni( 2 ) );
+   if( a && b && leto_CheckArea( a ) && leto_CheckArea( b ) &&
+       a->pTable && b->pTable )
+      same = letoGetConnPool( a->pTable->uiConnection ) ==
+             letoGetConnPool( b->pTable->uiConnection );
+   hb_retl( same );
+   leto_mtxUnlock();
+}
+
 HB_FUNC( LETO_SQLCANJOIN )
 {
    LETOCONNECTION * pConnection;
@@ -8536,7 +8554,26 @@ HB_FUNC( LETO_SQLCANJOIN )
    leto_mtxUnlock();
 }
 
-static void leto_LockTransArea( void );
+/* Identify the owning transaction without issuing a server request. */
+HB_FUNC( LETO_SQLTRANSACTIONTOKEN )
+{
+   LETOAREAP pArea;
+   LETOCONNECTION * pConnection;
+   leto_mtxLock();
+   pArea = ( LETOAREAP ) hb_rddGetWorkAreaPointer( hb_parni( 1 ) );
+   if( pArea && leto_CheckArea( pArea ) && pArea->pTable &&
+       ( pConnection = letoGetConnPool( pArea->pTable->uiConnection ) ) != NULL &&
+       pConnection->fTransActive && pConnection->pTransOwner == leto_SqlStack() &&
+       ! pConnection->fSqlRollbackOnly )
+   {
+      hb_reta( 2 );
+      hb_arraySetNI( hb_stackReturnItem(), 1, pArea->pTable->uiConnection );
+      hb_arraySetNInt( hb_stackReturnItem(), 2, ( HB_MAXINT ) pConnection->ullTransEpoch );
+   }
+   else
+      hb_ret();
+   leto_mtxUnlock();
+}
 
 HB_FUNC( LETO_SQLRETAINAREA )
 {

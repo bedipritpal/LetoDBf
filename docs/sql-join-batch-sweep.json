@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-27",
+  "revision": "72885760446cbbd894b1882e5628ae592171804a",
+  "environment_alias": "local-linux-01",
+  "transport": "TLS",
+  "workload": {
+    "clients": 4,
+    "rows_per_client": 100,
+    "rounds": 2,
+    "partition": "shared",
+    "data": "synthetic"
+  },
+  "runs": [
+    {
+      "batch": 5,
+      "run": 1,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 6.293,
+      "joined_rows_per_second": 127.12,
+      "batch_latency_ms": {
+        "samples": 160,
+        "median": 137.0,
+        "p95": 271,
+        "max": 657
+      },
+      "conflicts_retried": 14,
+      "integrity": "passed"
+    },
+    {
+      "batch": 5,
+      "run": 2,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 6.635,
+      "joined_rows_per_second": 120.57,
+      "batch_latency_ms": {
+        "samples": 160,
+        "median": 142.5,
+        "p95": 281,
+        "max": 713
+      },
+      "conflicts_retried": 20,
+      "integrity": "passed"
+    },
+    {
+      "batch": 5,
+      "run": 3,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 6.53,
+      "joined_rows_per_second": 122.52,
+      "batch_latency_ms": {
+        "samples": 160,
+        "median": 137.0,
+        "p95": 332,
+        "max": 490
+      },
+      "conflicts_retried": 19,
+      "integrity": "passed"
+    },
+    {
+      "batch": 10,
+      "run": 1,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 3.227,
+      "joined_rows_per_second": 247.89,
+      "batch_latency_ms": {
+        "samples": 80,
+        "median": 127.5,
+        "p95": 267,
+        "max": 571
+      },
+      "conflicts_retried": 12,
+      "integrity": "passed"
+    },
+    {
+      "batch": 10,
+      "run": 2,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 3.304,
+      "joined_rows_per_second": 242.12,
+      "batch_latency_ms": {
+        "samples": 80,
+        "median": 138.5,
+        "p95": 274,
+        "max": 569
+      },
+      "conflicts_retried": 12,
+      "integrity": "passed"
+    },
+    {
+      "batch": 10,
+      "run": 3,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 3.135,
+      "joined_rows_per_second": 255.16,
+      "batch_latency_ms": {
+        "samples": 80,
+        "median": 122.5,
+        "p95": 281,
+        "max": 726
+      },
+      "conflicts_retried": 9,
+      "integrity": "passed"
+    },
+    {
+      "batch": 50,
+      "run": 1,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.563,
+      "joined_rows_per_second": 511.99,
+      "batch_latency_ms": {
+        "samples": 16,
+        "median": 225.0,
+        "p95": 1096,
+        "max": 1096
+      },
+      "conflicts_retried": 18,
+      "integrity": "passed"
+    },
+    {
+      "batch": 50,
+      "run": 2,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.52,
+      "joined_rows_per_second": 526.36,
+      "batch_latency_ms": {
+        "samples": 16,
+        "median": 288.0,
+        "p95": 613,
+        "max": 613
+      },
+      "conflicts_retried": 19,
+      "integrity": "passed"
+    },
+    {
+      "batch": 50,
+      "run": 3,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.519,
+      "joined_rows_per_second": 526.76,
+      "batch_latency_ms": {
+        "samples": 16,
+        "median": 259.0,
+        "p95": 684,
+        "max": 684
+      },
+      "conflicts_retried": 20,
+      "integrity": "passed"
+    },
+    {
+      "batch": 100,
+      "run": 1,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.531,
+      "joined_rows_per_second": 522.55,
+      "batch_latency_ms": {
+        "samples": 8,
+        "median": 399.5,
+        "p95": 1174,
+        "max": 1174
+      },
+      "conflicts_retried": 24,
+      "integrity": "passed"
+    },
+    {
+      "batch": 100,
+      "run": 2,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.947,
+      "joined_rows_per_second": 410.93,
+      "batch_latency_ms": {
+        "samples": 8,
+        "median": 663.0,
+        "p95": 1379,
+        "max": 1379
+      },
+      "conflicts_retried": 27,
+      "integrity": "passed"
+    },
+    {
+      "batch": 100,
+      "run": 3,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.719,
+      "joined_rows_per_second": 465.43,
+      "batch_latency_ms": {
+        "samples": 8,
+        "median": 683.0,
+        "p95": 1342,
+        "max": 1342
+      },
+      "conflicts_retried": 29,
+      "integrity": "passed"
+    }
+  ],
+  "notes": [
+    "Recovery enabled. Three successful runs per batch size. One initial attempt at batch 10 run 2 failed during seed startup and was excluded; the repeated run passed."
+  ]
+}

@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-27",
+  "revision": "44fe340cfd9a045e092a0bb6e3d943edda433419",
+  "environment_alias": "local-linux-01",
+  "transport": "TLS",
+  "workload": {
+    "clients": 4,
+    "rows_per_client": 100,
+    "rounds": 2,
+    "partition": "shared",
+    "data": "synthetic"
+  },
+  "runs": [
+    {
+      "batch": 1,
+      "run": 1,
+      "recovery": "off",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 24.396,
+      "joined_rows_per_second": 32.79,
+      "batch_latency_ms": {
+        "samples": 800,
+        "median": 101.5,
+        "p95": 237,
+        "max": 502
+      },
+      "conflicts_retried": 14,
+      "integrity": "passed"
+    },
+    {
+      "batch": 1,
+      "run": 1,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 32.204,
+      "joined_rows_per_second": 24.84,
+      "batch_latency_ms": {
+        "samples": 800,
+        "median": 143.0,
+        "p95": 289,
+        "max": 660
+      },
+      "conflicts_retried": 25,
+      "integrity": "passed"
+    },
+    {
+      "batch": 1,
+      "run": 2,
+      "recovery": "off",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 26.549,
+      "joined_rows_per_second": 30.13,
+      "batch_latency_ms": {
+        "samples": 800,
+        "median": 114.0,
+        "p95": 262,
+        "max": 738
+      },
+      "conflicts_retried": 31,
+      "integrity": "passed"
+    },
+    {
+      "batch": 1,
+      "run": 2,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 32.434,
+      "joined_rows_per_second": 24.67,
+      "batch_latency_ms": {
+        "samples": 800,
+        "median": 144.0,
+        "p95": 293,
+        "max": 609
+      },
+      "conflicts_retried": 40,
+      "integrity": "passed"
+    },
+    {
+      "batch": 1,
+      "run": 3,
+      "recovery": "off",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 26.774,
+      "joined_rows_per_second": 29.88,
+      "batch_latency_ms": {
+        "samples": 800,
+        "median": 116.0,
+        "p95": 286,
+        "max": 637
+      },
+      "conflicts_retried": 54,
+      "integrity": "passed"
+    },
+    {
+      "batch": 1,
+      "run": 3,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 33.106,
+      "joined_rows_per_second": 24.16,
+      "batch_latency_ms": {
+        "samples": 800,
+        "median": 154.0,
+        "p95": 307,
+        "max": 869
+      },
+      "conflicts_retried": 70,
+      "integrity": "passed"
+    },
+    {
+      "batch": 25,
+      "run": 1,
+      "recovery": "off",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.935,
+      "joined_rows_per_second": 413.52,
+      "batch_latency_ms": {
+        "samples": 32,
+        "median": 195.0,
+        "p95": 492,
+        "max": 592
+      },
+      "conflicts_retried": 12,
+      "integrity": "passed"
+    },
+    {
+      "batch": 25,
+      "run": 1,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 2.196,
+      "joined_rows_per_second": 364.23,
+      "batch_latency_ms": {
+        "samples": 32,
+        "median": 186.5,
+        "p95": 522,
+        "max": 914
+      },
+      "conflicts_retried": 14,
+      "integrity": "passed"
+    },
+    {
+      "batch": 25,
+      "run": 2,
+      "recovery": "off",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.814,
+      "joined_rows_per_second": 440.99,
+      "batch_latency_ms": {
+        "samples": 32,
+        "median": 155.5,
+        "p95": 554,
+        "max": 627
+      },
+      "conflicts_retried": 15,
+      "integrity": "passed"
+    },
+    {
+      "batch": 25,
+      "run": 2,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.816,
+      "joined_rows_per_second": 440.45,
+      "batch_latency_ms": {
+        "samples": 32,
+        "median": 163.0,
+        "p95": 513,
+        "max": 606
+      },
+      "conflicts_retried": 13,
+      "integrity": "passed"
+    },
+    {
+      "batch": 25,
+      "run": 3,
+      "recovery": "off",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.646,
+      "joined_rows_per_second": 486.06,
+      "batch_latency_ms": {
+        "samples": 32,
+        "median": 140.5,
+        "p95": 426,
+        "max": 699
+      },
+      "conflicts_retried": 14,
+      "integrity": "passed"
+    },
+    {
+      "batch": 25,
+      "run": 3,
+      "recovery": "on",
+      "joined_rows_updated": 800,
+      "dbf_records_updated": 1600,
+      "elapsed_seconds": 1.563,
+      "joined_rows_per_second": 511.69,
+      "batch_latency_ms": {
+        "samples": 32,
+        "median": 147.0,
+        "p95": 395,
+        "max": 599
+      },
+      "conflicts_retried": 8,
+      "integrity": "passed"
+    }
+  ],
+  "notes": [
+    "Three runs per configuration. Recovery modes run off then on. Local loopback."
+  ]
+}

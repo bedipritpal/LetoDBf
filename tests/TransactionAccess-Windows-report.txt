@@ -1,0 +1,2 @@
+Windows access validation 2026-12-27T18:59:54.9577480-03:00
+7 scenarios passed; peak CPU=43%; minimum free MB=3357

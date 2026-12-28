@@ -105,14 +105,133 @@ The default RDD for mapped sources is DBFCDX. With LETO, the server's
 configured RDD and access rules apply. SQL execution takes place in the
 client, so scans can generate network traffic. Use a simple CDX tag on the
 joined field for indexed lookups. Conditional, unique and custom tags are
-not used for join lookups.
+not used for join lookups. When no suitable tag is available, the client
+builds a bounded lookup for scalar join keys. It falls back to scans when
+the lookup exceeds 32,768 entries or its estimated 4 MiB budget per source.
+Inside a transaction, lookups are built from the visible buffered records
+instead of using potentially stale CDX keys.
 
 Supported syntax includes SELECT field lists or *, FROM with aliases,
-INNER JOIN / JOIN with a single field equality, WHERE with comparisons
-joined by AND, and ORDER BY with ASC or DESC. String literals use single
+INNER JOIN / JOIN and LEFT [OUTER] JOIN with a single field equality,
+WHERE with comparisons or IS [NOT] NULL joined by AND, and ORDER BY with
+ASC or DESC. LEFT JOIN is available through `leto_SQLQuery()` only.
+Unmatched fields are returned as NIL. String literals use single
 quotes. Each query is limited to 100,000 result rows. Deleted records are
-excluded. Queries do not provide a transactional snapshot. SQL functions,
-aggregation, OR and outer joins are not yet supported.
+excluded. Queries do not provide a transactional snapshot. OR, RIGHT and
+FULL joins are not yet supported.
+
+### SQL aggregates
+
+`leto_SQLQuery()` supports `COUNT(*)`, `COUNT(field)`, `SUM(field)`,
+`AVG(field)`, `MIN(field)` and `MAX(field)`, with optional `GROUP BY`.
+For example
+
+```harbour
+aRows := leto_SQLQuery( "SELECT category, SUM(qty) AS total " + ;
+   "FROM stock GROUP BY category ORDER BY total DESC", NIL, @cError )
+```
+
+Use `ORDER BY` with a grouped field or a SELECT alias. Selected fields
+outside an aggregate must appear in GROUP BY. SUM and AVG require numeric
+fields. COUNT(field) ignores NIL, including unmatched LEFT JOIN fields.
+An ungrouped empty input returns one row with zero counts and NIL for the
+other aggregates. Empty grouped input returns no rows.
+
+Aggregation runs in the client. Groups are limited to 100,000 and an
+estimated 64 MiB of group state. Numeric arithmetic uses Harbour numeric
+semantics. DISTINCT, HAVING, aggregate expressions and aggregate cursors
+are unsupported.
+
+### Editable SQL cursors
+
+`leto_SQLCursor()` opens a Harbour work area for a single-table SELECT.
+It supports field lists, WHERE comparisons joined by AND, and ORDER BY.
+The returned alias is selected on success. On failure it returns NIL and
+sets the error argument. The optional fourth argument uses the same source
+mapping as `leto_SQLQuery()`.
+
+```harbour
+cAlias := leto_SQLCursor( ;
+   "SELECT CODIGO, QUANTIDADE FROM ESTOQUE WHERE QUANTIDADE < 10", ;
+   "CUR", @cError )
+IF cAlias != NIL
+   IF ! Eof() .AND. RLock()
+      FieldPut( FieldPos( "QUANTIDADE" ), 80 )
+      // Alternatively, REPLACE QUANTIDADE WITH 80
+      dbUnlock()
+   ENDIF
+   dbCloseArea()
+ELSE
+   ? cError
+ENDIF
+```
+
+FieldPut and REPLACE write to the original DBF. Each write obtains a record
+lock if one is not already held, compares the source record with the
+opening snapshot under the lock, and commits the field change. A changed,
+deleted or locked record is rejected with an RDD error. An explicit
+RLock can retain the lock across several field writes. Close the cursor to
+release its source area and locks. The cursor keeps its original membership
+and ordering until reopened.
+
+Harbour's `FieldPut( n, NIL )` does nothing. `hb_FieldPut( n, NIL )` forwards
+NIL to the RDD. This DBF cursor rejects NIL with a datatype error because
+it does not represent SQL NULL.
+
+JOIN cursors are also supported. A plain JOIN is read-only. To stage
+updates to source fields, add `FOR UPDATE` to the query:
+
+```harbour
+cAlias := leto_SQLCursor( ;
+   "SELECT s.QTY, p.PRICE FROM STOCK s JOIN PRICES p ON s.ID = p.ITEM FOR UPDATE", ;
+   "CUR", @cError )
+IF cAlias != NIL
+   FieldPut( FieldPos( "QTY" ), 80 )
+   IF ! leto_SQLCursorCommit( @cError )
+      ? cError
+   ENDIF
+   dbCloseArea()
+ENDIF
+```
+
+JOIN edits are staged in the cursor. `leto_SQLCursorCommit(@cError)` locks
+and validates the changed source records, then writes them in one LETO
+transaction, or submits them to an existing caller-owned transaction.
+`leto_SQLCursorRollback()` discards staged edits. Closing
+the cursor also discards uncommitted edits. JOIN cursors do not support
+RLock or dbCommit as a substitute for the explicit commit function.
+If the connection fails during commit, the outcome may be unknown; close
+and reopen the cursor to verify the data before retrying.
+
+Writable JOINs require distinct tables on the same LETO connection and
+server support for table identity. Local DBFCDX, mixed connections and
+self-joins remain read-only. Select unique output names with `AS` when
+necessary. A JOIN opened inside an active LETO transaction uses the
+caller's connection and transaction. `leto_SQLCursorCommit(@cError)`
+validates and submits its staged changes to that transaction. The caller
+must still call `leto_CommitTransaction()` or `leto_Rollback()`.
+A write failure after submission begins makes the transaction rollback-only.
+Locks and retained source areas remain under the caller's transaction
+until it ends. Close the cursor and reopen it after the transaction ends.
+`leto_SQLCursorRollback()` discards only edits still staged in the cursor.
+It cannot undo changes already submitted to the outer transaction.
+
+The cursor excludes appends, deletes and file locks. Single-table cursors
+cannot be opened inside an active LETO transaction. The cursor is local to
+the opening thread and connection. The snapshot is limited to 100,000 rows
+and an estimated 64 MiB of field data. It reads all source fields for
+conflict detection, including memo fields. For large updates use SQLExec.
+
+Build and test with `hbmk2 rddleto.hbp` and
+`hbmk2 tests/test_sql_cursor.prg -Llib -lrddleto -lssl -lcrypto`.
+Run the test in an empty temporary directory. The TLS integration test
+can be run with `python3 tests/run_sql_cursor.py /path/to/letodb /path/to/test_sql_cursor`.
+
+For independent-client lock validation, build
+`tests/test_sql_join_lock.prg` with the same libraries and run
+`python3 tests/run_sql_join_lock.py /path/to/letodb /path/to/test_sql_join_lock`.
+The test uses a temporary TLS server and verifies that a locked record
+prevents the entire JOIN update.
 
 ### SQL writes through LETO
 

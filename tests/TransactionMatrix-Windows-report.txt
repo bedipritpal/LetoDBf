@@ -1,0 +1,6 @@
+Windows transaction matrix 2026-12-27T18:12:58.9738202-03:00
+cdx-fpt OK peak_CPU=50% minimum_free_MB=3350
+ntx-dbt OK peak_CPU=48% minimum_free_MB=3346
+cdx-smt OK peak_CPU=36% minimum_free_MB=3351
+ntx-smt OK peak_CPU=50% minimum_free_MB=3354
+RESULTADO GERAL: OK

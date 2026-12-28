@@ -12,8 +12,16 @@ PROCEDURE Main(cPort,cMode,cFlag)
       ErrorLevel(2)
       RETURN
    ENDIF
+#ifdef TEST_SMT
+#ifdef TEST_NTX
+   LETO_DBDRIVER("DBFNTX","SMT")
+#else
+   LETO_DBDRIVER("DBFCDX","SMT")
+#endif
+#else
 #ifdef TEST_NTX
    LETO_DBDRIVER("DBFNTX","DBT")
+#endif
 #endif
    DO CASE
    CASE cMode=="seed"

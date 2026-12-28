@@ -1,0 +1,11 @@
+Windows TLS burst 2026-12-27T17:35:23.9591385-03:00
+Build rddleto
+Build letodb
+Build burst
+2x4 OK peak_CPU=24% minimum_free_MB=3168
+4x4 OK peak_CPU=40% minimum_free_MB=3192
+8x4 OK peak_CPU=44% minimum_free_MB=3188
+8x8 OK peak_CPU=50% minimum_free_MB=3195
+16x8 OK peak_CPU=50% minimum_free_MB=3065
+32x8 OK peak_CPU=51% minimum_free_MB=3117
+RESULTADO GERAL: OK

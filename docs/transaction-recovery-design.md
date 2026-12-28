@@ -156,8 +156,10 @@ desconexão durante cada fase. Para recuperação, interromper um servidor
 descartável em pontos controlados de escrita, sincronização, publicação
 e recuperação. Verificar DBF, memo e todas as tags após cada reinício.
 
-Estas etapas incluem requisitos que permanecem pendentes para cobertura
-completa de todos os formatos e modos de acesso.
+A matriz de recuperação cobre os formatos DBFCDX e DBFNTX com memos
+FPT, DBT e SMT nas combinações suportadas. A recuperação física exige
+acesso exclusivo pelo servidor com `Share_Tables=0` e `No_Save_WA=1`.
+Escritores externos e acesso compartilhado direto ficam fora dessa garantia.
 
 O teste de aceitação Linux `tests/run_transaction_crash.py` agora simula
 quedas durante a aplicação e durante a recuperação, reiniciando o servidor
@@ -167,9 +169,40 @@ No Windows, execute `python tests/run_transaction_crash_windows.py`
 em NTFS local após compilar `rddleto.hbp`. O teste também verifica
 interrupção da recuperação e concorrência entre clientes.
 
-Para validar DBFNTX/DBT, defina `LETO_TEST_NTX=1` no ambiente do teste
+Para validar SMT, defina `LETO_TEST_SMT=1`. Para validar DBFNTX/DBT,
+defina `LETO_TEST_NTX=1` no ambiente do teste
 de recuperação Linux ou Windows. O teste verifica os arquivos criados,
 a recuperação após falhas e os dados e índices após um commit.
+
+No Linux, `python3 tests/run_transaction_access_modes.py` verifica a recusa
+de configurações incompatíveis e a exclusão entre instâncias sobre o mesmo
+diretório. O teste usa apenas servidores e diretórios temporários.
+
+Para executar a matriz Windows completa, gere o arquivo temporário no
+Linux ou Windows com `python3 tests/prepare_transaction_matrix.py` e execute
+`tests/Executar-TransactionMatrix-Windows.ps1` no Windows. São necessários
+Python, Harbour/hbmk2, Zig e OpenSSL em `C:\msys64\clang64`.
+O script usa diretórios e certificados temporários e monitora CPU e memória.
+O relatório fica em `tests/TransactionMatrix-Windows-report.txt`.
+
+No Linux, execute o teste quatro vezes, com as combinações das variáveis
+`LETO_TEST_NTX` e `LETO_TEST_SMT` desativadas ou iguais a 1.
+As combinações são CDX/FPT, NTX/DBT, CDX/SMT e NTX/SMT.
+O teste interrompe a aplicação e a recuperação em pontos controlados.
+O processo de teste requer uma biblioteca `rddleto` compilada com TLS.
+
+O teste `python3 tests/run_sql_join_crash.py` valida o cursor
+`SELECT ... JOIN ... FOR UPDATE` em Linux com TLS e
+`LETO_TX_RECOVERY=1`. Ele compila um servidor instrumentado em diretório
+temporário, interrompe a aplicação após o primeiro e o segundo registro
+e verifica DBF, memo e índices após cada reinício. Também verifica um
+commit concluído após reinício. Requer `rddleto.hbp` compilado e OpenSSL.
+A injeção de falha existe apenas na cópia temporária do servidor.
+
+No Windows, execute `tests/Executar-SQLJoin-Recovery-Windows.ps1`.
+O script compila com Zig e OpenSSL, usa uma cópia temporária em NTFS
+e executa a mesma validação de JOIN sobre TLS. Requer Python 3,
+`hbmk2` e OpenSSL disponíveis na máquina.
 
 ## Acesso direto por aplicações externas
 
@@ -191,3 +224,23 @@ com escritores externos. A recuperação física exige `Share_Tables=0`,
 `No_Save_WA=1` e uso exclusivo pelo servidor. Para validar outra aplicação,
 é necessário identificar seu RDD, esquema de bloqueio e acesso aos arquivos
 DBF, memo e índices, além de testar suas operações reais.
+
+## CDX order guard validation
+
+The pending-append test verifies that navigation on conditional, unique
+and custom CDX orders is rejected while transaction updates are pending. The TLS test
+passed. These orders remain unsupported for pending transaction navigation.
+
+## Windows recovery ownership validation
+
+Seven isolated NTFS scenarios passed with TLS. The test verifies rejection
+of incompatible settings and conflicting server ownership, then checks that
+recovery can start after the previous owner releases the directory.
+The Windows run sampled a peak guest CPU of 43% and at least 3357 MiB of
+free guest memory.
+
+Prepare the archive with `python3 tests/prepare_transaction_matrix.py`,
+then run `tests/Executar-TransactionAccess-Windows.ps1` in PowerShell.
+The script builds with Zig, uses temporary directories, and monitors
+guest CPU and memory. Results are written to
+`tests/TransactionAccess-Windows-report.txt`.

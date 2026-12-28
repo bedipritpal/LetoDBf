@@ -8,6 +8,7 @@ REQUEST DBFCDX
 FUNCTION leto_SQLQuery( cSql, aSources, cError, aStats )
    LOCAL s := { {}, 1 }, aTables := {}, aSelect := {}, aJoins := {}, aWhere := {}, aOrder := {}
    LOCAL aRows := {}, aOpen := {}, nOld := Select(), bOld := ErrorBlock( {|e| Break(e)} )
+   LOCAL aGroups:={}, labels:={}, aggregate:=NIL, having:={}, visible
    LOCAL xError, lOk := .F., n, lJoined, aUsed:={}
    LOCAL aExecution := {0,0,0} /* seeks, full scans, visited records */
    cError := ""
@@ -28,14 +29,27 @@ FUNCTION leto_SQLQuery( cSql, aSources, cError, aStats )
          ENDIF
       ENDIF
       s[1] := LQTokens(cSql)
-      LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder)
+      LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder,NIL,labels,aGroups,having)
       FOR n:=1 TO Len(aTables)
          LQOpen(aTables[n],aSources,aOpen,.F.,lJoined,aUsed)
       NEXT
       aSelect := LQResolveSelect(aSelect,aTables)
       LQResolveConditions(aJoins,aWhere,aTables)
-      LQResolveOrder(aOrder,aTables)
-      LQWalk(1,aTables,aSelect,aJoins,aWhere,aOrder,aRows,aExecution)
+      visible:=Len(aSelect)
+      IF Len(having)>0
+         IF Len(aGroups)==0 .AND. !LQHasAggregate(aSelect)
+            Break("HAVING requires GROUP BY or an aggregate")
+         ENDIF
+         LQResolveHaving(having[1],aSelect,aGroups,labels,aTables)
+      ENDIF
+      IF Len(aGroups)>0 .OR. LQHasAggregate(aSelect)
+         aggregate:=LQAggregatePlan(aSelect,aGroups,aOrder,labels,aTables)
+         LQExecute(aTables,aSelect,aJoins,aWhere,aOrder,aRows,aExecution,aggregate)
+         aRows:=LQAggregateFinish(aggregate,aOrder,having,visible)
+      ELSE
+         LQResolveOrder(aOrder,aTables)
+         LQExecute(aTables,aSelect,aJoins,aWhere,aOrder,aRows,aExecution)
+      ENDIF
       IF Len(aOrder)>0
          ASort(aRows,,,{|a,b| LQLess(a[2],b[2],aOrder)})
       ENDIF
@@ -192,8 +206,8 @@ STATIC FUNCTION LQWord(s)
    RETURN t[2]
 
 STATIC FUNCTION LQReserved(c)
-   RETURN c $ "|FROM|INNER|JOIN|ON|WHERE|AND|ORDER|BY|ASC|DESC|AS|" .AND. ;
-      At("|"+c+"|","|FROM|INNER|JOIN|ON|WHERE|AND|ORDER|BY|ASC|DESC|AS|")>0
+   RETURN c $ "|FROM|INNER|LEFT|RIGHT|FULL|OUTER|JOIN|ON|WHERE|AND|OR|GROUP|BY|HAVING|ORDER|ASC|DESC|AS|FOR|UPDATE|" .AND. ;
+      At("|"+c+"|","|FROM|INNER|LEFT|RIGHT|FULL|OUTER|JOIN|ON|WHERE|AND|OR|GROUP|BY|HAVING|ORDER|ASC|DESC|AS|FOR|UPDATE|")>0
 
 STATIC FUNCTION LQTable(s)
    LOCAL name:=LQWord(s), alias:=name
@@ -229,8 +243,99 @@ STATIC FUNCTION LQOperand(s)
    ENDIF
    RETURN Break("Expected field or literal")
 
-STATIC FUNCTION LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder)
-   LOCAL c, t, lInner
+/* SQL boolean expressions use AND before OR. Parentheses override precedence.
+ * Bound the tree to keep parsing and evaluation safe for untrusted SQL. */
+STATIC FUNCTION LQPredicateOr(s,budget,depth)
+   LOCAL node:=LQPredicateAnd(s,budget,depth)
+   DO WHILE LQPeek(s)=="OR"
+      s[2]++
+      node:={"OR",node,LQPredicateAnd(s,budget,depth)}
+   ENDDO
+   RETURN node
+
+STATIC FUNCTION LQPredicateAnd(s,budget,depth)
+   LOCAL node:=LQPredicateAtom(s,budget,depth)
+   DO WHILE LQPeek(s)=="AND"
+      s[2]++
+      node:={"AND",node,LQPredicateAtom(s,budget,depth)}
+   ENDDO
+   RETURN node
+
+STATIC FUNCTION LQPredicateAtom(s,budget,depth)
+   LOCAL node, lhs, token, op, rhs
+   IF depth>32
+      Break("SQL predicate nesting exceeds 32")
+   ENDIF
+   IF LQPeek(s)=="("
+      s[2]++
+      node:=LQPredicateOr(s,budget,depth+1)
+      LQNeed(s,")")
+      RETURN node
+   ENDIF
+   budget[1]++
+   IF budget[1]>128
+      Break("SQL predicate exceeds 128 comparisons")
+   ENDIF
+   lhs:=LQPredicateOperand(s,budget)
+   token:=LQTake(s)
+   IF token[1]=="W" .AND. token[2]=="IS"
+      op:="IS NULL"
+      IF LQPeek(s)=="NOT"
+         s[2]++
+         op:="IS NOT NULL"
+      ENDIF
+      LQNeed(s,"NULL")
+      rhs:={"L",NIL,0}
+   ELSE
+      IF token[1]!="P" .OR. AScan({"=","<>","!=","<",">","<=",">="},token[2])==0
+         Break("Unsupported predicate operator")
+      ENDIF
+      op:=token[2]
+      rhs:=LQPredicateOperand(s,budget)
+   ENDIF
+   RETURN {"P",lhs,{op,rhs}}
+
+STATIC FUNCTION LQPredicateOperand(s,budget)
+   LOCAL name, field
+   IF Len(budget)>1 .AND. budget[2] .AND. ;
+      ASCan({"COUNT","SUM","AVG","MIN","MAX"},{|v| v==LQPeek(s)})>0
+      name:=LQWord(s)
+      LQNeed(s,"(")
+      IF LQPeek(s)=="*"
+         IF name!="COUNT"
+            Break("Only COUNT accepts *")
+         ENDIF
+         field:="*"
+         s[2]++
+      ELSE
+         field:=LQWord(s)
+      ENDIF
+      LQNeed(s,")")
+      RETURN {"A",name,field}
+   ENDIF
+   RETURN LQOperand(s)
+
+STATIC FUNCTION LQResolvePredicate(node,tables)
+   IF node[1]=="P"
+      node[2]:=LQResolve(node[2],tables)
+      node[3][2]:=LQResolve(node[3][2],tables)
+   ELSE
+      LQResolvePredicate(node[2],tables)
+      LQResolvePredicate(node[3],tables)
+   ENDIF
+   RETURN NIL
+
+STATIC FUNCTION LQEvalPredicate(node,tables)
+   DO CASE
+   CASE node[1]=="AND"
+      RETURN LQEvalPredicate(node[2],tables) .AND. LQEvalPredicate(node[3],tables)
+   CASE node[1]=="OR"
+      RETURN LQEvalPredicate(node[2],tables) .OR. LQEvalPredicate(node[3],tables)
+   ENDCASE
+   RETURN LQTest({node[2],node[3][1],node[3][2]},tables)
+
+STATIC FUNCTION LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder,lForUpdate,aLabels,aGroups,aHaving)
+   LOCAL c, lInner, label, joinType, arg
    LQNeed(s,"SELECT")
    DO WHILE .T.
       c:=LQPeek(s)
@@ -238,11 +343,34 @@ STATIC FUNCTION LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder)
          s[2]++
          AAdd(aSelect,"*")
       ELSE
-         AAdd(aSelect,LQWord(s))
+         c:=LQWord(s)
+         IF LQPeek(s)=="("
+            IF ValType(aGroups)!="A" .OR. !(c=="COUNT" .OR. c=="SUM" .OR. c=="AVG" .OR. c=="MIN" .OR. c=="MAX")
+               Break("Unsupported SQL function "+c)
+            ENDIF
+            s[2]++
+            IF LQPeek(s)=="*"
+               IF c!="COUNT"
+                  Break("Only COUNT accepts *")
+               ENDIF
+               arg:="*"
+               s[2]++
+            ELSE
+               arg:=LQWord(s)
+            ENDIF
+            LQNeed(s,")")
+            AAdd(aSelect,{"A",c,arg})
+         ELSE
+            AAdd(aSelect,c)
+         ENDIF
       ENDIF
+      label:=""
       IF LQPeek(s)=="AS"
          s[2]++
-         LQWord(s) /* aliases do not change the positional result */
+         label:=LQWord(s)
+      ENDIF
+      IF ValType(aLabels)=="A"
+         AAdd(aLabels,label)
       ENDIF
       IF LQPeek(s)!=","
          EXIT
@@ -251,8 +379,15 @@ STATIC FUNCTION LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder)
    ENDDO
    LQNeed(s,"FROM")
    AAdd(aTables,LQTable(s))
-   DO WHILE LQPeek(s)=="INNER" .OR. LQPeek(s)=="JOIN"
-      IF LQPeek(s)=="INNER"
+   DO WHILE !Empty(LQPeek(s)) .AND. ASCan({"INNER","LEFT","RIGHT","FULL","JOIN"},LQPeek(s))>0
+      joinType:="INNER"
+      IF ASCan({"LEFT","RIGHT","FULL"},LQPeek(s))>0
+         joinType:=LQPeek(s)
+         s[2]++
+         IF LQPeek(s)=="OUTER"
+            s[2]++
+         ENDIF
+      ELSEIF LQPeek(s)=="INNER"
          s[2]++
       ENDIF
       LQNeed(s,"JOIN")
@@ -261,25 +396,34 @@ STATIC FUNCTION LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder)
          Break("Too many joined tables")
       ENDIF
       LQNeed(s,"ON")
-      AAdd(aJoins,{LQOperand(s),"=",NIL})
+      AAdd(aJoins,{LQOperand(s),"=",NIL,joinType})
       LQNeed(s,"=")
       aJoins[Len(aJoins)][3]:=LQOperand(s)
    ENDDO
    IF LQPeek(s)=="WHERE"
       s[2]++
+      AAdd(aWhere,{"EXPR",LQPredicateOr(s,{0},0),NIL})
+   ENDIF
+   IF LQPeek(s)=="GROUP"
+      IF ValType(aGroups)!="A"
+         Break("GROUP BY is available through SQLQuery only")
+      ENDIF
+      s[2]++
+      LQNeed(s,"BY")
       DO WHILE .T.
-         t:=LQOperand(s)
-         c:=LQTake(s)
-         IF c[1]!="P" .OR. ! ( c[2]=="=" .OR. c[2]=="<>" .OR. c[2]=="!=" .OR. ;
-            c[2]=="<" .OR. c[2]==">" .OR. c[2]=="<=" .OR. c[2]==">=" )
-            Break("Unsupported WHERE operator")
-         ENDIF
-         AAdd(aWhere,{t,c[2],LQOperand(s)})
-         IF LQPeek(s)!="AND"
+         AAdd(aGroups,{"F",LQWord(s),0})
+         IF LQPeek(s)!=","
             EXIT
          ENDIF
          s[2]++
       ENDDO
+   ENDIF
+   IF LQPeek(s)=="HAVING"
+      IF ValType(aHaving)!="A"
+         Break("HAVING is available through SQLQuery only")
+      ENDIF
+      s[2]++
+      AAdd(aHaving,LQPredicateOr(s,{0,.T.},0))
    ENDIF
    IF LQPeek(s)=="ORDER"
       s[2]++
@@ -297,6 +441,11 @@ STATIC FUNCTION LQParse(s,aSelect,aTables,aJoins,aWhere,aOrder)
          ENDIF
          s[2]++
       ENDDO
+   ENDIF
+   IF ValType(lForUpdate)=="L" .AND. LQPeek(s)=="FOR"
+      s[2]++
+      LQNeed(s,"UPDATE")
+      lForUpdate:=.T.
    ENDIF
    IF LQPeek(s)==";"
       s[2]++
@@ -412,7 +561,13 @@ STATIC FUNCTION LQResolve(op,tables)
 STATIC FUNCTION LQResolveSelect(a,tables)
    LOCAL out:={}, i,j,k
    FOR i:=1 TO Len(a)
-      IF a[i]=="*"
+      IF ValType(a[i])=="A"
+         IF a[i][3]=="*"
+            AAdd(out,{"A",a[i][2],NIL})
+         ELSE
+            AAdd(out,{"A",a[i][2],LQResolve({"F",a[i][3],0},tables)})
+         ENDIF
+      ELSEIF a[i]=="*"
          FOR j:=1 TO Len(tables)
             dbSelectArea(tables[j][3])
             FOR k:=1 TO FCount()
@@ -427,6 +582,11 @@ STATIC FUNCTION LQResolveSelect(a,tables)
 
 STATIC FUNCTION LQResolveConditions(joins,wheres,tables)
    LOCAL i,a,b,t,field,key,tag,expr
+   IF Len(tables)>0
+      AAdd(tables[1],NIL)
+      AAdd(tables[1],.F.)
+      AAdd(tables[1],NIL)
+   ENDIF
    FOR i:=1 TO Len(joins)
       joins[i][1]:=LQResolve(joins[i][1],tables)
       joins[i][3]:=LQResolve(joins[i][3],tables)
@@ -444,6 +604,11 @@ STATIC FUNCTION LQResolveConditions(joins,wheres,tables)
          key:=a
       ENDIF
       t:=tables[i+1]
+      t[5]:=field[3]
+      t[6]:=key
+      AAdd(t,NIL) /* Lazy, bounded lookup for joins without a usable tag. */
+      AAdd(t,.F.) /* Null-extended row for an outer join. */
+      AAdd(t,IIF(ASCan({"RIGHT","FULL"},joins[i][4])>0,{=>},NIL))
       dbSelectArea(t[3])
       expr:=Upper(FieldName(field[3]))
       FOR tag:=1 TO OrdCount()
@@ -457,8 +622,12 @@ STATIC FUNCTION LQResolveConditions(joins,wheres,tables)
       NEXT
    NEXT
    FOR i:=1 TO Len(wheres)
-      wheres[i][1]:=LQResolve(wheres[i][1],tables)
-      wheres[i][3]:=LQResolve(wheres[i][3],tables)
+      IF ValType(wheres[i][1])=="C" .AND. wheres[i][1]=="EXPR"
+         LQResolvePredicate(wheres[i][2],tables)
+      ELSE
+         wheres[i][1]:=LQResolve(wheres[i][1],tables)
+         wheres[i][3]:=LQResolve(wheres[i][3],tables)
+      ENDIF
    NEXT
    RETURN NIL
 
@@ -472,6 +641,9 @@ STATIC FUNCTION LQResolveOrder(a,tables)
 STATIC FUNCTION LQValue(op,tables)
    IF op[1]=="L"
       RETURN op[2]
+   ENDIF
+   IF Len(tables[op[2]])>=8 .AND. tables[op[2]][8]
+      RETURN NIL
    ENDIF
    dbSelectArea(tables[op[2]][3])
    RETURN FieldGet(op[3])
@@ -497,7 +669,18 @@ STATIC FUNCTION LQCmp(a,b)
    RETURN iif(a<b,-1,1)
 
 STATIC FUNCTION LQTest(cond,tables)
+   IF ValType(cond[1])=="C" .AND. cond[1]=="EXPR"
+      RETURN LQEvalPredicate(cond[2],tables)
+   ENDIF
+   RETURN LQCompareTest(cond,tables)
+
+STATIC FUNCTION LQCompareTest(cond,tables)
    LOCAL a:=LQValue(cond[1],tables), b:=LQValue(cond[3],tables), n
+   IF cond[2]=="IS NULL"
+      RETURN a==NIL
+   ELSEIF cond[2]=="IS NOT NULL"
+      RETURN a!=NIL
+   ENDIF
    IF a==NIL .OR. b==NIL .OR. ValType(a)!=ValType(b)
       RETURN .F.
    ENDIF
@@ -518,19 +701,383 @@ STATIC FUNCTION LQTest(cond,tables)
    ENDCASE
    RETURN .F.
 
-STATIC FUNCTION LQWalk(depth,tables,sel,joins,wheres,orders,rows,stats)
-   LOCAL t, i, key:=NIL, indexed:=.F., ok, vals, sort, area
-   IF depth>Len(tables)
-      FOR i:=1 TO Len(joins)
-         IF ! LQTest(joins[i],tables)
-            RETURN NIL
+/* Normalize only the scalar types whose equality matches LQCmp. */
+STATIC FUNCTION LQHashKey(value)
+   DO CASE
+   CASE ValType(value)=="C"
+      RETURN RTrim(value)
+   CASE ValType(value)$"ND"
+      RETURN value
+   CASE ValType(value)=="L"
+      RETURN IIF(value,"T","F")
+   ENDCASE
+   RETURN NIL
+
+/* Build once per inner source. Fall back to scanning if the bound is
+ * exceeded, so large tables do not require an unbounded client allocation. */
+STATIC FUNCTION LQBuildLookup(t,stats)
+   LOCAL lookup:={=>}, key, value, count:=0, bytes:=0
+   dbSelectArea(t[3])
+   OrdSetFocus(0)
+   stats[2]++
+   dbGoTop()
+   DO WHILE ! Eof()
+      IF ! Deleted()
+         stats[3]++
+         value:=FieldGet(t[5])
+         key:=LQHashKey(value)
+         IF key!=NIL
+            count++
+            bytes+=32
+            IF ValType(key)=="C"
+               bytes+=Len(key)
+            ENDIF
+            IF count>32768 .OR. bytes>4194304
+               RETURN .F.
+            ENDIF
+            IF ! hb_HHasKey(lookup,key)
+               lookup[key]:={}
+            ENDIF
+            AAdd(lookup[key],RecNo())
+         ENDIF
+      ENDIF
+      dbSkip()
+   ENDDO
+   RETURN lookup
+
+STATIC FUNCTION LQHasAggregate(projection)
+   LOCAL item
+   FOR EACH item IN projection
+      IF item[1]=="A"
+         RETURN .T.
+      ENDIF
+   NEXT
+   RETURN .F.
+
+STATIC FUNCTION LQGroupIndex(field,groups)
+   LOCAL i
+   FOR i:=1 TO Len(groups)
+      IF field[1]=="F" .AND. field[2]==groups[i][2] .AND. field[3]==groups[i][3]
+         RETURN i
+      ENDIF
+   NEXT
+   RETURN 0
+
+/* Group keys use typed scalar hashes. NULL has its own key at each level. */
+STATIC FUNCTION LQGroupKey(value)
+   DO CASE
+   CASE value==NIL
+      RETURN "U"
+   CASE ValType(value)=="C"
+      RETURN "C"+RTrim(value)
+   CASE ValType(value)=="L"
+      RETURN IIF(value,"L1","L0")
+   CASE ValType(value)$"ND"
+      RETURN value
+   CASE ValType(value)=="T"
+      RETURN "T"+hb_TSToStr(value)
+   ENDCASE
+   RETURN Break("Unsupported GROUP BY value type")
+
+STATIC FUNCTION LQGroupEntry(plan,values)
+   LOCAL node:=plan[3], entries:=plan[4], key, i, index, accum:={}, bytes
+   IF Len(values)==0
+      values:={"G"} /* The single group of an ungrouped aggregate. */
+   ENDIF
+   FOR i:=1 TO Len(values)
+      key:=IIF(Len(plan[2])==0,"G",LQGroupKey(values[i]))
+      IF i==Len(values)
+         IF hb_HHasKey(node,key)
+            RETURN entries[node[key]]
+         ENDIF
+         IF Len(entries)>=100000
+            Break("SQL GROUP BY exceeds 100000 groups")
+         ENDIF
+         bytes:=64+Len(plan[1])*80+Len(plan[2])*32
+         FOR EACH index IN values
+            IF ValType(index)=="C"
+               bytes+=Len(index)
+            ENDIF
+         NEXT
+         plan[6]+=bytes
+         IF plan[6]>67108864
+            Break("SQL GROUP BY exceeds estimated 64 MiB")
+         ENDIF
+         FOR EACH index IN plan[1]
+            AAdd(accum,{0,0,NIL,NIL})
+         NEXT
+         AAdd(entries,{IIF(Len(plan[2])==0,{},values),accum})
+         node[key]:=Len(entries)
+         RETURN entries[Len(entries)]
+      ENDIF
+      IF !hb_HHasKey(node,key)
+         node[key]:={=>}
+      ENDIF
+      node:=node[key]
+   NEXT
+   RETURN NIL
+
+/* Bind HAVING to projected or hidden aggregate/group values. */
+STATIC FUNCTION LQHavingRef(op,projection,groups,labels,tables)
+   LOCAL resolved, i, field, group
+   IF op[1]=="L"
+      RETURN op
+   ENDIF
+   IF op[1]=="A"
+      field:=IIF(op[3]=="*",NIL,{"F",op[3],0})
+      IF field!=NIL
+         field:=LQResolve(field,tables)
+      ENDIF
+      resolved:={"A",op[2],field}
+   ELSE
+      FOR i:=1 TO Len(labels)
+         IF !Empty(labels[i]) .AND. labels[i]==op[2]
+            RETURN {"H",i,0}
          ENDIF
       NEXT
+      resolved:=LQResolve(op,tables)
+      group:=.F.
+      FOR i:=1 TO Len(groups)
+         field:=LQResolve(groups[i],tables)
+         IF resolved[2]==field[2] .AND. resolved[3]==field[3]
+            group:=.T.
+            EXIT
+         ENDIF
+      NEXT
+      IF !group
+         Break("HAVING field must appear in GROUP BY")
+      ENDIF
+   ENDIF
+   FOR i:=1 TO Len(projection)
+      group:=projection[i]
+      IF resolved[1]=="A" .AND. group[1]=="A"
+         IF resolved[2]==group[2]
+            IF resolved[3]==NIL .AND. group[3]==NIL
+               RETURN {"H",i,0}
+            ELSEIF ValType(resolved[3])=="A" .AND. ValType(group[3])=="A"
+               IF resolved[3][2]==group[3][2] .AND. resolved[3][3]==group[3][3]
+                  RETURN {"H",i,0}
+               ENDIF
+            ENDIF
+         ENDIF
+      ELSEIF resolved[1]=="F" .AND. group[1]=="F"
+         IF resolved[2]==group[2] .AND. resolved[3]==group[3]
+            RETURN {"H",i,0}
+         ENDIF
+      ENDIF
+   NEXT
+   AAdd(projection,resolved)
+   AAdd(labels,"")
+   RETURN {"H",Len(projection),0}
+
+STATIC FUNCTION LQResolveHaving(node,projection,groups,labels,tables)
+   IF node[1]=="P"
+      node[2]:=LQHavingRef(node[2],projection,groups,labels,tables)
+      node[3][2]:=LQHavingRef(node[3][2],projection,groups,labels,tables)
+   ELSE
+      LQResolveHaving(node[2],projection,groups,labels,tables)
+      LQResolveHaving(node[3],projection,groups,labels,tables)
+   ENDIF
+   RETURN NIL
+
+STATIC FUNCTION LQHavingTest(node,values)
+   LOCAL lhs, rhs
+   IF node[1]=="AND"
+      RETURN LQHavingTest(node[2],values) .AND. LQHavingTest(node[3],values)
+   ELSEIF node[1]=="OR"
+      RETURN LQHavingTest(node[2],values) .OR. LQHavingTest(node[3],values)
+   ENDIF
+   lhs:=node[2]
+   rhs:=node[3][2]
+   IF lhs[1]=="H"
+      lhs:={"L",values[lhs[2]],0}
+   ENDIF
+   IF rhs[1]=="H"
+      rhs:={"L",values[rhs[2]],0}
+   ENDIF
+   RETURN LQCompareTest({lhs,node[3][1],rhs},{})
+
+STATIC FUNCTION LQAggregatePlan(projection,groups,orders,labels,tables)
+   LOCAL plan:={projection,groups,{=>},{},{},0}, i, j, item, field, idx, label
+   FOR i:=1 TO Len(groups)
+      groups[i]:=LQResolve(groups[i],tables)
+      FOR j:=1 TO i-1
+         IF groups[i][2]==groups[j][2] .AND. groups[i][3]==groups[j][3]
+            Break("Duplicate GROUP BY field")
+         ENDIF
+      NEXT
+      dbSelectArea(tables[groups[i][2]][3])
+      IF !(FieldType(groups[i][3]) $ "CNDLT")
+         Break("Unsupported GROUP BY field type")
+      ENDIF
+   NEXT
+   FOR i:=1 TO Len(projection)
+      item:=projection[i]
+      IF item[1]=="A"
+         IF (item[2]=="SUM" .OR. item[2]=="AVG")
+            field:=item[3]
+            dbSelectArea(tables[field[2]][3])
+            IF FieldType(field[3])!="N"
+               Break(item[2]+" requires a numeric field")
+            ENDIF
+         ENDIF
+         AAdd(plan[5],0)
+      ELSE
+         idx:=LQGroupIndex(item,groups)
+         IF idx==0
+            Break("Selected fields must appear in GROUP BY")
+         ENDIF
+         AAdd(plan[5],idx)
+      ENDIF
+   NEXT
+   FOR i:=1 TO Len(orders)
+      field:=orders[i][1]
+      idx:=0
+      IF Len(labels)==Len(projection)
+         FOR j:=1 TO Len(labels)
+            label:=labels[j]
+            IF !Empty(label) .AND. field[2]==label
+               idx:=j
+               EXIT
+            ENDIF
+         NEXT
+      ENDIF
+      IF idx>0
+         orders[i][1]:={"O",idx,0}
+      ELSE
+         field:=LQResolve(field,tables)
+         idx:=LQGroupIndex(field,groups)
+         IF idx==0
+            Break("Aggregate ORDER BY requires a group field or SELECT alias")
+         ENDIF
+         orders[i][1]:={"G",idx,0}
+      ENDIF
+   NEXT
+   IF Len(groups)==0
+      LQGroupEntry(plan,{})
+   ENDIF
+   RETURN plan
+
+STATIC FUNCTION LQAggregateAdd(plan,tables)
+   LOCAL values:={}, entry, i, item, acc, value
+   FOR i:=1 TO Len(plan[2])
+      AAdd(values,LQValue(plan[2][i],tables))
+   NEXT
+   entry:=LQGroupEntry(plan,values)
+   FOR i:=1 TO Len(plan[1])
+      item:=plan[1][i]
+      IF item[1]=="A"
+         acc:=entry[2][i]
+         IF item[3]==NIL
+            value:=1
+         ELSE
+            value:=LQValue(item[3],tables)
+         ENDIF
+         IF value!=NIL
+            acc[1]++
+            DO CASE
+            CASE item[2]=="SUM" .OR. item[2]=="AVG"
+               acc[2]+=value
+            CASE item[2]=="MIN"
+               IF acc[3]==NIL .OR. LQCmp(value,acc[3])<0
+                  acc[3]:=value
+               ENDIF
+            CASE item[2]=="MAX"
+               IF acc[4]==NIL .OR. LQCmp(value,acc[4])>0
+                  acc[4]:=value
+               ENDIF
+            ENDCASE
+         ENDIF
+      ENDIF
+   NEXT
+   RETURN NIL
+
+STATIC FUNCTION LQAggregateFinish(plan,orders,having,visible)
+   LOCAL rows:={}, entry, vals, sort, i, item, acc, value, ref
+   FOR EACH entry IN plan[4]
+      vals:={}
+      sort:={}
+      FOR i:=1 TO Len(plan[1])
+         item:=plan[1][i]
+         acc:=entry[2][i]
+         IF item[1]!="A"
+            value:=entry[1][plan[5][i]]
+         ELSE
+            DO CASE
+            CASE item[2]=="COUNT"
+               value:=acc[1]
+            CASE item[2]=="SUM"
+               value:=IIF(acc[1]==0,NIL,acc[2])
+            CASE item[2]=="AVG"
+               value:=NIL
+               IF acc[1]>0
+                  value:=acc[2]/acc[1]
+               ENDIF
+            CASE item[2]=="MIN"
+               value:=acc[3]
+            OTHERWISE
+               value:=acc[4]
+            ENDCASE
+         ENDIF
+         AAdd(vals,value)
+      NEXT
+      IF Len(having)>0
+         IF !LQHavingTest(having[1],vals)
+            LOOP
+         ENDIF
+      ENDIF
+      FOR i:=1 TO Len(orders)
+         ref:=orders[i][1]
+         AAdd(sort,IIF(ref[1]=="O",vals[ref[2]],entry[1][ref[2]]))
+      NEXT
+      ASize(vals,visible)
+      AAdd(rows,{vals,sort})
+   NEXT
+   RETURN rows
+
+/* Emit unmatched right rows after the corresponding left-prefix scan.
+ * Earlier outer joins are completed first, so chained joins see their rows. */
+STATIC FUNCTION LQExecute(tables,sel,joins,wheres,orders,rows,stats,aggregate)
+   LOCAL i,j,t,oldNull
+   LQWalk(1,tables,sel,joins,wheres,orders,rows,stats,.F.,aggregate)
+   FOR i:=2 TO Len(tables)
+      IF ASCan({"RIGHT","FULL"},joins[i-1][4])==0
+         LOOP
+      ENDIF
+      t:=tables[i]
+      oldNull:={}
+      FOR j:=1 TO i-1
+         AAdd(oldNull,tables[j][8])
+         tables[j][8]:=.T.
+      NEXT
+      dbSelectArea(t[3])
+      OrdSetFocus(0)
+      dbGoTop()
+      DO WHILE !Eof()
+         IF !Deleted() .AND. !hb_HHasKey(t[9],RecNo())
+            LQWalk(i+1,tables,sel,joins,wheres,orders,rows,stats,.F.,aggregate)
+         ENDIF
+         dbSelectArea(t[3])
+         dbSkip()
+      ENDDO
+      FOR j:=1 TO i-1
+         tables[j][8]:=oldNull[j]
+      NEXT
+   NEXT
+   RETURN NIL
+
+STATIC FUNCTION LQWalk(depth,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+   LOCAL t, i, j, ok, vals, sort, refs, values, value
+   IF depth>Len(tables)
       FOR i:=1 TO Len(wheres)
          IF ! LQTest(wheres[i],tables)
             RETURN NIL
          ENDIF
       NEXT
+      IF ValType(aggregate)=="A"
+         LQAggregateAdd(aggregate,tables)
+         RETURN NIL
+      ENDIF
       IF Len(rows)>=100000
          Break("SQL result exceeds 100000 rows")
       ENDIF
@@ -542,12 +1089,96 @@ STATIC FUNCTION LQWalk(depth,tables,sel,joins,wheres,orders,rows,stats)
       FOR i:=1 TO Len(orders)
          AAdd(sort,LQValue(orders[i][1],tables))
       NEXT
-      AAdd(rows,{vals,sort})
+      IF lCapture==.T.
+         refs:={}
+         FOR i:=1 TO Len(tables)
+            /* An outer-join row has no physical record on this side. */
+            IF tables[i][8]
+               AAdd(refs,{0,NIL})
+               LOOP
+            ENDIF
+            dbSelectArea(tables[i][3])
+            values:={}
+            FOR j:=1 TO FCount()
+               value:=FieldGet(j)
+               stats[4]+=16
+               IF ValType(value)$"CM"
+                  stats[4]+=Len(value)
+               ENDIF
+               IF stats[4]>67108864
+                  Break("SQL cursor snapshot exceeds 64 MiB")
+               ENDIF
+               AAdd(values,value)
+            NEXT
+            AAdd(refs,{RecNo(),values})
+         NEXT
+         AAdd(rows,{vals,sort,refs})
+      ELSE
+         AAdd(rows,{vals,sort})
+      ENDIF
       RETURN NIL
    ENDIF
    t:=tables[depth]
-   area:=t[3]
+   ok:=LQWalkRows(depth,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+   IF depth>1 .AND. !ok .AND. ASCan({"LEFT","FULL"},joins[depth-1][4])>0
+      t[8]:=.T.
+      LQWalk(depth+1,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+      t[8]:=.F.
+   ENDIF
+   RETURN NIL
+
+/* A match is determined by ON before WHERE or any subsequent join. */
+STATIC FUNCTION LQWalkMatch(depth,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+   LOCAL t
+   IF depth>1 .AND. !LQTest(joins[depth-1],tables)
+      RETURN .F.
+   ENDIF
+   IF depth>1 .AND. ASCan({"RIGHT","FULL"},joins[depth-1][4])>0
+      t:=tables[depth]
+      dbSelectArea(t[3])
+      IF Len(t[9])>=100000 .AND. !hb_HHasKey(t[9],RecNo())
+         Break("Outer join exceeds 100000 matched right rows")
+      ENDIF
+      t[9][RecNo()]:=.T.
+   ENDIF
+   LQWalk(depth+1,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+   RETURN .T.
+
+STATIC FUNCTION LQWalkRows(depth,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+   LOCAL t:=tables[depth], area:=t[3], i, key:=NIL, indexed:=.F., ok
+   LOCAL lookup, matches, matched:=.F.
+   dbSelectArea(area)
    /* CDX on the server does not contain buffered key changes. */
+   IF depth>1 .AND. (t[4]==0 .OR. leto_ConnectionInTransaction()) .AND. ;
+      FieldType(t[5]) $ "CNDL"
+      IF t[7]==NIL
+         t[7]:=LQBuildLookup(t,stats)
+      ENDIF
+      lookup:=t[7]
+      IF ValType(lookup)=="H"
+         key:=LQValue(t[6],tables)
+         dbSelectArea(area)
+         IF ValType(key)!=FieldType(t[5])
+            RETURN .F.
+         ENDIF
+         key:=LQHashKey(key)
+         IF key==NIL .OR. ! hb_HHasKey(lookup,key)
+            RETURN .F.
+         ENDIF
+         matches:=lookup[key]
+         FOR EACH i IN matches
+            dbSelectArea(area)
+            dbGoTo(i)
+            IF ! Eof() .AND. ! Deleted()
+               stats[3]++
+               IF LQWalkMatch(depth,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+                  matched:=.T.
+               ENDIF
+            ENDIF
+         NEXT
+         RETURN matched
+      ENDIF
+   ENDIF
    IF t[4]>0 .AND. ! leto_ConnectionInTransaction()
       key:=LQValue(t[6],tables)
       dbSelectArea(area)
@@ -579,12 +1210,14 @@ STATIC FUNCTION LQWalk(depth,tables,sel,joins,wheres,orders,rows,stats)
       ENDIF
       IF ! Deleted()
          stats[3]++
-         LQWalk(depth+1,tables,sel,joins,wheres,orders,rows,stats)
+         IF LQWalkMatch(depth,tables,sel,joins,wheres,orders,rows,stats,lCapture,aggregate)
+            matched:=.T.
+         ENDIF
       ENDIF
       dbSelectArea(area)
       dbSkip()
    ENDDO
-   RETURN NIL
+   RETURN matched
 
 STATIC FUNCTION LQLess(a,b,orders)
    LOCAL i,n
@@ -596,34 +1229,53 @@ STATIC FUNCTION LQLess(a,b,orders)
    NEXT
    RETURN .F.
 
-/* SQL writes use a transaction on the current LETO connection. The connection
- * may already have a transaction. In that case the SQL areas are retained
- * until the caller commits or rolls back, and a failed write makes the
- * transaction rollback-only.
- *
- * Returns the affected count or NIL on error. Parameters are positional
- * values, never SQL text. On a commit communication error the outcome may
- * be unknown and nAffected is NIL.
- */
-FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
+/* Hold the managed directory lock while reading local SQL or DBFCDX data.
+ * Close all opened work areas before ending the read. */
+FUNCTION leto_LocalSQLReadBegin(cFile,cError)
+   RETURN leto_LocalTxInit(cFile,@cError,.T.)
+
+FUNCTION leto_LocalSQLReadEnd(cError)
+   RETURN leto_LocalTxEnd(.F.,@cError,.T.)
+
+/* SQL writes use a transaction on the current LETO connection, or an
+ * explicitly managed local DBFCDX file. A failed enlisted write marks the
+ * caller's transaction rollback-only. Parameters are positional values.
+ * Returns the affected count or NIL on error. An uncertain commit has NIL
+ * nAffected. */
+FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected,aLocal)
    LOCAL s:={ {},1 }, tables:={}, assignments:={}, wheres:={}, opened:={}
    LOCAL name, op, fields:={}, vals:={}, t, i, j, field, value, row, rec
    LOCAL oldArea:=Select(), oldError:=ErrorBlock({|e| Break(e)})
    LOCAL address, err, own:=.F., joined:=.F., started:=.F.
    LOCAL committing:=.F., success:=.F., count:=0, used:={}
+   LOCAL localMode:=ValType(aLocal)=="A", localActive:=.F., localFile, localError, indexFile
+   LOCAL localCloseFailed:=.F.
    cError:=""
    nAffected:=0
    BEGIN SEQUENCE
       IF ! HB_ISSTRING(cSql) .OR. Len(cSql)>65536
          Break("Invalid SQL text")
       ENDIF
-      address:=leto_GetCurrentConnection()
-      IF Empty(address)
-         Break("An active LETO connection is required for SQL writes")
+      IF aLocal!=NIL .AND. !localMode
+         Break("Local SQL requires { table, path, 'DBFCDX_EXCLUSIVE' }")
       ENDIF
-      joined:=leto_ConnectionInTransaction()
-      IF joined .AND. ! leto_SQLCanJoin()
-         Break("The active LETO transaction cannot accept SQL")
+      IF localMode
+         IF Len(aLocal)!=3 .OR. ValType(aLocal[1])!="C" .OR. ;
+            ValType(aLocal[2])!="C" .OR. aLocal[3]!="DBFCDX_EXCLUSIVE"
+            Break("Local SQL requires { table, path, 'DBFCDX_EXCLUSIVE' }")
+         ENDIF
+         IF leto_ConnectionInTransaction()
+            Break("Local SQL cannot join a LETO transaction")
+         ENDIF
+      ELSE
+         address:=leto_GetCurrentConnection()
+         IF Empty(address)
+            Break("An active LETO connection is required for SQL writes")
+         ENDIF
+         joined:=leto_ConnectionInTransaction()
+         IF joined .AND. ! leto_SQLCanJoin()
+            Break("The active LETO transaction cannot accept SQL")
+         ENDIF
       ENDIF
       s[1]:=LQTokens(cSql,aParams)
       op:=LQWord(s)
@@ -676,20 +1328,7 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
       ENDIF
       IF op!="INSERT" .AND. LQPeek(s)=="WHERE"
          s[2]++
-         DO WHILE .T.
-            row:=LQOperand(s)
-            value:=LQTake(s)
-            IF value[1]!="P" .OR. ! (value[2]=="=" .OR. value[2]=="<>" .OR. ;
-               value[2]=="!=" .OR. value[2]=="<" .OR. value[2]==">" .OR. ;
-               value[2]=="<=" .OR. value[2]==">=")
-               Break("Unsupported WHERE operator")
-            ENDIF
-            AAdd(wheres,{row,value[2],LQOperand(s)})
-            IF LQPeek(s)!="AND"
-               EXIT
-            ENDIF
-            s[2]++
-         ENDDO
+         AAdd(wheres,{"EXPR",LQPredicateOr(s,{0},0),NIL})
       ENDIF
       IF LQPeek(s)==";"
          s[2]++
@@ -699,8 +1338,40 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
       ENDIF
       t:={name,name,0,0,0,NIL}
       AAdd(tables,t)
+      IF localMode
+         IF Upper(aLocal[1])!=name
+            Break("Local SQL table mapping does not match "+name)
+         ENDIF
+         localFile:=leto_LocalTxInit(aLocal[2],@localError,.F.,.T.)
+         IF localFile==NIL
+            Break(localError)
+         ENDIF
+         localActive:=.T.
+         address:={{name,leto_LocalTxPath(localFile),"DBFCDX"}}
+      ENDIF
       LQOpen(t,address,opened,.T.,joined,used,op=="INSERT")
       dbSelectArea(t[3])
+      IF localMode
+         IF ! FLock()
+            Break("Cannot acquire exclusive DBFCDX file lock")
+         ENDIF
+         indexFile:=Left(localFile,Len(localFile)-4)+".cdx"
+         IF ! File(indexFile)
+            indexFile:=Left(localFile,Len(localFile)-4)+".CDX"
+         ENDIF
+         IF File(indexFile) .AND. OrdCount()==0
+            OrdListAdd(leto_LocalTxPath(indexFile))
+            IF OrdCount()==0
+               Break("Cannot open structural CDX")
+            ENDIF
+         ENDIF
+         IF ! leto_LocalTxSeal()
+            Break("Cannot seal local SQL recovery journal")
+         ENDIF
+         /* Scan physical records so updates to an index key cannot move
+          * the current row ahead of or behind the scan. Keep the CDX open. */
+         OrdSetFocus(0)
+      ENDIF
       FOR i:=1 TO Len(fields)
          field:=FieldPos(fields[i])
          IF field==0
@@ -722,7 +1393,7 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
       NEXT
       LQResolveConditions({},wheres,tables)
       dbSelectArea(t[3])
-      IF ! joined
+      IF ! joined .AND. !localMode
          leto_BeginTransaction()
          own:=leto_InTransaction()
          IF ! own
@@ -751,7 +1422,7 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
             IF ! Deleted() .AND. LQMatches(wheres,tables)
                dbSelectArea(t[3])
                rec:=RecNo()
-               IF ! RLock()
+               IF ! localMode .AND. ! RLock()
                   Break("Record lock failed at "+hb_ntos(rec))
                ENDIF
                dbGoTo(rec)
@@ -782,7 +1453,13 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
             dbSkip()
          ENDDO
       ENDIF
-      IF ! joined
+      IF localMode
+         dbSelectArea(t[3])
+         dbCommit()
+         IF NetErr()
+            Break("Local DBFCDX flush failed")
+         ENDIF
+      ELSEIF ! joined
          dbSelectArea(t[3])
          committing:=.T.
          IF ! leto_CommitTransaction(.F.)
@@ -809,16 +1486,41 @@ FUNCTION leto_SQLExec(cSql,aParams,cError,nAffected)
       dbSelectArea(t[3])
       leto_Rollback(.F.)
    ENDIF
+   FOR i:=Len(opened) TO 1 STEP -1
+      IF localMode
+         BEGIN SEQUENCE
+            dbSelectArea(opened[i])
+            dbCloseArea()
+         RECOVER
+            localCloseFailed:=.T.
+         END SEQUENCE
+      ELSE
+         dbSelectArea(opened[i])
+         dbCloseArea()
+      ENDIF
+   NEXT
+   IF localCloseFailed
+      /* Keep the directory locked until process exit. Recovery must not run
+       * while a failed RDD area may still hold buffered data. */
+      success:=.F.
+      nAffected:=NIL
+      cError:="Cannot close local DBFCDX area; restart before recovery"
+   ELSEIF localActive
+      IF ! leto_LocalTxEnd(success,@localError)
+         IF success
+            committing:=.T.
+         ENDIF
+         success:=.F.
+         nAffected:=NIL
+         cError:=localError
+      ENDIF
+   ENDIF
    IF committing
       nAffected:=NIL
       cError:="Commit outcome may be unknown: "+cError
    ELSEIF success
       nAffected:=count
    ENDIF
-   FOR i:=Len(opened) TO 1 STEP -1
-      dbSelectArea(opened[i])
-      dbCloseArea()
-   NEXT
    dbSelectArea(oldArea)
    ErrorBlock(oldError)
    RETURN iif(success,count,NIL)
@@ -868,3 +1570,189 @@ STATIC FUNCTION LQCheckValue(field,value)
       Break("Unsupported field type for "+FieldName(field))
    ENDCASE
    RETURN NIL
+
+/* Internal plan for LETOSQLCUR. The source area remains open until the
+ * cursor closes. Rows contain the source RecNo, sort keys and a full
+ * snapshot used for optimistic validation under the source record lock.
+ */
+FUNCTION leto_SQLCursorPlan( cSql, aSources, cError )
+   LOCAL s := { {}, 1 }, tables := {}, projection := {}, joins := {}, wheres := {}, orders := {}
+   LOCAL opened := {}, used := {}, rows := {}, fields := {}, mapping := {}, structure, t
+   LOCAL oldArea := Select(), oldError := ErrorBlock( {|e| Break(e)} ), failure, result := NIL
+   LOCAL i, j, values, keys, area, seen := {}, bytes := 0, value, lForUpdate:=.F., labels:={}, joined
+   cError := ""
+   BEGIN SEQUENCE
+      IF ! HB_ISSTRING(cSql) .OR. Len(cSql)>65536
+         Break("Invalid SQL text")
+      ENDIF
+      IF aSources==NIL
+         aSources:=leto_GetCurrentConnection()
+      ENDIF
+      joined:=leto_ConnectionInTransaction()
+      IF joined .AND. (!leto_SQLCanJoin() .OR. ValType(aSources)!="C" .OR. ;
+         aSources!=leto_GetCurrentConnection())
+         Break("The active LETO transaction cannot accept this cursor")
+      ENDIF
+      s[1]:=LQTokens(cSql)
+      LQParse(s,projection,tables,joins,wheres,orders,@lForUpdate,labels)
+      FOR i:=1 TO Len(joins)
+         IF joins[i][4]!="INNER" .AND. joins[i][4]!="LEFT"
+            Break("RIGHT and FULL joins are available through SQLQuery only")
+         ENDIF
+      NEXT
+      IF Len(tables)>1
+         result:=LQJoinCursorPlan(tables,projection,joins,wheres,orders,aSources,lForUpdate,labels,joined)
+      ELSE
+      IF joined
+         Break("Close the active LETO transaction before opening a single-table cursor")
+      ENDIF
+      IF lForUpdate
+         Break("FOR UPDATE currently requires a JOIN cursor")
+      ENDIF
+      LQOpen(tables[1],aSources,opened,.T.,.F.,used)
+      t:=tables[1]
+      area:=t[3]
+      dbSelectArea(area)
+      structure:=dbStruct()
+      projection:=LQResolveSelect(projection,tables)
+      LQResolveConditions(joins,wheres,tables)
+      LQResolveOrder(orders,tables)
+      FOR i:=1 TO Len(projection)
+         j:=projection[i][3]
+         IF Len(labels)==Len(projection) .AND. !Empty(labels[i])
+            structure[j][1]:=labels[i]
+         ENDIF
+         IF AScan(seen,j)>0
+            Break("Duplicate cursor field "+structure[j][1])
+         ENDIF
+         AAdd(seen,j)
+         AAdd(mapping,j)
+         AAdd(fields,structure[j])
+      NEXT
+      dbGoTop()
+      DO WHILE ! Eof()
+         IF ! Deleted() .AND. LQMatches(wheres,tables)
+            IF Len(rows)>=100000
+               Break("SQL cursor exceeds 100000 rows")
+            ENDIF
+            dbSelectArea(area)
+            values:={}
+            keys:={}
+            FOR i:=1 TO Len(structure)
+               value:=FieldGet(i)
+               bytes+=16
+               IF ValType(value) $ "CM"
+                  bytes+=Len(value)
+               ENDIF
+               IF bytes>67108864
+                  Break("SQL cursor snapshot exceeds 64 MiB")
+               ENDIF
+               AAdd(values,value)
+            NEXT
+            FOR i:=1 TO Len(orders)
+               AAdd(keys,LQValue(orders[i][1],tables))
+            NEXT
+            dbSelectArea(area)
+            AAdd(rows,{RecNo(),keys,values})
+         ENDIF
+         dbSelectArea(area)
+         dbSkip()
+      ENDDO
+      IF Len(orders)>0
+         ASort(rows,,,{|a,b| LQLess(a[2],b[2],orders)})
+      ENDIF
+      result:={area,Alias(),mapping,fields,rows}
+      ENDIF
+   RECOVER USING failure
+      cError:=iif(ValType(failure)=="C",failure,"Cannot open SQL cursor")
+   END SEQUENCE
+   IF result==NIL .AND. Len(opened)>0
+      dbSelectArea(opened[1])
+      dbCloseArea()
+   ENDIF
+   dbSelectArea(oldArea)
+   ErrorBlock(oldError)
+   RETURN result
+
+/* All source areas belong to the cursor. Writes are enabled only when
+ * every area belongs to the same LETO connection. */
+STATIC FUNCTION LQJoinCursorPlan(tables,projection,joins,wheres,orders,sources,lForUpdate,labels,joined)
+   LOCAL opened:={}, used:={}, rows:={}, fields:={}, mapping:={}, areas:={}
+   LOCAL names:={}, identities:={}, identity, stats:={0,0,0,0}, i,j,t, writable:=lForUpdate, err, result, token:=NIL
+   LOCAL outer:=.F., protected:={=>}, operand
+   BEGIN SEQUENCE
+      FOR i:=1 TO Len(tables)
+         LQOpen(tables[i],sources,opened,lForUpdate,joined,used)
+         t:=tables[i]
+         dbSelectArea(t[3])
+         identity:=NIL
+         AAdd(areas,{t[3],Alias(),identity})
+         IF RddName()!="LETO" .OR. !leto_SQLSameConnection(tables[1][3],t[3])
+            writable:=.F.
+         ELSEIF leto_InTransaction() .AND. !joined
+            Break("Unexpected active LETO transaction")
+         ELSEIF joined .AND. Empty(leto_SQLTransactionToken(t[3]))
+            Break("The source does not belong to the active LETO transaction")
+         ELSEIF writable
+            identity:=leto_TableIdentity()
+            areas[i][3]:=identity
+            IF Empty(identity) .OR. AScan(identities,identity)>0
+               writable:=.F.
+            ELSE
+               AAdd(identities,identity)
+            ENDIF
+         ENDIF
+      NEXT
+      IF lForUpdate .AND. !writable
+         Break("FOR UPDATE requires distinct tables on one LETO connection with table identity support")
+      ENDIF
+      projection:=LQResolveSelect(projection,tables)
+      LQResolveConditions(joins,wheres,tables)
+      FOR i:=1 TO Len(joins)
+         IF joins[i][4]=="LEFT"
+            outer:=.T.
+         ENDIF
+         FOR EACH operand IN {joins[i][1],joins[i][3]}
+            protected[hb_ntos(operand[2])+":"+hb_ntos(operand[3])]:=.T.
+         NEXT
+      NEXT
+      LQResolveOrder(orders,tables)
+      FOR i:=1 TO Len(projection)
+         t:=projection[i]
+         dbSelectArea(tables[t[2]][3])
+         j:=FieldName(t[3])
+         IF Len(labels)==Len(projection) .AND. !Empty(labels[i])
+            j:=labels[i]
+         ENDIF
+         IF AScan(names,j)>0
+            Break("Duplicate cursor field "+j+"; select unique field names")
+         ENDIF
+         AAdd(names,j)
+         AAdd(fields,dbStruct()[t[3]])
+         fields[Len(fields)][1]:=j
+         AAdd(mapping,{t[2],t[3],outer .AND. ;
+            hb_HHasKey(protected,hb_ntos(t[2])+":"+hb_ntos(t[3]))})
+      NEXT
+      LQWalk(1,tables,projection,joins,wheres,orders,rows,stats,.T.)
+      IF Len(orders)>0
+         ASort(rows,,,{|a,b| LQLess(a[2],b[2],orders)})
+      ENDIF
+      FOR i:=1 TO Len(rows)
+         /* Keep the existing cursor row layout for navigation. */
+         rows[i]:={i,rows[i][2],rows[i][1],rows[i][3]}
+      NEXT
+      IF joined
+         token:=leto_SQLTransactionToken(areas[1][1])
+      ENDIF
+      result:={areas[1][1],areas[1][2],mapping,fields,rows,NIL,NIL,NIL,{areas,{=>},writable,joined,token}}
+   RECOVER USING err
+      FOR i:=Len(opened) TO 1 STEP -1
+         dbSelectArea(opened[i])
+         dbCloseArea()
+      NEXT
+      Break(err)
+   END SEQUENCE
+   RETURN result
+
+FUNCTION leto_SQLCursorCheckValue(field,value)
+   RETURN LQCheckValue(field,value)

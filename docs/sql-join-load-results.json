@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-27",
+  "base_revision": "3107a50",
+  "benchmark_revision": null,
+  "environment_alias": "local-linux-01",
+  "notes": [
+    "Single run per scenario and recovery mode. Synthetic data over loopback TLS.",
+    "Disjoint and single scenarios use the same total number of rows and updates, with different cursor sizes.",
+    "Elapsed time includes cursor opening, worker completion and coordination after the start barrier.",
+    "Disjoint batch latency excludes cursor opening. Shared batch latency includes reopening and conflict retries.",
+    "Integrity checks compare the joined row count and both updated field values."
+  ],
+  "runs": [
+    {
+      "schema_version": 1,
+      "environment_alias": "local-test",
+      "transport": "TLS",
+      "workload": {
+        "clients": 1,
+        "rows_per_client": 8000,
+        "rounds": 2,
+        "batch": 50,
+        "timeout": 600,
+        "partition": "disjoint"
+      },
+      "partitioning": "disjoint",
+      "results": [
+        {
+          "recovery": "off",
+          "joined_rows_updated": 16000,
+          "dbf_records_updated": 32000,
+          "elapsed_seconds": 39.825,
+          "joined_rows_per_second": 401.76,
+          "batch_latency_ms": {
+            "samples": 320,
+            "median": 107.0,
+            "p95": 118,
+            "max": 190
+          },
+          "integrity": "passed",
+          "conflicts_retried": 0
+        },
+        {
+          "recovery": "on",
+          "joined_rows_updated": 16000,
+          "dbf_records_updated": 32000,
+          "elapsed_seconds": 40.38,
+          "joined_rows_per_second": 396.23,
+          "batch_latency_ms": {
+            "samples": 320,
+            "median": 109.0,
+            "p95": 123,
+            "max": 184
+          },
+          "integrity": "passed",
+          "conflicts_retried": 0
+        }
+      ],
+      "scenario": "single"
+    },
+    {
+      "schema_version": 1,
+      "environment_alias": "local-test",
+      "transport": "TLS",
+      "workload": {
+        "clients": 8,
+        "rows_per_client": 1000,
+        "rounds": 2,
+        "batch": 50,
+        "timeout": 600,
+        "partition": "disjoint"
+      },
+      "partitioning": "disjoint",
+      "results": [
+        {
+          "recovery": "off",
+          "joined_rows_updated": 16000,
+          "dbf_records_updated": 32000,
+          "elapsed_seconds": 43.409,
+          "joined_rows_per_second": 368.59,
+          "batch_latency_ms": {
+            "samples": 320,
+            "median": 114.5,
+            "p95": 446,
+            "max": 639
+          },
+          "integrity": "passed",
+          "conflicts_retried": 0
+        },
+        {
+          "recovery": "on",
+          "joined_rows_updated": 16000,
+          "dbf_records_updated": 32000,
+          "elapsed_seconds": 46.261,
+          "joined_rows_per_second": 345.87,
+          "batch_latency_ms": {
+            "samples": 320,
+            "median": 258.5,
+            "p95": 589,
+            "max": 9362
+          },
+          "integrity": "passed",
+          "conflicts_retried": 0
+        }
+      ],
+      "scenario": "disjoint"
+    },
+    {
+      "schema_version": 1,
+      "environment_alias": "local-test",
+      "transport": "TLS",
+      "workload": {
+        "clients": 4,
+        "rows_per_client": 100,
+        "rounds": 2,
+        "batch": 10,
+        "timeout": 300,
+        "partition": "shared"
+      },
+      "partitioning": "shared",
+      "results": [
+        {
+          "recovery": "off",
+          "joined_rows_updated": 800,
+          "dbf_records_updated": 1600,
+          "elapsed_seconds": 3.092,
+          "joined_rows_per_second": 258.71,
+          "batch_latency_ms": {
+            "samples": 80,
+            "median": 108.5,
+            "p95": 291,
+            "max": 605
+          },
+          "conflicts_retried": 13,
+          "integrity": "passed"
+        },
+        {
+          "recovery": "on",
+          "joined_rows_updated": 800,
+          "dbf_records_updated": 1600,
+          "elapsed_seconds": 3.453,
+          "joined_rows_per_second": 231.68,
+          "batch_latency_ms": {
+            "samples": 80,
+            "median": 136.5,
+            "p95": 358,
+            "max": 515
+          },
+          "conflicts_retried": 16,
+          "integrity": "passed"
+        }
+      ],
+      "scenario": "shared"
+    }
+  ]
+}

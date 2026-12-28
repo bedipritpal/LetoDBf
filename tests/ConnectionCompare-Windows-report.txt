@@ -1,0 +1,13 @@
+Windows TLS comparison 2026-12-27T17:58:54.4505930-03:00
+Build before-rddleto
+Build before-letodb
+Build before-burst
+Build after-rddleto
+Build after-letodb
+Build after-burst
+2x4 OK peak_CPU=18% minimum_free_MB=3464
+8x4 OK peak_CPU=24% minimum_free_MB=3448
+8x8 OK peak_CPU=33% minimum_free_MB=3429
+16x8 OK peak_CPU=66% minimum_free_MB=3393
+32x8 OK peak_CPU=66% minimum_free_MB=3294
+RESULTADO GERAL: OK

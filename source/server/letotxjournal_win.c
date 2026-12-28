@@ -10,7 +10,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#ifdef LETO_CLIENT_JOURNAL
+static void leto_writelog( const char * file, int n, const char * format, ... )
+{ ( void ) file; ( void ) n; ( void ) format; }
+#else
 extern void leto_writelog( const char * file, int n, const char * format, ... );
+#endif
 
 #define TX_MAX_FILES 4096
 #define TX_SHARE ( FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE )
@@ -22,6 +27,7 @@ static char root[ MAX_PATH ], build[ MAX_PATH ], active[ MAX_PATH ], done[ MAX_P
 static char ( *paths )[ MAX_PATH ];
 static DWORD npaths;
 static HB_BOOL enabled, poisoned, sealed;
+static HB_BOOL localmode;
 
 static int joinpath( char * out, const char * base, const char * name )
 {
@@ -230,13 +236,12 @@ cleanup:
    return MoveFileExA( active, done, MOVEFILE_WRITE_THROUGH ) && removefile( done );
 }
 
-HB_BOOL leto_JournalInit( const char * configured, HB_BOOL shareTables, HB_BOOL noSaveWA )
+static HB_BOOL journalinit( const char * configured, HB_BOOL shareTables, HB_BOOL noSaveWA, HB_BOOL requested )
 {
-   const char * opt = getenv( "LETO_TX_RECOVERY" );
-   HB_BOOL requested = opt && ! strcmp( opt, "1" );
    char drive[ 4 ], fs[ 32 ], lockpath[ MAX_PATH ];
    DWORD len, attr;
    BY_HANDLE_FILE_INFORMATION info;
+   if( rootlock != INVALID_HANDLE_VALUE ) return HB_FALSE;
    if( ! configured || ! *configured ) return ! requested;
    len = GetFullPathNameA( configured, MAX_PATH, root, NULL );
    if( ! len || len >= MAX_PATH ) return ! requested;
@@ -269,6 +274,36 @@ HB_BOOL leto_JournalInit( const char * configured, HB_BOOL shareTables, HB_BOOL 
    if( ! paths ) return HB_FALSE;
    enabled = HB_TRUE;
    return HB_TRUE;
+}
+HB_BOOL leto_JournalInit( const char * configured, HB_BOOL shareTables, HB_BOOL noSaveWA )
+{
+   const char * opt = getenv( "LETO_TX_RECOVERY" );
+   return journalinit( configured, shareTables, noSaveWA, opt && ! strcmp( opt, "1" ) );
+}
+HB_BOOL leto_JournalInitLocal( const char * configured )
+{
+   if( rootlock != INVALID_HANDLE_VALUE ) return HB_FALSE;
+   localmode = HB_TRUE;
+   if( journalinit( configured, HB_FALSE, HB_TRUE, HB_TRUE ) ) return HB_TRUE;
+   leto_JournalCloseLocal();
+   return HB_FALSE;
+}
+void leto_JournalCloseLocal( void )
+{
+   if( ! localmode ) return;
+   if( journal != INVALID_HANDLE_VALUE ) { CloseHandle( journal ); journal = INVALID_HANDLE_VALUE; }
+   if( rootlock != INVALID_HANDLE_VALUE ) { CloseHandle( rootlock ); rootlock = INVALID_HANDLE_VALUE; }
+   free( paths ); paths = NULL;
+   npaths = 0;
+   enabled = poisoned = sealed = localmode = HB_FALSE;
+}
+HB_BOOL leto_JournalRollbackLocal( void )
+{
+   HB_BOOL ok;
+   if( ! localmode || ! sealed ) return HB_FALSE;
+   ok = restorejournal();
+   if( ok ) { sealed = poisoned = HB_FALSE; npaths = 0; }
+   return ok;
 }
 HB_BOOL leto_JournalEnabled( void ) { return enabled; }
 HB_BOOL leto_JournalEnter( HB_BOOL exclusive )

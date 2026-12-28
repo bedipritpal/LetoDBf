@@ -1,0 +1,16 @@
+PR 4 Windows TLS 2026-12-27T17:21:24.2144446-03:00
+Build letodb
+test_mt_mix-own OK
+test_mt_tables-own OK
+test_mt_connection-own OK
+test_mt_shared-own OK
+test_mt_detach-own OK
+test_mutex-own OK
+test_mt_mix-shared OK
+test_mt_tables-shared OK
+test_mt_connection-shared OK
+test_mt_shared-shared OK
+test_mt_detach-shared OK
+test_mutex-shared OK
+test_sql_aggregates-own OK
+RESULTADO GERAL: OK

@@ -3,6 +3,315 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-27 22:58 UTC-0300  Itamar Lins
+  * source/client/letolocalundo.c, source/client/letolocaltx.c,
+    source/client/leto_sql.prg, source/client/leto_undo.c,
+    source/server/letotxjournal.c, include/letolocalundo.h,
+    include/letotxjournal.h, include/leto_undo.h, rddleto.hbp
+    + Integrate opt-in incremental journaling with managed local SQL on Linux.
+      Retain the snapshot default and recover under the directory gate.
+    ! Reject unsupported opens and verify companion interception before writes.
+  * tests/test_sql_local_write.prg, tests/run_sql_incremental.py,
+    docs/local-dbfcdx-transactions.md, docs/incremental-journal-plan.md
+    ; Validate SQL writes, interrupted recovery and directory exclusion.
+      Windows incremental support remains pending.
+
+2026-12-27 22:34 UTC-0300  Itamar Lins
+  * include/leto_undo.h, source/client/leto_undo.c,
+    tests/test_leto_undo.c, tests/journal_rdd_undo.prg,
+    tests/journal_probe_driver.c, tests/run_journal_undo.py,
+    docs/incremental-journal-plan.md
+    + Prototype incremental Linux undo with checksummed before-images,
+      file identities, durable commit records and repeatable recovery.
+    ; Validate interrupted writes and recovery, replacement files, corruption
+      and torn tails using disposable data. Production SQL remains unchanged.
+
+2026-12-27 21:27 UTC-0300  Itamar Lins
+  * tests/journal_probe.prg, tests/journal_probe_driver.c,
+    tests/journal_probe_audit.c, tests/run_journal_probe.py,
+    docs/incremental-journal-plan.md
+    + Add a disposable Linux file interception probe for DBF, CDX and FPT.
+    ; Physical write counts matched Harbour callbacks in the tested workload.
+      Document the remaining coverage and open-time truncation requirements.
+      Production journaling remains unchanged.
+
+2026-12-27 20:13 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/letolocaltx.c, rddleto.hbp,
+    include/letotxjournal.h, source/server/letotxjournal.c,
+    source/server/letotxjournal_win.c
+    + Add opt-in local DBFCDX SQL writes with an exclusive directory gate,
+      file locking, durable undo snapshots and recovery.
+    + Add managed local read guards and retain LETO as the default SQL
+      write connection. Local statements target one table per transaction.
+  * tests/test_sql_local_write.prg, tests/run_sql_local_write.py,
+    docs/local-dbfcdx-transactions.md, docs/implementation-checklist.md
+    ; Cover indexed updates, rollback, interruption recovery, memo and index
+      integrity, and cross-process exclusion using synthetic data.
+
+2026-12-27 19:54 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/leto_sqlcursor.prg,
+    tests/test_sql_left_cursor_write.prg, tests/run_integrated_regression.py,
+    tests/run_integrated_regression_windows.py, docs/left-join-cursors.md,
+    docs/implementation-checklist.md, docs/internal-test-results.md
+    + Support editable LEFT JOIN cursors for existing LETO records.
+    ! Preserve missing outer rows as NIL and reject writes to missing records
+      and join keys. Reuse the transactional JOIN commit path.
+    ; Validate commit, rollback and caller transactions on Linux and Windows
+      with isolated TLS servers. Add a focused Windows test option.
+
+2026-12-27 19:43 UTC-0300  Itamar Lins
+  * tests/run_integrated_regression_windows.py, docs/implementation-checklist.md
+    + Add a focused Windows SQL priority 3 validation option.
+    ; Windows Zig/TLS validation passed with peak sampled CPU at 52%.
+
+2026-12-27 19:35 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, tests/test_sql_priority3.prg,
+    tests/run_integrated_regression.py, docs/implementation-checklist.md
+    + Support OR with AND precedence and parentheses in SQL predicates.
+    + Add RIGHT and FULL equality joins and HAVING for SQLQuery.
+    ; Record the five implementation priorities and the evaluations of
+      editable LEFT JOIN cursors and local DBFCDX writes.
+    ; Validate with synthetic local DBFCDX and LETO/TLS SQL regressions.
+
+2026-12-27 19:21 UTC-0300  Itamar Lins
+  * tests/test_local_dbf_lock_retention.prg,
+    tests/run_local_dbf_lock_retention.py, docs/local-dbfcdx-transactions.md,
+    docs/internal-test-results.json
+    + Measure local DBFCDX record and file lock retention across processes.
+    ; On Linux, closing a second descriptor in the owner released both locks.
+      Closing it in a separate process preserved them in the test.
+
+2026-12-27 19:19 UTC-0300  Itamar Lins
+  * tests/run_integrated_regression_windows.py, tests/prepare_integrated_windows.py,
+    tests/Executar-Integrated-Windows.ps1, tests/Integrated-Windows-report.txt,
+    docs/internal-test-results.md, docs/internal-test-results.json
+    + Add the Windows integrated TLS regression runner with resource limits.
+    ! Retry temporary cleanup when Windows retains executable handles.
+    ; All ten checks passed on the repeat run.
+
+2026-12-27 19:05 UTC-0300  Itamar Lins
+  * tests/run_integrated_regression.py, docs/internal-test-results.md,
+    docs/internal-test-results.json
+    + Add a reusable Linux TLS regression runner for SQL, JOIN, memo types,
+      ownership and crash recovery.
+    ; All ten integrated checks passed using disposable servers.
+
+2026-12-27 19:01 UTC-0300  Itamar Lins
+  * tests/run_transaction_access_modes_windows.py,
+    tests/Executar-TransactionAccess-Windows.ps1,
+    tests/TransactionAccess-Windows-report.txt, docs/transaction-recovery-design.md
+    + Validate recovery ownership and conflicting access modes on NTFS.
+    ; Seven isolated TLS scenarios passed with CPU and memory monitoring.
+
+2026-12-27 18:58 UTC-0300  Itamar Lins
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    + Verify that custom CDX orders reject navigation while transaction
+      updates are pending. Conditional and unique orders remain covered.
+    ; The isolated TLS test passed.
+
+2026-12-27 18:56 UTC-0300  Itamar Lins
+  * tests/run_sql_cursor.py
+    ! Check both test ports and wait for the disposable TLS server.
+      Stop only the server process owned by the test and retry startup.
+    ; Five consecutive SQL JOIN load runs passed integrity checks.
+
+2026-12-27 18:53 UTC-0300  Itamar Lins
+  * docs/sql-join-batch-benchmark.md, docs/sql-join-batch-sweep.json
+    ; Record the shared-range batch-size sweep with recovery enabled.
+      A 50-row batch had the highest median throughput among tested sizes.
+      One failed startup was excluded and its replacement passed.
+
+2026-12-27 18:49 UTC-0300  Itamar Lins
+  * docs/sql-join-batch-benchmark.md, docs/sql-join-contention-benchmark.json
+    ; Record three TLS runs per SQL JOIN configuration with shared rows.
+      With recovery enabled, 25-row batches completed 17.9 times faster
+      than single-row commits in this workload. Integrity checks passed.
+
+2026-12-27 18:45 UTC-0300  Itamar Lins
+  * docs/sql-join-batch-benchmark.md, docs/sql-join-batch-benchmark.json
+    ; Record three Linux TLS runs per SQL JOIN batch configuration.
+      With recovery enabled, 25-row batches completed 1.67 times faster
+      than single-row commits in the disjoint-range workload.
+
+2026-12-27 18:42 UTC-0300  Itamar Lins
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    + Verify that conditional and unique CDX orders reject navigation
+      while transaction updates are pending.
+    ; The isolated TLS test passed. Support for these orders remains limited.
+
+2026-12-27 18:40 UTC-0300  Itamar Lins
+  * tests/run_transaction_access_modes.py, docs/transaction-recovery-design.md
+    + Verify recovery ownership and reject incompatible access modes on Linux.
+    ; Seven isolated startup and directory-lock scenarios passed.
+
+2026-12-27 18:38 UTC-0300  Itamar Lins
+  * tests/test_memo_value_types.prg
+    + Compare direct and assigned memo values and types between DBFCDX
+      and LETO over TLS. Cover empty and populated memo fields.
+    ; The regression test passed with zero mismatches.
+
+2026-12-27 18:17 UTC-0300  Itamar Lins
+  * tests/Executar-ConnectionCompare-Windows.ps1, tests/ConnectionCompare-Windows-*
+    ; Compare matching TLS builds on Windows across 8 to 256 connections.
+      Record three interleaved runs per revision and resource safety limits.
+  * tests/run_transaction_crash.py, tests/run_transaction_crash_windows.py,
+    tests/test_transaction_crash.prg, tests/test_transaction_appends.prg,
+    tests/transaction_test_tls.py
+    ! Link recovery tests with the TLS dependencies and generate temporary
+      certificates for isolated runs.
+    + Cover CDX/FPT, NTX/DBT, CDX/SMT and NTX/SMT recovery.
+  * tests/prepare_transaction_matrix.py, tests/Executar-TransactionMatrix-Windows.ps1,
+    tests/TransactionMatrix-Windows-report.txt
+    + Run the Windows recovery matrix with CPU and memory limits.
+  * docs/connection-burst.md, docs/transaction-recovery-design.md,
+    docs/internal-test-results.md, docs/internal-test-results.json
+    ; Record measured results and the exclusive-access recovery requirement.
+
+2026-12-27 17:34 UTC-0300  Itamar Lins
+  * tests/test_connection_burst.prg, tests/run_connection_burst.py
+    + Measure synchronized TLS connections across multiple programs.
+      Compare matching client/server builds and verify synthetic reads.
+  * tests/Executar-ConnectionBurst-Windows.ps1
+    + Run gradual Windows loads with CPU and memory safety limits.
+  * docs/connection-burst.md, docs/connection-burst-linux-128.json,
+    docs/connection-burst-linux-256.json, tests/ConnectionBurst-Windows-*
+    ; Record three Linux runs per revision at 128 and 256 connections,
+      and Windows candidate runs up to 256 connections.
+
+2026-12-27 17:23 UTC-0300  Itamar Lins
+  * tests/Executar-PR4-Windows.ps1, tests/PR4-Windows-report.txt
+    ; Validate PR #4 on Windows with Zig and TLS. Build the client,
+      server and service; test concurrent work areas, connection pools,
+      detach/request, mutexes and SQL aggregates.
+  * docs/internal-test-results.md, docs/internal-test-results.json
+    ; Record Windows validation using synthetic data. The tests passed
+      with both separate and shared connections.
+
+2026-12-27 17:13 UTC-0300  Itamar Lins
+  ; Integrate PR #4 by Pritpal Bedi for concurrent connections.
+  * source/server/leto_2.c, source/server/letofunc.c
+    ! Coordinate VM thread initialization, handle secondary sockets and
+      move disconnect logging outside the user-list lock.
+    % Reduce garbage collection frequency on disconnect and remove the
+      delay between accepted connections.
+  * source/client/letocl.c, source/client/leto1.c, include/letocl.h
+    ! Report connection failure reasons and retry safely when the
+      secondary socket acknowledgement is uncertain.
+  * source/client/letovf.c, source/server/server.prg, Readme.txt
+    % Back off while waiting for file locks. Cap configured user and
+      table limits and document management information elements 23/24.
+  ; Linux TLS validation passed with eight reader threads and eight
+    concurrent JOIN writers. Windows validation remains pending.
+
+2026-12-27 17:05 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Support COUNT, SUM, AVG, MIN and MAX in SQLQuery with GROUP BY
+      and ordering by grouped fields or SELECT aliases.
+    ; Ignore NIL in field aggregates and bound group state to 64 MiB
+      and 100,000 groups. Aggregate cursors remain unsupported.
+  * tests/test_sql_aggregates.prg, README.md
+    + Validate empty inputs, multiple groups, NULLs and JOIN aggregates
+      on DBFCDX and LETO/TLS. Document syntax and limits.
+
+2026-12-27 16:58 UTC-0300  Itamar Lins
+  * tests/test_sql_join_load.prg, tests/run_sql_join_load.py
+    + Measure concurrent JOIN updates over TLS with disjoint or shared
+      ranges, bounded conflict retries and final integrity checks.
+  * tests/run_sql_cursor.py
+    + Allow a configurable client timeout for load runs.
+  * docs/sql-join-load.md, docs/sql-join-load-results.json
+    ; Record anonymized single-client and concurrent measurements with
+      and without the recovery journal.
+
+2026-12-27 16:48 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Support LEFT [OUTER] JOIN and IS [NOT] NULL in SQLQuery.
+      Return NIL for unmatched fields and evaluate WHERE after ON.
+    ; LEFT JOIN cursors remain unsupported.
+  * tests/test_sql_left_join.prg, README.md
+    + Test chained, indexed and unindexed joins on DBFCDX and LETO/TLS.
+  * docs/local-dbfcdx-transactions.md
+    ; Record exclusion and recovery requirements for local writes.
+  * docs/internal-test-results.md, docs/internal-test-results.json
+    ; Add anonymized results and a machine-readable comparison baseline.
+
+2026-12-27 16:36 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Build a bounded lookup for unindexed JOIN keys and for transactions
+      whose buffered keys cannot be read safely through CDX.
+    ; Fall back to scans above the lookup limit. Preserve indexed seeks
+      when a suitable tag is available outside a transaction.
+  * tests/test_sql_join_lookup.prg, tests/test_sql_join_lookup_types.prg
+    + Compare nested scans and lookup results. Test duplicate keys, scalar
+      key types, indexed results and the memory-limit fallback.
+  * README.md
+    ; Document lookup limits and transaction behavior.
+
+2026-12-27 16:30 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/leto_sqlcursor.prg
+    + Allow JOIN cursors to submit changes to the caller's active LETO
+      transaction. Preserve ownership of retained areas and locks.
+    ! Reject cursors after their transaction ends. Mark the outer transaction
+      rollback-only if submission fails after writing starts.
+  * source/client/leto1.c
+    + Identify the owning transaction by connection and epoch without a
+      server request.
+  * tests/test_sql_join_transaction.prg, README.md
+    + Test pending reads, repeated JOIN submissions, cursor closure,
+      outer rollback and commit over TLS. Document transaction ownership.
+
+2026-12-27 16:16 UTC-0300  Itamar Lins
+  * tests/run_sql_join_crash.py, tests/Executar-SQLJoin-Recovery-Windows.ps1
+    + Run JOIN crash recovery tests on Windows with Zig, OpenSSL and NTFS.
+      Verified recovery after both interrupted records and after commit
+      over TLS in a disposable Windows VM environment.
+  * docs/transaction-recovery-design.md
+    ; Document the Windows test requirements and command.
+
+2026-12-27 14:17 UTC-0300  Itamar Lins
+  * source/client/leto_sqlcursor.prg
+    ! Preserve the commit error if rollback or unlock fails after a
+      connection loss. Report an uncertain commit outcome to the caller.
+  * tests/run_sql_join_crash.py, tests/test_sql_join_crash.prg
+    + Test JOIN recovery after interrupted writes to two DBFs with memo
+      and CDX files on Linux over TLS with LETO_TX_RECOVERY=1.
+  * docs/transaction-recovery-design.md
+    ; Document the isolated crash test and its requirements.
+
+2026-12-27 14:00 UTC-0300  Itamar Lins
+  * source/client/letomgmn.c
+    ! Keep the item returned by hb_itemPutCL when reading server time.
+      The initial item pointer is NULL.
+
+2026-12-27 13:59 UTC-0300  Itamar Lins
+  * tests/test_sql_join_lock.prg, tests/run_sql_join_lock.py, README.md
+    + Validate JOIN locking with independent TLS clients. Confirm that a
+      locked source record prevents partial updates to another table.
+
+2026-12-27 13:57 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/leto_sqlcursor.prg
+    + Support JOIN cursors with SELECT aliases and explicit FOR UPDATE.
+      Stage field changes and commit them in one LETO transaction after
+      locking and validating the source records. Add cursor rollback.
+    ; Writable joins require distinct tables on the same LETO connection.
+      Local DBFCDX joins remain read-only.
+  * source/client/leto1.c, README.md
+    + Check connection and table identities before committing. Document
+      optimistic locking and uncertain commit outcomes.
+  * tests/test_sql_join_cursor.prg, tests/test_sql_cursor.prg
+    + Test multi-table writes, rollback, conflicts and field aliases.
+      Linux DBFCDX and LETO/TLS regressions passed.
+
+2026-12-27 13:43 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/leto_sqlcursor.prg, rddleto.hbp
+    + Add an editable single-table SQL cursor with Harbour FieldPut and
+      REPLACE support, record locking and conflict detection.
+    ; Reject NIL writes via hb_FieldPut because DBF fields cannot store
+      SQL NULL. Harbour FieldPut with NIL remains a no-op.
+  * README.md, tests/test_sql_cursor.prg, tests/run_sql_cursor.py
+    + Document cursor usage and limits. Test DBFCDX and LETO over TLS,
+      including writes, concurrent changes and unsupported queries.
+
 2026-12-27 14:55 UTC  Pritpal Bedi
   * source/server/leto_2.c
   * source/server/letofunc.c

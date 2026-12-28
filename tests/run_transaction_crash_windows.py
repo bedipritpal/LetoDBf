@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 
+from transaction_test_tls import configure_tls
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -33,11 +35,13 @@ def main():
     if os.name != "nt":
         raise SystemExit("This test requires Windows and local NTFS storage.")
     ntx = os.environ.get("LETO_TEST_NTX") == "1"
+    smt = os.environ.get("LETO_TEST_SMT") == "1"
     pt = os.environ.get("LETO_TEST_PT") == "1"
     cs = os.environ.get("LETO_TEST_CS") == "1"
     utf8 = os.environ.get("LETO_TEST_UTF8") == "1"
     udf = os.environ.get("LETO_TEST_UDF") == "1"
     with disposable_directory() as work:
+        configure_tls(work)
         project = ROOT / (work.name + ".hbp")
         server = None
         try:
@@ -78,7 +82,8 @@ def main():
             subprocess.run([
                 "hbmk2", str(ROOT / "tests/test_transaction_crash.prg"),
                 *(["-dTEST_NTX"] if ntx else []),
-                "-L" + str(ROOT / "lib"), "-lrddleto", "-mt",
+                *(["-dTEST_SMT"] if smt else []),
+                str(ROOT / "letodb.hbc"), "-mt",
                 "-o" + str(work / "test.exe"),
             ], cwd=ROOT, check=True)
             for test in ("test_transaction_appends", "test_transaction_isolation"):
@@ -86,22 +91,21 @@ def main():
                     "hbmk2", str(ROOT / "tests" / (test + ".prg")),
                     *(["-dTEST_NTX"] if ntx and test == "test_transaction_appends" else []),
                     *(["-dTEST_PT"] if pt and test == "test_transaction_appends" else []),
-                    "-L" + str(ROOT / "lib"), "-lrddleto", "-mt",
+                    str(ROOT / "letodb.hbc"), "-mt",
                     "-o" + str(work / (test + ".exe")),
                 ], cwd=ROOT, check=True)
             for enabled, name in ((cs, "collation"), (utf8, "utf8")):
                 if enabled:
                     subprocess.run([
                         "hbmk2", str(ROOT / ("tests/test_transaction_" + name + ".prg")),
-                        *(["-dTEST_NTX"] if ntx else []), "-L" + str(ROOT / "lib"),
-                        "-lrddleto", "-mt", "-o" + str(work / ("test-" + name + ".exe")),
+                        *(["-dTEST_NTX"] if ntx else []), str(ROOT / "letodb.hbc"), "-mt", "-o" + str(work / ("test-" + name + ".exe")),
                     ], cwd=ROOT, check=True)
             if udf:
                 subprocess.run([
                     "hbmk2", str(ROOT / "tests/test_transaction_udf.prg"),
                     str(ROOT / "tests/transaction_test_udf.prg"),
                     *(["-dTEST_NTX"] if ntx else []), "-L" + str(ROOT / "lib"),
-                    "-lrddleto", "-mt", "-o" + str(work / "test-udf.exe"),
+                    str(ROOT / "letodb.hbc"), "-mt", "-o" + str(work / "test-udf.exe"),
                 ], cwd=ROOT, check=True)
             shutil.copy2(work / "letodb_fault.exe", work / "letodb.exe")
             data = work / "data"
@@ -112,7 +116,7 @@ def main():
             (work / "letodb.ini").write_text(
                 f"[MAIN]\nIP = 127.0.0.1\nPort = {port}\nDataPath = {data}\n"
                 "Share_Tables = 0\nNo_Save_WA = 1\nPass_for_Login = 0\n"
-                + ("Default_Driver = NTX\nMemo_Type = DBT\n" if ntx else ""),
+                + (("Default_Driver = NTX\n" if ntx else "") + ("Memo_Type = SMT\n" if smt else "Memo_Type = DBT\n" if ntx else "")),
                 encoding="ascii",
             )
 
@@ -160,9 +164,9 @@ def main():
 
             start(0)
             run("seed")
-            if ntx:
+            if ntx or smt:
                 for stem in ("txcrash_test", "txcrash_other"):
-                    for extension in (".dbf", ".ntx", ".dbt"):
+                    for extension in (".dbf", ".ntx" if ntx else ".cdx", ".smt" if smt else ".dbt"):
                         if not (data / (stem + extension)).is_file():
                             raise RuntimeError(f"Missing {stem}{extension}")
             for fault in (0, 1, 4):

@@ -1,0 +1,309 @@
+{
+  "schema_version": 1,
+  "records": [
+    {
+      "id": "sql-join-lookup-linux-20261227",
+      "date": "2026-12-27",
+      "revision": "beeb6e67d1971ede603850bb3af0e5ccf57094a8",
+      "test": "tests/test_sql_join_lookup.prg",
+      "environment": {
+        "os": "Linux",
+        "architecture": "x86_64",
+        "cpu_count": 4,
+        "storage": "local DBFCDX",
+        "network": "none",
+        "alias": "local-linux-01"
+      },
+      "workload": {
+        "outer_rows": 300,
+        "inner_rows": 600,
+        "result_rows": 600,
+        "data": "synthetic",
+        "join_key": "numeric, two inner matches per outer row",
+        "index": "none",
+        "order_by": true
+      },
+      "measurement": {
+        "unit": "ms",
+        "runs_reported": 1,
+        "nested_scan_ms": 268,
+        "sql_lookup_ms": 23,
+        "nested_records_visited": 180000,
+        "sql_records_visited": 1500,
+        "speedup_ratio_rounded": 11.7
+      },
+      "notes": [
+        "Direct Harbour nested loop compared with the SQL query including setup and ordering.",
+        "CPU and OS details recorded from the local environment during report preparation.",
+        "Cache state and storage device were not controlled."
+      ]
+    },
+    {
+      "id": "sql-left-join-linux-20261227",
+      "date": "2026-12-27",
+      "revision": null,
+      "working_tree": true,
+      "test": "tests/test_sql_left_join.prg",
+      "environment": {
+        "alias": "local-linux-01",
+        "os": "Linux",
+        "architecture": "x86_64",
+        "cpu_count": 4
+      },
+      "workload": {
+        "data": "synthetic",
+        "modes": [
+          "local DBFCDX",
+          "LETO/TLS"
+        ],
+        "indexed_and_unindexed": true
+      },
+      "validation": {
+        "status": "passed",
+        "cases": [
+          "chained joins",
+          "null extension",
+          "IS NULL",
+          "IS NOT NULL",
+          "WHERE after ON"
+        ]
+      },
+      "notes": [
+        "Changes were uncommitted at test time. No performance timing was collected.",
+        "LEFT JOIN is available through SQLQuery only."
+      ]
+    },
+    {
+      "id": "sql-aggregates-linux-20261227",
+      "date": "2026-12-27",
+      "revision": null,
+      "working_tree": true,
+      "test": "tests/test_sql_aggregates.prg",
+      "environment": {
+        "alias": "local-linux-01",
+        "os": "Linux",
+        "architecture": "x86_64",
+        "cpu_count": 4
+      },
+      "workload": {
+        "data": "synthetic",
+        "modes": [
+          "local DBFCDX",
+          "LETO/TLS"
+        ]
+      },
+      "validation": {
+        "status": "passed",
+        "cases": [
+          "aggregate functions",
+          "multiple grouping fields",
+          "alias ordering",
+          "empty input",
+          "LEFT JOIN null counts",
+          "invalid queries"
+        ]
+      },
+      "notes": [
+        "No performance timing was collected."
+      ]
+    },
+    {
+      "id": "concurrent-connections-pr4-linux-20261227",
+      "date": "2026-12-27",
+      "revision": null,
+      "working_tree": true,
+      "test": [
+        "tests/test_mt_connection.prg",
+        "tests/test_sql_join_load.prg"
+      ],
+      "environment": {
+        "alias": "local-linux-01",
+        "os": "Linux",
+        "architecture": "x86_64",
+        "cpu_count": 4
+      },
+      "workload": {
+        "data": "synthetic",
+        "transport": "TLS",
+        "reader_threads": 8,
+        "reader_rounds": 10,
+        "writer_processes": 8,
+        "rows_per_writer": 100,
+        "rounds": 2,
+        "batch": 10,
+        "partition": "shared"
+      },
+      "validation": {
+        "status": "passed",
+        "reader_wrong_records": 0,
+        "writer_integrity": "passed"
+      },
+      "measurement": {
+        "recovery_off": {
+          "elapsed_seconds": 5.989,
+          "joined_rows_per_second": 267.14,
+          "conflicts_retried": 54
+        },
+        "recovery_on": {
+          "elapsed_seconds": 33.41,
+          "joined_rows_per_second": 47.89,
+          "conflicts_retried": 898
+        }
+      },
+      "notes": [
+        "Single run per recovery mode; not a before/after PR comparison.",
+        "File functions were enabled only on the disposable test server.",
+        "Windows and large connection bursts were not validated in this run."
+      ]
+    },
+    {
+      "id": "concurrent-connections-pr4-windows-20261227",
+      "date": "2026-12-27",
+      "revision": null,
+      "working_tree": true,
+      "environment": {
+        "alias": "windows-test-01",
+        "os": "Windows 10 x64",
+        "compiler": "Zig",
+        "transport": "TLS"
+      },
+      "workload": {
+        "data": "synthetic",
+        "reader_threads": 8,
+        "reader_rounds": 10,
+        "random_steps": 120,
+        "modes": [
+          "own",
+          "shared"
+        ]
+      },
+      "validation": {
+        "status": "passed",
+        "builds": [
+          "rddleto",
+          "letodb",
+          "letodbsvc"
+        ],
+        "cases": [
+          "mt_mix",
+          "mt_tables",
+          "mt_connection",
+          "mt_shared",
+          "mt_detach",
+          "mutex",
+          "sql_aggregates"
+        ]
+      },
+      "notes": [
+        "SQL aggregates tested with separate connections. No before/after timing was collected."
+      ]
+    },
+    {
+      "id": "transaction-matrix-20261227",
+      "date": "2026-12-27",
+      "revision": null,
+      "test": "tests/run_transaction_crash.py and tests/Executar-TransactionMatrix-Windows.ps1",
+      "environment": {
+        "os": [
+          "Linux",
+          "Windows"
+        ],
+        "alias": "isolated-test",
+        "transport": "TLS",
+        "storage": "local temporary files"
+      },
+      "workload": {
+        "data": "synthetic",
+        "formats": [
+          "CDX/FPT",
+          "NTX/DBT",
+          "CDX/SMT",
+          "NTX/SMT"
+        ],
+        "share_tables": 0,
+        "no_save_wa": 1
+      },
+      "measurement": {
+        "linux": "passed",
+        "windows": "passed",
+        "windows_peak_cpu_percent": 50,
+        "windows_minimum_free_mib": 3346
+      },
+      "notes": [
+        "Working-tree validation. Windows isolation checks run for CDX cases. Direct external writers are outside the recovery guarantee."
+      ]
+    },
+    {
+      "id": "integrated-linux-20261227",
+      "date": "2026-12-27",
+      "revision": "1f8260490de8f1e32d8689aa1903ef5dc1eebcbc",
+      "test": "tests/run_integrated_regression.py",
+      "environment": {
+        "os": "Linux",
+        "alias": "local-linux-01",
+        "transport": "TLS"
+      },
+      "workload": {
+        "data": "synthetic",
+        "storage": "temporary local files"
+      },
+      "measurement": {
+        "result": "passed",
+        "checks": 10
+      },
+      "notes": [
+        "Includes SQL, memo parity, ownership, JOIN crash recovery and transaction crash recovery. Windows was not part of this run."
+      ]
+    },
+    {
+      "id": "integrated-windows-20261227",
+      "date": "2026-12-27",
+      "revision": "50aebe3301bc9ee7bb71434da756a206e12a7be5",
+      "test": "tests/run_integrated_regression_windows.py",
+      "environment": {
+        "os": "Windows",
+        "alias": "windows-test-01",
+        "compiler": "Zig",
+        "transport": "TLS",
+        "storage": "temporary NTFS"
+      },
+      "workload": {
+        "data": "synthetic"
+      },
+      "measurement": {
+        "result": "passed",
+        "checks": 10,
+        "peak_cpu_percent": 49,
+        "minimum_free_mib": 3325
+      },
+      "notes": [
+        "Initial run failed during temporary executable cleanup. Cleanup retry added and full suite passed on repeat."
+      ]
+    },
+    {
+      "id": "local-dbf-lock-retention-linux-20261227",
+      "date": "2026-12-27",
+      "revision": "b5d3eef7bac36d83a674e359596faa8b07623f2d",
+      "test": "tests/run_local_dbf_lock_retention.py",
+      "environment": {
+        "os": "Linux",
+        "alias": "local-linux-01",
+        "rdd": "DBFCDX"
+      },
+      "workload": {
+        "data": "synthetic",
+        "locks": [
+          "record",
+          "file"
+        ]
+      },
+      "measurement": {
+        "same_process_descriptor_close": "lock released",
+        "separate_process_descriptor_close": "lock retained"
+      },
+      "notes": [
+        "Independent DBFCDX processes probed lock ownership. Windows was not tested."
+      ]
+    }
+  ]
+}

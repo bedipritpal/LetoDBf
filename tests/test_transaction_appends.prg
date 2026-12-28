@@ -3,6 +3,7 @@
  */
 REQUEST LETO
 #include "set.ch"
+#include "dbinfo.ch"
 #ifdef TEST_PT
 REQUEST HB_CODEPAGE_PTISO
 #endif
@@ -26,8 +27,16 @@ PROCEDURE Main(cPort,cFlag)
       ErrorLevel(2)
       RETURN
    ENDIF
+#ifdef TEST_SMT
+#ifdef TEST_NTX
+   LETO_DBDRIVER("DBFNTX","SMT")
+#else
+   LETO_DBDRIVER("DBFCDX","SMT")
+#endif
+#else
 #ifdef TEST_NTX
    LETO_DBDRIVER("DBFNTX","DBT")
+#endif
 #endif
    IF leto_File(addr+"txappend_test.dbf") .OR. leto_File(addr+"txappend_test.cdx") .OR. ;
       leto_File(addr+"txappend_test.ntx") .OR. leto_File(addr+"txappend_date.ntx") .OR. ;
@@ -62,6 +71,10 @@ PROCEDURE Main(cPort,cFlag)
    INDEX ON Upper(CNAME) TAG UPPERNAME
    INDEX ON Abs(ID*10)+Int(VAL) TAG NUMEXPR
    INDEX ON Str(ID,6,0) TAG STRID
+   INDEX ON ID TAG CONDID FOR ID>=2
+   INDEX ON ID TAG UNIQUEID UNIQUE
+   INDEX ON ID TAG CUSTOMID
+   dbOrderInfo(DBOI_CUSTOM,,"CUSTOMID",.T.)
    OrdSetFocus("ID")
 #endif
    dbAppend(.F.)
@@ -118,6 +131,23 @@ PROCEDURE Main(cPort,cFlag)
             OutStd("Unsupported expression was not rejected"+Chr(10))
             ok:=.F.
          ENDIF
+#ifndef TEST_NTX
+         WB->(OrdSetFocus("CONDID"))
+         IF !RejectedIndex({|| WB->(dbGoTop())})
+            OutStd("Conditional order was not rejected"+Chr(10))
+            ok:=.F.
+         ENDIF
+         WB->(OrdSetFocus("UNIQUEID"))
+         IF !RejectedIndex({|| WB->(dbSeek(2))})
+            OutStd("Unique order was not rejected"+Chr(10))
+            ok:=.F.
+         ENDIF
+         WB->(OrdSetFocus("CUSTOMID"))
+         IF !WB->(dbOrderInfo(DBOI_CUSTOM)) .OR. !RejectedIndex({|| WB->(dbGoTop())})
+            OutStd("Custom order was not rejected"+Chr(10))
+            ok:=.F.
+         ENDIF
+#endif
 #ifdef TEST_NTX
          WB->(OrdSetFocus("TXNUMEXPR"))
 #else

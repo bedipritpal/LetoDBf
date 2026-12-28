@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "transport": "TLS",
+  "data": "synthetic",
+  "programs": 4,
+  "threads_per_program": 4,
+  "reads_per_connection": 2,
+  "runs": [
+    {
+      "build": "after",
+      "repeat": 1,
+      "connections": 16,
+      "elapsed_seconds": 0.291,
+      "connect": {
+        "median_ms": 32.0,
+        "p95_ms": 48,
+        "max_ms": 48
+      },
+      "session": {
+        "median_ms": 128.5,
+        "p95_ms": 206,
+        "max_ms": 206
+      },
+      "integrity": "passed"
+    }
+  ]
+}
