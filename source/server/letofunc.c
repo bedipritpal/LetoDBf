@@ -1012,7 +1012,11 @@ static void leto_setSetDeleted( HB_BOOL fDeleted )
 
    if( fDeleted != fSetDeleted )
    {
-      PHB_ITEM pItem = hb_itemNew( NULL );
+      PHB_ITEM  pItem = hb_itemNew( NULL );
+      PUSERSTRU pUStru = letoGetUStru();
+
+      if( pUStru )
+         pUStru->ulSetDeleted++;
 
       hb_itemPutL( pItem, fDeleted );
       hb_setSetItem( HB_SET_DELETED, pItem );
@@ -4063,6 +4067,9 @@ static int leto_InitTable( HB_ULONG ulAreaID, const char * szName, const char * 
    pTStru->bMemIO = ! strncmp( szName, "mem:", 4 );
    pTStru->bShared = bShared;
    pTStru->bReadonly = bReadonly;
+   /* the slot is re-used: a temporary table before would make all indexes temporary */
+   pTStru->bTemporary = HB_FALSE;
+   pTStru->bModStamp = HB_FALSE;
    if( ! szCdp )
       szCdp = hb_cdpID();
    pTStru->szCdp = szCdp ? hb_strdup( szCdp ) : NULL;
@@ -9077,6 +9084,18 @@ HB_FUNC( LETO_FTS )  /* Full Text Search in all fields ( default plus memos ) */
       hb_retl( nPos != 0 );
 }
 
+/* The filter is changed directly in the workarea, without its driver to know. Let the driver
+   forget the key number and key count it has remembered: they are valid for the old filter.
+   The filter expression belongs to PAREASTRU and is not to be released. */
+static void leto_ForgetKeyPos( AREAP pArea )
+{
+   pArea->dbfi.itmCobExpr = NULL;
+#ifdef __BM
+   pArea->dbfi.lpvCargo = NULL;
+#endif
+   SELF_CLEARFILTER( pArea );
+}
+
 static void leto_SetFilter( PAREASTRU pAStru, AREAP pArea, PUSERSTRU pUStru )
 {
    if( pAStru->itmFltExpr )
@@ -9096,6 +9115,7 @@ static void leto_SetFilter( PAREASTRU pAStru, AREAP pArea, PUSERSTRU pUStru )
       }
       else
       {
+         leto_ForgetKeyPos( pArea );
          pArea->dbfi.itmCobExpr = pAStru->itmFltExpr;
          pArea->dbfi.fOptimized = HB_FALSE;
          pArea->dbfi.fFilter = HB_TRUE;
@@ -9109,6 +9129,8 @@ static void leto_SetFilter( PAREASTRU pAStru, AREAP pArea, PUSERSTRU pUStru )
 
 static void leto_ClearFilter( AREAP pArea )
 {
+   if( pArea->dbfi.fFilter )
+      leto_ForgetKeyPos( pArea );
    pArea->dbfi.itmCobExpr = NULL;
    pArea->dbfi.fFilter = HB_FALSE;
 #ifdef __BM
@@ -12890,13 +12912,22 @@ static void leto_Ordfunc( PUSERSTRU pUStru, char * szData )
 
             if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
                leto_SetAreaEnv( pAStru, pArea, pUStru );  /* pTagName removed */
+            if( pAStru->ulSetDeleted != pUStru->ulSetDeleted )
+            {
+               /* key numbers remembered by the driver may be of the other SET DELETED */
+               if( pArea->dbfi.fFilter )
+                  leto_SetFilter( pAStru, pArea, pUStru );
+               pAStru->ulSetDeleted = pUStru->ulSetDeleted;
+            }
             if( pAStru->pTagCurrent )
             {
                switch( *( szData + 1 ) )
                {
                   case '1':  /* ordKeyCount */
                   {
-                     HB_ULONG ulKeyCount = leto_GetOrdInfoNL( pArea, DBOI_KEYCOUNT );
+                     /* without a filter the raw count is the same, but never taken from what a
+                        SKIP with SET DELETED ON has counted, maybe only a read ahead for the client */
+                     HB_ULONG ulKeyCount = leto_GetOrdInfoNL( pArea, pArea->dbfi.fFilter ? DBOI_KEYCOUNT : DBOI_KEYCOUNTRAW );
 
                      szData1[ 0 ] = '+';
                      ulLen = ultostr( ulKeyCount, szData1 + 1 ) + 1;
@@ -12916,7 +12947,8 @@ static void leto_Ordfunc( PUSERSTRU pUStru, char * szData )
 
                         ulRecNo = strtoul( pNumber, NULL, 10 );
                         leto_GotoIf( pArea, ulRecNo );
-                        ulKeyNo = leto_GetOrdInfoNL( pArea, ( *( szData + 1 ) == '2' ? DBOI_POSITION : DBOI_KEYNORAW ) );
+                        ulKeyNo = leto_GetOrdInfoNL( pArea, ( *( szData + 1 ) == '2' && pArea->dbfi.fFilter ?
+                                                                DBOI_POSITION : DBOI_KEYNORAW ) );
 
                         szData1[ 0 ] = '+';
                         ulLen = ultostr( ulKeyNo, szData1 + 1 ) + 1;
@@ -12940,7 +12972,8 @@ static void leto_Ordfunc( PUSERSTRU pUStru, char * szData )
                         memset( &pInfo, 0, sizeof( DBORDERINFO ) );
                         pInfo.itmNewVal = hb_itemPutNL( NULL, ulRecNo );
                         pInfo.itmResult = hb_itemPutL( NULL, HB_FALSE );
-                        SELF_ORDINFO( pArea, ( *( szData + 1 ) == '5' ? DBOI_POSITION : DBOI_KEYNORAW ), &pInfo );
+                        SELF_ORDINFO( pArea, ( *( szData + 1 ) == '5' && pArea->dbfi.fFilter ?
+                                             DBOI_POSITION : DBOI_KEYNORAW ), &pInfo );
                         if( ! hb_itemGetL( pInfo.itmResult ) )
                            pData = szErr101;
                         else
@@ -16022,10 +16055,11 @@ static void leto_GroupBy( PUSERSTRU pUStru, char * szData )
             hb_vmDestroyBlockOrMacro( pFilterBlock );
             if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
                leto_ClearFilter( pArea );
-            else if( ! pAStru->itmFltExpr )  /* restore filter */
+            else  /* restore filter */
             {
+               leto_ForgetKeyPos( pArea );
                pArea->dbfi.itmCobExpr = pAStru->itmFltExpr;
-               pArea->dbfi.fFilter = HB_TRUE;
+               pArea->dbfi.fFilter = pAStru->itmFltExpr != NULL;
             }
          }
          if( ! ( pTopScope || pBottomScope ) && ! ( ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) ) )
@@ -16379,10 +16413,11 @@ static void leto_Sum( PUSERSTRU pUStru, char * szData )
          hb_vmDestroyBlockOrMacro( pFilterBlock );
          if( ! ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) )
             leto_ClearFilter( pArea );
-         else if( ! pAStru->itmFltExpr )  /* restore filter */
+         else  /* restore filter */
          {
+            leto_ForgetKeyPos( pArea );
             pArea->dbfi.itmCobExpr = pAStru->itmFltExpr;
-            pArea->dbfi.fFilter = HB_TRUE;
+            pArea->dbfi.fFilter = pAStru->itmFltExpr != NULL;
          }
       }
       if( ! ( pTopScope || pBottomScope ) && ! ( ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) ) )

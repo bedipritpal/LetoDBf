@@ -485,6 +485,7 @@ extern HB_EXPORT HB_ERRCODE LetoDbLocate( LETOTABLE * pTable, HB_BOOL fContinue,
 extern HB_EXPORT HB_ERRCODE LetoDbClearFilter( LETOTABLE * pTable );
 extern HB_EXPORT HB_ERRCODE LetoDbSetFilter( LETOTABLE * pTable, const char * szFilter, HB_BOOL fForceOpt );
 extern HB_EXPORT HB_ERRCODE LetoDbCommit( LETOTABLE * pTable );
+extern HB_BOOL leto_IsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo );
 extern HB_EXPORT HB_ERRCODE LetoDbIsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo, unsigned int * uiRes );
 extern HB_EXPORT HB_ERRCODE LetoDbRecLock( LETOTABLE * pTable, unsigned long ulRecNo );
 extern HB_EXPORT HB_ERRCODE LetoDbRecUnLock( LETOTABLE * pTable, unsigned long ulRecNo );

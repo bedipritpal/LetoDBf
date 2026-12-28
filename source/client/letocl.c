@@ -1431,7 +1431,7 @@ void leto_AddKeyToBuf( char * szData, const char * szKey, unsigned int uiKeyLen,
 }
 
 /* search reversed as at least for transactions expected to be a lastly added one */
-static HB_BOOL leto_IsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo )
+HB_BOOL leto_IsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo )
 {
    if( pTable->pLocksPos && pTable->ulLocksMax )
    {

@@ -654,6 +654,8 @@ static HB_ERRCODE letoGoBottom( LETOAREAP pArea )
          leto_MoveTransFieldOrder( pArea, -1, HB_TRUE ) : LetoDbGoBottom( pTable ) ) != HB_SUCCESS )
       return HB_FAILURE;
    leto_SetAreaFlags( pArea );
+   pArea->area.fTop = HB_FALSE;
+   pArea->area.fBottom = HB_TRUE;  /* SKIPFILTER: without a match to EOF, no second scan from top */
    /* before the filter, as its expression may use fields of a child */
    if( pArea->area.lpdbRelations && leto_SyncChildren( ( AREAP ) pArea ) != HB_SUCCESS )
       return HB_FAILURE;
@@ -721,6 +723,8 @@ static HB_ERRCODE letoGoTop( LETOAREAP pArea )
          leto_MoveTransFieldOrder( pArea, 1, HB_TRUE ) : LetoDbGoTop( pTable ) ) != HB_SUCCESS )
       return HB_FAILURE;
    leto_SetAreaFlags( pArea );
+   pArea->area.fTop = HB_TRUE;
+   pArea->area.fBottom = HB_FALSE;
    /* before the filter, as its expression may use fields of a child */
    if( pArea->area.lpdbRelations && leto_SyncChildren( ( AREAP ) pArea ) != HB_SUCCESS )
       return HB_FAILURE;
@@ -1505,22 +1509,31 @@ static HB_ERRCODE letoSeek( LETOAREAP pArea, HB_BOOL fSoftSeek, PHB_ITEM pKey, H
          return HB_FAILURE;
    }
    leto_SetAreaFlags( pArea );
+   pArea->area.fTop = pArea->area.fBottom = HB_FALSE;
 
    /* before the filter, as its expression may use fields of a child */
    if( pArea->area.lpdbRelations && leto_SyncChildren( ( AREAP ) pArea ) != HB_SUCCESS )
       return HB_FAILURE;
 
-   if( pArea->area.dbfi.itmCobExpr && ! pArea->area.dbfi.fOptimized )
+   if( pArea->area.dbfi.itmCobExpr && ! pArea->area.dbfi.fOptimized && ! pTable->fEof )
    {
-      if( SELF_SKIPFILTER( ( AREAP ) pArea, ( fFindLast ? -1 : 1 ) ) == HB_SUCCESS )
-      {
-         PHB_ITEM pItem = leto_KeyEval( pArea, pTagInfo );
+      const HB_BOOL  fKeyFound = pTable->fFound;
+      const HB_ULONG ulRecNo = pTable->ulRecNo;
 
-         if( ! fSoftSeek && leto_ItmCompare( pItem, pKey, HB_FALSE ) != 0 )
-            leto_SeekFailed( pArea );
-      }
-      else
+      if( SELF_SKIPFILTER( ( AREAP ) pArea, ( fFindLast ? -1 : 1 ) ) != HB_SUCCESS )
          return HB_FAILURE;
+
+      /* as DBFCDX: also a visible record with the same ( partial ) key counts as found */
+      if( fKeyFound && ! pArea->area.fEof )
+      {
+         const HB_BOOL fFound = ulRecNo == pTable->ulRecNo ||
+                                leto_TransSeekCompare( pArea, pTagInfo, leto_KeyEval( pArea, pTagInfo ), pKey ) == 0;
+
+         if( ! fFound && ! fSoftSeek )
+            return leto_SeekFailed( pArea );
+         pTable->fFound = pArea->area.fFound = fFound;
+      }
+      pTable->fBof = pArea->area.fBof = HB_FALSE;
    }
 
    return HB_SUCCESS;
@@ -1588,7 +1601,10 @@ static HB_ERRCODE letoSkipRaw( LETOAREAP pArea, HB_LONG lToSkip )
       {
          pArea->area.fBof = fBof;
          pArea->area.fEof = fEof;
+         pTable->fFound = pArea->area.fFound = HB_FALSE;
       }
+      else if( lToSkip > 0 && pArea->area.fEof )
+         pArea->area.fBof = HB_TRUE;  /* as DBFCDX, SKIP resets it, GOTOP with a filter without a match not */
    }
    else
    {
@@ -1640,10 +1656,18 @@ static HB_ERRCODE leto_IsRelationed( AREAP pArea, void * p )
    return HB_SUCCESS;
 }
 
+/* the workarea stands not at a record, but behind the last one */
+static HB_BOOL leto_IsPhantom( LETOTABLE * pTable )
+{
+   return pTable->fEof || ! pTable->ulRecNo ||
+          ( pTable->ulRecNo > pTable->ulRecCount && ! leto_HasLockedAppends( pTable ) );
+}
+
 static HB_ERRCODE letoAppend( LETOAREAP pArea, HB_BOOL fUnLockAll )
 {
    LETOCONNECTION * pConnection = letoGetConnPool( pArea->pTable->uiConnection );
    LETOTABLE * pTable = pArea->pTable;
+   HB_ULONG    ulPhantom = 0;
 
    HB_TRACE( HB_TR_DEBUG, ( "letoAppend(%p, %d)", pArea, ( int ) fUnLockAll ) );
 
@@ -1657,6 +1681,9 @@ static HB_ERRCODE letoAppend( LETOAREAP pArea, HB_BOOL fUnLockAll )
 
    if( pTable->uiUpdated )
       leto_PutRec( pArea );
+   if( pArea->area.lpdbRelations && pTable->fShared && ! pTable->fFLocked && leto_IsPhantom( pTable ) &&
+       ! leto_IsRecLocked( pTable, pTable->ulRecNo ) )
+      ulPhantom = pTable->ulRecNo;
    pArea->area.fBof = pArea->area.fEof = pArea->area.fFound = HB_FALSE;
 
    if( pConnection->fTransActive )
@@ -1671,7 +1698,11 @@ static HB_ERRCODE letoAppend( LETOAREAP pArea, HB_BOOL fUnLockAll )
       return HB_FAILURE;
    }
 
-   /* as in DBFCDX the children are not moved */
+   /* As in DBFCDX the children are not moved, with one exception: it locks the new record first,
+      and if the workarea was at EOF, that is the number it stands at. A lock there does a GOTO,
+      so the children follow the new record, evaluated when they are used next. */
+   if( ulPhantom && ulPhantom == pTable->ulRecNo )
+      return leto_SyncChildren( ( AREAP ) pArea );
    return HB_SUCCESS;
 }
 
@@ -4420,9 +4451,6 @@ static HB_ERRCODE letoEval( LETOAREAP pArea, LPDBEVALINFO pEvalInfo )
 
       if( pSavedRecord )
          hb_xfree( pSavedRecord );
-      leto_mtxLockConnection( pArea->pTable->uiConnection );
-      leto_SetAreaFlags( pArea );
-      leto_mtxUnlockArea();
    }
 
    if( pRawArea )
@@ -5426,6 +5454,59 @@ static HB_BOOL leto_SkipEval( LETOAREAP pArea, LETOTAGINFO * pTagInfo, HB_BOOL f
    return fForward ? ! pArea->area.fEof : ! pArea->area.fBof;
 }
 
+/* The server has counted with the filter. DBFCDX counts at the client and returns to the record
+   with GOTO: this changes the flags, and the children go to where the relation sets them. */
+static HB_ERRCODE leto_FlagsAsGoto( LETOAREAP pArea )
+{
+   LETOTABLE * pTable = pArea->pTable;
+
+   pTable->fFound = pArea->area.fFound = HB_FALSE;
+   pTable->fBof = pTable->fEof = pArea->area.fBof = pArea->area.fEof = leto_IsPhantom( pTable );
+
+   return pArea->area.lpdbRelations ? leto_SyncChildren( ( AREAP ) pArea ) : HB_SUCCESS;
+}
+
+/* position of the active record in the visible ones, 0 if itself is not visible */
+static HB_ULONG leto_FilterKeyNo( LETOAREAP pArea )
+{
+   LETOTABLE *    pTable = pArea->pTable;
+   const HB_ULONG ulRecNo = pTable->ulRecNo;
+   HB_ULONG       ulKeyNo = 0;
+
+   if( pTable->uiUpdated )
+      leto_PutRec( pArea );
+   if( ( hb_setGetDeleted() && pTable->fDeleted ) || ! leto_TransFilter( pArea ) )
+      return 0;
+
+   do
+   {
+      ulKeyNo++;
+      if( SELF_SKIP( ( AREAP ) pArea, -1 ) != HB_SUCCESS )
+         break;
+   }
+   while( ! pArea->area.fBof );
+   SELF_GOTO( ( AREAP ) pArea, ulRecNo );
+
+   return ulKeyNo;
+}
+
+/* number of visible records */
+static HB_ERRCODE leto_FilterKeyCount( LETOAREAP pArea, HB_ULONG * pulKeyCount )
+{
+   HB_ULONG ulRecNo;
+
+   *pulKeyCount = 0;
+   if( SELF_RECNO( ( AREAP ) pArea, &ulRecNo ) != HB_SUCCESS || SELF_GOTOP( ( AREAP ) pArea ) != HB_SUCCESS )
+      return HB_FAILURE;
+   while( ! pArea->area.fEof )
+   {
+      ( *pulKeyCount )++;
+      if( SELF_SKIP( ( AREAP ) pArea, 1 ) != HB_SUCCESS )
+         return HB_FAILURE;
+   }
+   return SELF_GOTO( ( AREAP ) pArea, ulRecNo );
+}
+
 static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERINFO pOrderInfo )
 {
    LETOCONNECTION * pConnection;
@@ -5551,6 +5632,18 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
          if( pArea->lpdbPendingRel && pArea->lpdbPendingRel->isScoped &&
              leto_ForceRel( ( AREAP ) pArea ) != HB_SUCCESS )
             return HB_FAILURE;
+         /* a filter has to see the changed record, DBFCDX writes it with its first GOTO */
+         if( uiIndex == DBOI_KEYCOUNT && pArea->area.dbfi.fFilter && pTable->uiUpdated )
+            leto_PutRec( pArea );
+         /* as DBFCDX count the visible records, if the server can't do it */
+         if( uiIndex == DBOI_KEYCOUNT && pArea->area.dbfi.fFilter &&
+             ( ! pTagInfo || ( pArea->area.dbfi.itmCobExpr && ! pArea->area.dbfi.fOptimized ) ) )
+         {
+            if( leto_FilterKeyCount( pArea, &ul ) != HB_SUCCESS )
+               return HB_FAILURE;
+            hb_itemPutNL( pOrderInfo->itmResult, ul );
+            break;
+         }
          if( ! pTagInfo )
          {
             LetoDbRecCount( pTable, ( unsigned long * ) &ul );
@@ -5565,7 +5658,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
             if( uiIndex == DBOI_KEYCOUNTRAW )
                ul = eprintf( szData, "%c;%lu;12;%s;", LETOCMD_ord, pTable->hTable, pTagInfo->TagName );
             else
-               ul = eprintf( szData, "%c;%lu;01;%s;", LETOCMD_ord, pTable->hTable, pTagInfo->TagName );
+               ul = eprintf( szData, "%c;%lu;01;%s;0;%c;", LETOCMD_ord, pTable->hTable, pTagInfo->TagName,
+                             ( char ) ( hb_setGetDeleted() ? 0x41 : 0x40 ) );
             if( ! leto_SendRecv( pConnection, pArea, szData, ul, 1021 ) )
                return HB_FAILURE;
 
@@ -5574,6 +5668,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                pTagInfo->ulKeyCount = ul;
          }
          hb_itemPutNL( pOrderInfo->itmResult, ul );
+         if( uiIndex == DBOI_KEYCOUNT && pArea->area.dbfi.fFilter && leto_FlagsAsGoto( pArea ) != HB_SUCCESS )
+            return HB_FAILURE;
 
          break;
       }
@@ -5771,6 +5867,8 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
                }
                else
                   errCode = SELF_GOTO( ( AREAP ) pArea, lKeyNo );
+               if( errCode == HB_SUCCESS && pTagInfo )
+                  errCode = leto_FlagsAsGoto( pArea );
                hb_itemPutL( pOrderInfo->itmResult, errCode == HB_SUCCESS );
                break;
             }
@@ -5780,28 +5878,36 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
             if( pTable->uiUpdated )
                leto_PutRec( pArea );
 
-            ulLen = eprintf( szData, "%c;%lu;0%c;%s;%lu;", LETOCMD_ord, pTable->hTable,
+            ulLen = eprintf( szData, "%c;%lu;0%c;%s;%lu;%c;", LETOCMD_ord, pTable->hTable,
                              ( uiIndex == DBOI_POSITION ? '5' : '9' ),
-                             pTagInfo->TagName, hb_itemGetNL( pOrderInfo->itmNewVal ) );
+                             pTagInfo->TagName, hb_itemGetNL( pOrderInfo->itmNewVal ),
+                             ( char ) ( hb_setGetDeleted() ? 0x41 : 0x40 ) );
             if( ! leto_SendRecv( pConnection, pArea, szData, ulLen, 1021 ) )
                return HB_FAILURE;
             hb_itemPutL( pOrderInfo->itmResult, HB_TRUE );
 
             leto_ParseRecord( pConnection, pArea->pTable, leto_firstchar( pConnection ) );
-            leto_SetAreaFlags( pArea );
             pTable->ptrBuf = NULL;
             if( pTable->fAutoRefresh )
                pTable->llCentiSec = leto_MilliSec();
 
-            if( pArea->area.lpdbRelations )
-               return leto_SyncChildren( ( AREAP ) pArea );
-            break;
+            return leto_FlagsAsGoto( pArea );
          }
          else     /* ordkeyno */
          {
-            if( ! pTagInfo )
+            if( pArea->lpdbPendingRel && leto_ForceRel( ( AREAP ) pArea ) != HB_SUCCESS )
+               return HB_FAILURE;
+            if( pTable->uiUpdated && ( ! pTagInfo || pArea->area.dbfi.fFilter ) )
+               leto_PutRec( pArea );
+            if( ! pTagInfo )  /* as DBFCDX: record number, or position in the visible records */
             {
-               hb_itemPutNL( pOrderInfo->itmResult, HB_FALSE );
+               if( leto_IsPhantom( pTable ) )
+                  ul = 0;
+               else if( uiIndex == DBOI_POSITION && pArea->area.dbfi.fFilter )
+                  ul = leto_FilterKeyNo( pArea );
+               else
+                  ul = pTable->ulRecNo;
+               hb_itemPutNL( pOrderInfo->itmResult, ul );
                break;
             }
             if( uiIndex == DBOI_POSITION && pTagInfo->ulKeyNo )
@@ -5810,13 +5916,27 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
             {
                HB_ULONG ulLen;
 
-               ulLen = eprintf( szData, "%c;%lu;0%c;%s;%lu;", LETOCMD_ord, pTable->hTable,
+               ulLen = eprintf( szData, "%c;%lu;0%c;%s;%lu;%c;", LETOCMD_ord, pTable->hTable,
                                 ( uiIndex == DBOI_POSITION ? '2' : '8' ),
-                                pTagInfo->TagName, pTable->ulRecNo );
+                                pTagInfo->TagName, pTable->ulRecNo,
+                                ( char ) ( hb_setGetDeleted() ? 0x41 : 0x40 ) );
                if( ! leto_SendRecv( pConnection, pArea, szData, ulLen, 1021 ) )
                   return HB_FAILURE;
 
                ul = strtoul( leto_firstchar( pConnection ), NULL, 10 );
+            }
+            /* the server knows the scope, but not a filter done at client */
+            if( ul && uiIndex == DBOI_POSITION && pArea->area.dbfi.fFilter )
+            {
+               const HB_BOOL fBof = pArea->area.fBof;
+
+               if( pArea->area.dbfi.itmCobExpr && ! pArea->area.dbfi.fOptimized )
+                  ul = leto_FilterKeyNo( pArea );
+               else if( ! ( fBof && ul == 1 ) && leto_FlagsAsGoto( pArea ) != HB_SUCCESS )
+                  return HB_FAILURE;
+               /* after a SKIP to BOF, DBFCDX knows the 1 without to move */
+               if( fBof && ul == 1 )
+                  pTable->fBof = pArea->area.fBof = HB_TRUE;
             }
             hb_itemPutNL( pOrderInfo->itmResult, ul );
          }
@@ -6319,6 +6439,50 @@ static HB_ERRCODE letoClearFilter( LETOAREAP pArea )
 #define letoFilterText   NULL
 #define letoScopeInfo    NULL
 
+/* Test a filter by evaluating it once. It may use fields of a child, whose relation is still
+   pending. DBFCDX does not evaluate here: let it pending, so that the child is moved with the
+   values of the parent at the time the application uses it. */
+static HB_BOOL leto_IsFilterBlock( LETOAREAP pArea, PHB_ITEM pBlock )
+{
+   LPDBRELINFO   lpDbRel;
+   LPDBRELINFO * pPending = NULL;
+   HB_ULONG      ulPending = 0;
+   HB_BOOL       fLogical;
+
+   for( lpDbRel = pArea->area.lpdbRelations; lpDbRel; lpDbRel = lpDbRel->lpdbriNext )
+   {
+      if( leto_CheckArea( ( LETOAREAP ) lpDbRel->lpaChild ) &&
+          ( ( LETOAREAP ) lpDbRel->lpaChild )->lpdbPendingRel == lpDbRel )
+      {
+         pPending = ( LPDBRELINFO * ) hb_xrealloc( pPending, ( ulPending + 1 ) * sizeof( LPDBRELINFO ) );
+         pPending[ ulPending++ ] = lpDbRel;
+      }
+   }
+
+   fLogical = HB_IS_LOGICAL( hb_vmEvalBlockOrMacro( pBlock ) );
+
+   if( pPending )
+   {
+      /* only what is still there: the block is code of the application */
+      for( lpDbRel = pArea->area.lpdbRelations; lpDbRel; lpDbRel = lpDbRel->lpdbriNext )
+      {
+         HB_ULONG ul;
+
+         for( ul = 0; ul < ulPending; ul++ )
+         {
+            if( pPending[ ul ] == lpDbRel )
+            {
+               SELF_CHILDSYNC( lpDbRel->lpaChild, lpDbRel );
+               break;
+            }
+         }
+      }
+      hb_xfree( pPending );
+   }
+
+   return fLogical;
+}
+
 static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
 {
    LETOTABLE * pTable = pArea->pTable;
@@ -6371,7 +6535,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
             pBlock = leto_mkCodeBlock( hb_itemGetCPtr( pFilterInfo->abFilterText ),
                                        hb_itemGetCLen( pFilterInfo->abFilterText ) );
 
-            if( ! pBlock || ! HB_IS_LOGICAL( hb_vmEvalBlockOrMacro( pBlock ) ) )
+            if( ! pBlock || ! leto_IsFilterBlock( pArea, pBlock ) )
                fCanOptimize = HB_FALSE;  /* don't try at server */
             hb_itemRelease( pBlock );
          }
@@ -6427,7 +6591,7 @@ static HB_ERRCODE letoSetFilter( LETOAREAP pArea, LPDBFILTERINFO pFilterInfo )
             fCBRemove = HB_TRUE;
          }
          leto_mtxCallback();
-         if( ! pFilterInfo->itmCobExpr || ! HB_IS_LOGICAL( hb_vmEvalBlockOrMacro( pFilterInfo->itmCobExpr ) ) )
+         if( ! pFilterInfo->itmCobExpr || ! leto_IsFilterBlock( pArea, pFilterInfo->itmCobExpr ) )
          {
             commonError( pArea, EG_SYNTAX, 1026, 0, NULL, 0,
                          pFilterInfo->abFilterText ? hb_itemGetCPtr( pFilterInfo->abFilterText ) : NULL );
@@ -6697,10 +6861,17 @@ static HB_ERRCODE letoLock( LETOAREAP pArea, LPDBLOCKINFO pLockInfo )
 
    {
       HB_BOOL fWasFLocked = pTable->fFLocked;
+      /* at EOF: a new lock of the record behind the last one does the same */
+      HB_BOOL fPhantom = uiAction == REC_LOCK && ulRecNo == pTable->ulRecNo &&
+                         ( pArea->area.fEof || leto_IsPhantom( pTable ) ) &&
+                         ! leto_IsRecLocked( pTable, ulRecNo );
 
       pLockInfo->fResult = SELF_RAWLOCK( ( AREAP ) pArea, uiAction, ulRecNo ) == HB_SUCCESS ? HB_TRUE : HB_FALSE;
       /* like DBFCDX hb_dbfLockFile(): at EOF (not positioned) a new FLOCK re-does GOTO, which sets BOF and EOF */
-      if( pLockInfo->fResult && uiAction == FILE_LOCK && ! fWasFLocked && pArea->area.fEof )
+      if( pLockInfo->fResult && uiAction == FILE_LOCK && ! fWasFLocked &&
+          ( pArea->area.fEof || leto_IsPhantom( pTable ) ) )
+         SELF_GOTO( ( AREAP ) pArea, pTable->ulRecNo );
+      else if( pLockInfo->fResult && fPhantom )
          SELF_GOTO( ( AREAP ) pArea, pTable->ulRecNo );
    }
 

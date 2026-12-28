@@ -215,6 +215,7 @@ typedef struct
    HB_BOOL           bNotDetached;             /* Detached */
    HB_ULONG          ulUdf;                    /* pUStru->iUserStru ID if table was new opened/ created in UDP mode */
    HB_BOOL           bUseSkipBuffer;           /* for temporary disable uiSkipBuf */
+   HB_ULONG          ulSetDeleted;             /* USERSTRU ulSetDeleted when a key number was last asked */
    PHB_DYNS          pOwnAlias;                /* alias in the application, if szAlias is a virtual one */
 #ifdef __BM
    void *            pBM;
@@ -247,6 +248,7 @@ typedef struct
    char *            szDateFormat;
    unsigned int      uiEpoch;
    HB_BOOL           bDeleted;                /* value to spare unnecessary leto_setSetDeleted() calls */
+   HB_ULONG          ulSetDeleted;            /* number of changes of SET DELETED */
 #if defined( LETO_TLS )
    char              szScramNonce[ 25 ];
    char              szScramFirst[ 128 ];
