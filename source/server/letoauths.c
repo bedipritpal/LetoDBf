@@ -836,7 +836,8 @@ static int leto_authPut( char * pTo, const void * pData, int iLen )
 
 /* The whole login of one connection, up to the greeting. Without HVM: it waits for
    the network and for the module. NULL = refused, szLog tells why; the client is
-   told only what helps nobody to guess. */
+   told only what helps nobody to guess. Accepted: szLog is empty after a login with
+   the module, not empty if a further connection joined a login. */
 LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser, HB_BOOL * pfAdmin,
                            LETOAUTHLOGIN ** ppLogin, char * szLog, int iLogLen )
 {
@@ -884,7 +885,10 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
       else if( ! leto_authMsgSend( pAuth, LETO_AUTH_JOINED, aMac, sizeof( aMac ) ) )
          szWhy = "lost while it joined a login";
       else
+      {
          fOk = HB_TRUE;
+         hb_strncpy( szLog, "joined", iLogLen - 1 );
+      }
    }
    else if( cType == LETO_AUTH_ADMIN && lLen == LETO_AUTH_MAC )
    {

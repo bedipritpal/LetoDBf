@@ -2045,7 +2045,8 @@ static HB_THREAD_STARTFUNC( thread2 )
       pUStru->pAuthLogin = pLogin;
       pUStru->pAuth = pAuth;
       if( iDebugMode() > 0 && ! pUStru->bAuthAdmin )
-         leto_writelog( NULL, -1, "INFO: auth:// login of %s:%d as '%s'", pUStru->szAddr, pUStru->iPort, szUser );
+         leto_writelog( NULL, -1, *szWhy ? "INFO: auth:// %s:%d joins the login of '%s'" : "INFO: auth:// login of %s:%d as '%s'",
+                        pUStru->szAddr, pUStru->iPort, szUser );
    }
 #if defined( LETO_TLS )
    else
