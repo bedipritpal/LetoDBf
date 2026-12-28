@@ -30,6 +30,7 @@ Contents
    4.3 Authentication
    4.4 Samba file service
    4.5 Security
+   4.6 Login by auth://
 5. How to work with the letodb server
    5.1 Connecting to the server from client programs
    5.2 Filters and Relations
@@ -844,6 +845,60 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
 
 
+      4.6 Login by auth://
+
+   Instead of a password for LETO_CONNECT(), or a TLS certificate, the application can bring its own
+   rule who may log in. It is off by default, and switched on with 'Auth_Module' in letodb.ini, where
+   all settings are described.
+
+   How it works:
+   a) The client opens a connection which is encrypted from its first byte ( TLS 1.3 ). The server
+      makes the certificate itself at each start. The client accepts any certificate, so this alone does
+      not tell who the server is: that is the job of the next steps.
+   b) The client sends <cFirm>, a text of the application, and a path. The server makes a new random
+      number for each login, the nonce, and asks the module for the proof of the server.
+   c) The application looks at that proof. Is it right, it sends its own proof. Else it cancels.
+   d) The module looks at the proof of the client and returns a user and a password, which the server
+      compares with the 'Auth_User' lines. Now the connection is one like any other.
+
+   Both proofs are made from the same text, the transcript, which each side puts together itself:
+      "OpenADS-mutual-v2", then nonce, binding, firm and path, each with its length ahead ( L2Bin() )
+   The binding is a value that only the two ends of this one encrypted connection have. So a proof
+   can not be used a second time, nor be passed on by somebody between client and server.
+
+   Take care:
+   - <cFirm> arrives before the client knows the server. A false server could read it. So send a name
+     there, but no password. Both sides can mix the password into their proofs instead.
+   - The rule is in your application and in the module. Keep the sources and the .hrb private, and
+     deliver the .hrb only to the server.
+   - Look at the proof of the server. If you don't, a false server is not noticed.
+
+   The module is a .hrb with two functions, see the example tests/auth_module.prg:
+      OADS_AUTH_SERVER_V2( cNonce, cTranscript, cResolvedPath )  ==> cProof, 1 to 4096 bytes
+      OADS_AUTH_VERIFY_V2( cNonce, cTranscript, cClientProof )   ==> cAnswer
+         "OAUTH" + Chr( 1 ) + Chr( 1 = yes, 0 = no ) + I2Bin( Len( cUser ) ) + cUser
+                 + I2Bin( Len( cPassword ) ) + cPassword
+   These are the functions of auth:// in OpenADS ( version 2 ), a module for it works as it is. The
+   older version 1 without a proof of the server ( OADS_AUTH_VERIFY ) is not supported.
+   <cResolvedPath> is the path completed with 'DataPath'. The path is only told to the module: table
+   names are searched as without auth://.
+
+   The server starts the program 'letoauth' for each call, and it ends with the answer. It may use
+   256 MB memory and 1 second CPU time, and the module can only call functions which do not reach
+   files, network or other programs, plus Reverse( cText ) and OADS_RandomBytes( nBytes ).
+   Up to 4 run at the same time, further logins wait up to 5 seconds for it.
+
+   Threads: the application logs in once. Connections of other threads, and further ones to the same
+   server, join that login by themselves, without the module. They prove with a secret which only this
+   program and the server have since the login. The login ends with the last connection of the
+   program. So LETO_RECONNECT() works only while another connection of the program is there, else log
+   in again.
+
+   The application needs OpenSSL 1.1.1 or newer linked to it, but only if it calls LETOF_BeginMutual().
+   Link 'ssl' and 'crypto' after the LetoDBf library, for Windows also 'crypt32' and 'ws2_32'.
+
+
+
       5. How to work with the LetoDBf server
 
       5.1 Connecting to the server
@@ -1501,6 +1556,23 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  the network socket is closed ( default: 1 s ).
  <nLockTimeout> in ms can be used as timeout-value to re-establish former existing locks,
  where default value is 0 == *no* extra timeout to get a lock, one time immediate try.
+
+      LETOF_BEGINMUTUAL( cUrl, cFirm, @hPending, @cNonce, @cBinding )
+                                                               ==> cServerProof, "" if failed
+      LETOF_COMPLETEAUTH( hPending, cClientProof )             ==> nConnection, 0 if refused
+      LETOF_CANCELAUTH( hPending )                             ==> lDone
+      LETOF_AUTHERROR()                                        ==> cText
+ Login by auth://, if it is switched on at the server, see: 4.6 Login by auth://
+ <cUrl> is "auth://host:port/path", where all behind that '/' is sent as path, it may be empty.
+ <cFirm> is a text of 1 to 256 bytes for the module.
+ The first function opens the connection and returns the proof of the server. If the application finds
+ it right it goes on with LETOF_COMPLETEAUTH(), else with LETOF_CANCELAUTH(). It must do that in
+ 30 seconds. Parameter and results are those of the OADS_*() functions of OpenADS.
+ <nConnection> counts from 1. As LETO_CONNECT() does, a successful login makes the connection the
+ current one and sets the default RDD to "LETO".
+ LETOF_AUTHERROR() tells why the last of these calls in this thread failed. The server does not tell the
+ client why it refused a login, that is in its letodbf.log.
+ Example: tests/auth_client.prg
 
       LETO_SETCONNECTLOOKUP( [ lSet ] )                          ==> lOld, setting before
  This activates to lookup/ search at other available connections for existing DBF table,

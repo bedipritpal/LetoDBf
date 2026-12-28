@@ -467,6 +467,27 @@ static void leto_acc_read( const char * szFilename )
       hb_xfree( pBuffer );
 }
 
+/* rights of a user who has logged in by auth://, his password was checked there */
+void leto_acc_rights( PUSERSTRU pUStru )
+{
+   const char * szUser = ( const char * ) pUStru->szUsername;
+   HB_SIZE      nUserLen = szUser ? strlen( szUser ) : 0;
+   PACCSTRU     pacc;
+   int          i;
+
+   pUStru->szAccess[ 0 ] = pUStru->szAccess[ 1 ] = 0;
+   HB_GC_LOCKA();
+   for( i = 0, pacc = s_acc; nUserLen && pacc && i < s_uiAccCurr; i++, pacc++ )
+   {
+      if( nUserLen == pacc->uiUslen && ! strncmp( szUser, pacc->szUser, nUserLen ) )
+      {
+         memcpy( pUStru->szAccess, pacc->szAccess, sizeof( pUStru->szAccess ) );
+         break;
+      }
+   }
+   HB_GC_UNLOCKA();
+}
+
 HB_BOOL leto_acc_find( PUSERSTRU pUStru, const char * szPass )
 {
    const char * szUser = ( const char * ) pUStru->szUsername;

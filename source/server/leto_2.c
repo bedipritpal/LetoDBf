@@ -64,6 +64,8 @@
 #include "hbrddcdx.h"
 #include "srvleto.h"
 #include "letotls.h"
+#define LETO_AUTH_SERVER
+#include "letoauth.h"
 
 /* for counting statistic */
 #if defined( HB_SPINLOCK_INIT ) && ! defined( HB_HELGRIND_FRIENDLY )
@@ -193,7 +195,7 @@ extern HB_BOOL leto_ConnectIsLock( int iLock );
 
 extern PUSERSTRU letoGetsUStru( void );
 extern PUSERSTRU leto_InitUS( HB_SOCKET hSocket );
-extern HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocket );
+extern HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocket, const char * szHello, char * szProof, int * piAnswer );
 extern void leto_CloseUS( PUSERSTRU pUStru );
 extern HB_BOOL leto_ParseCommand( PUSERSTRU pUStru );
 extern PUSERSTRU leto_FindUserStru( HB_THREAD_ID hThreadID );
@@ -679,10 +681,31 @@ static HB_ULONG leto_SockRecv( HB_SOCKET hSocket, char * pBuf, HB_ULONG ulLen, P
    return ulRead;
 }
 
-#if defined( USE_LZ4 ) && defined( LETO_TLS )
+#if defined( USE_LZ4 ) && ! defined( LETO_TLS ) && defined( LETO_AUTH )
+static HB_ULONG leto_UserSend( PUSERSTRU user, const char * buffer, HB_ULONG size, int flags )
+{
+   return user->pAuth ? ( HB_ULONG ) leto_authWrite( ( LETOAUTH * ) user->pAuth, buffer, size ) :
+                        leto_SockSend( user->hSocket, buffer, size, flags );
+}
+
+static HB_ULONG leto_AuthRecv( LETOAUTH * pAuth, char * buffer, HB_ULONG size );
+static HB_ULONG leto_UserRecv( PUSERSTRU user, char * buffer, HB_ULONG size, void * unused )
+{
+   HB_SYMBOL_UNUSED( unused );
+   return user->pAuth ? leto_AuthRecv( ( LETOAUTH * ) user->pAuth, buffer, size ) :
+                        leto_SockRecv( user->hSocket, buffer, size );
+}
+#elif defined( USE_LZ4 ) && defined( LETO_TLS )
+#if defined( LETO_AUTH )
+static HB_ULONG leto_AuthRecv( LETOAUTH * pAuth, char * buffer, HB_ULONG size );
+#endif
 static HB_ULONG leto_UserSend( PUSERSTRU user, const char * buffer, HB_ULONG size, int flags )
 {
    HB_ULONG sent = 0;
+#if defined( LETO_AUTH )
+   if( user->pAuth )
+      return ( HB_ULONG ) leto_authWrite( ( LETOAUTH * ) user->pAuth, buffer, size );
+#endif
    if( ! user->pTls )
       return leto_SockSend( user->hSocket, buffer, size, flags );
    while( sent < size )
@@ -698,6 +721,10 @@ static HB_ULONG leto_UserSend( PUSERSTRU user, const char * buffer, HB_ULONG siz
 static HB_ULONG leto_UserRecv( PUSERSTRU user, char * buffer, HB_ULONG size, LETO_TLS_ERROR * tlsError )
 {
    HB_ULONG received = 0;
+#if defined( LETO_AUTH )
+   if( user->pAuth )
+      return leto_AuthRecv( ( LETOAUTH * ) user->pAuth, buffer, size );
+#endif
    if( ! user->pTls )
       return leto_SockRecv( user->hSocket, buffer, size );
    while( received < size )
@@ -715,11 +742,55 @@ static HB_ULONG leto_UserRecv( PUSERSTRU user, char * buffer, HB_ULONG size, LET
 #define leto_UserRecv(u,b,n,e) leto_SockRecv((u)->hSocket,b,n)
 #endif
 
-/* connection health check */
-HB_BOOL leto_AskAnswer( HB_SOCKET hSocket )
+#if defined( LETO_AUTH )
+static HB_ULONG leto_AuthRecv( LETOAUTH * pAuth, char * buffer, HB_ULONG size )
 {
+   HB_ULONG received = 0;
+
+   while( received < size )
+   {
+      long count = leto_authRead( pAuth, buffer + received, size - received );
+
+      if( count <= 0 )
+         break;
+      received += count;
+   }
+   buffer[ received ] = '\0';
+   return received;
+}
+
+/* leto_AskAnswer() for auth://, there all at the second socket is sealed */
+static HB_BOOL leto_AuthAskAnswer( LETOAUTH * pAuth, HB_SOCKET hSocket )
+{
+   char     szData[ 128 ] = { '+', LETOCMD_ping, ';', '\0' };
+   HB_ULONG ulLen;
+   HB_BOOL  bIsAlive = HB_FALSE;
+
+   hb_vmUnlock();
+   if( leto_authSealSend( pAuth, hSocket, szData, 3 ) &&
+       leto_SockRecv( hSocket, szData, LETO_MSGSIZE_LEN ) == LETO_MSGSIZE_LEN )
+   {
+      ulLen = HB_GET_LE_UINT32( szData );
+      if( ulLen > LETO_AUTH_TAG && ulLen < sizeof( szData ) && leto_SockRecv( hSocket, szData, ulLen ) == ulLen )
+         bIsAlive = leto_authOpen( pAuth, szData, ulLen ) > 1 && szData[ 0 ] == '+' && szData[ 1 ] == '@';
+   }
+   hb_vmLock();
+
+   return bIsAlive;
+}
+#endif
+
+/* connection health check */
+HB_BOOL leto_AskAnswer( PUSERSTRU pUStru )
+{
+   HB_SOCKET hSocket = pUStru->hSocketErr;
    HB_BOOL bIsAlive = HB_FALSE;
    char szData[ 8 ];
+
+#if defined( LETO_AUTH )
+   if( pUStru->pAuth )
+      return leto_AuthAskAnswer( ( LETOAUTH * ) pUStru->pAuth, hSocket );
+#endif
 
    szData[ 4 ] = '+';
    szData[ 5 ] = LETOCMD_ping;
@@ -894,6 +965,13 @@ void leto_SendAnswer2( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen, HB
 
       hb_vmUnlock();
 #ifdef USE_LZ4
+#if defined( LETO_AUTH )
+      if( bDelayedError && pUStru->pAuth )
+         pUStru->ulBytesSend = leto_authSealSend( ( LETOAUTH * ) pUStru->pAuth, hSocket,
+                                                  ( char * ) pUStru->pSendBuffer + LETO_MSGSIZE_LEN,
+                                                  ulLen - LETO_MSGSIZE_LEN );
+      else
+#endif
       pUStru->ulBytesSend = bDelayedError ?
          leto_SockSend( hSocket, ( char * ) pUStru->pSendBuffer, ulLen, 0 ) :
          leto_UserSend( pUStru, ( char * ) pUStru->pSendBuffer, ulLen, 0 );
@@ -936,7 +1014,7 @@ void leto_SendAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
 #endif
 
    /* MSG_MORE cannot coalesce SSL_write calls. Frame TLS replies together. */
-   if( pUStru->pTls )
+   if( pUStru->pTls || pUStru->pAuth )
       bUseBuffer = HB_TRUE;
 
    /* free the area before sending the answer */
@@ -968,8 +1046,8 @@ void leto_SendAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
 
    hb_vmUnlock();
 
-#if defined( USE_LZ4 ) && defined( LETO_TLS )
-   if( pUStru->pTls )
+#if defined( USE_LZ4 ) && ( defined( LETO_TLS ) || defined( LETO_AUTH ) )
+   if( pUStru->pTls || ( pUStru->pAuth && ! pUStru->zstream ) )
    {
       memmove( pUStru->pSendBuffer + LETO_MSGSIZE_LEN, szData, ulLen );
       HB_PUT_LE_UINT32( pUStru->pSendBuffer, ulLen );
@@ -1089,6 +1167,9 @@ HB_FUNC( LETO_SENDMESSAGE )
 #if defined( LETO_TLS )
    void * tls = NULL;
 #endif
+#if defined( LETO_AUTH )
+   LETOAUTH * pAuth = NULL;
+#endif
 
    if( hb_parclen( 3 ) > 6 )
       szAddr = hb_parc( 3 );
@@ -1120,6 +1201,25 @@ HB_FUNC( LETO_SENDMESSAGE )
             HB_ULONG ulRecvLen;
 
             hb_socketSetNoDelay( hSocket, HB_TRUE );
+#if defined( LETO_AUTH )
+            if( leto_authEnabled() )
+            {
+               hb_vmUnlock();
+               pAuth = leto_authAdmin( hSocket );
+               hb_vmLock();
+               if( ! pAuth )
+               {
+                  hb_xfree( pSockAddr );
+                  hb_socketClose( hSocket );
+                  hb_socketCleanup();
+                  hb_retl( HB_FALSE );
+                  return;
+               }
+            }
+#if defined( LETO_TLS )
+            else
+#endif
+#endif
 #if defined( LETO_TLS )
             if( leto_tlsEnabled() )
             {
@@ -1144,6 +1244,11 @@ HB_FUNC( LETO_SENDMESSAGE )
                ulRecvLen = leto_AdminRead( tls, szBuffer, LETO_MSGSIZE_LEN );
             else
 #endif
+#if defined( LETO_AUTH )
+            if( pAuth )
+               ulRecvLen = leto_AuthRecv( pAuth, szBuffer, LETO_MSGSIZE_LEN );
+            else
+#endif
                ulRecvLen = leto_SockRecv( hSocket, szBuffer, LETO_MSGSIZE_LEN );
 #else
             ulRecvLen = leto_SockRecv( hSocket, szBuffer, LETO_MSGSIZE_LEN, NULL );
@@ -1156,7 +1261,14 @@ HB_FUNC( LETO_SENDMESSAGE )
                pBuffer = ( char * ) hb_xalloc( ulRecvLen + 1 );
                hb_vmUnlock();
 #ifdef USE_LZ4
-#if defined( LETO_TLS )
+#if defined( LETO_TLS ) && defined( LETO_AUTH )
+               if( ( tls ? leto_AdminRead( tls, pBuffer, ulRecvLen ) :
+                     pAuth ? leto_AuthRecv( pAuth, pBuffer, ulRecvLen ) :
+                     leto_SockRecv( hSocket, pBuffer, ulRecvLen ) ) == ulRecvLen )
+#elif defined( LETO_AUTH )
+               if( ( pAuth ? leto_AuthRecv( pAuth, pBuffer, ulRecvLen ) :
+                     leto_SockRecv( hSocket, pBuffer, ulRecvLen ) ) == ulRecvLen )
+#elif defined( LETO_TLS )
                if( ( tls ? leto_AdminRead( tls, pBuffer, ulRecvLen ) :
                      leto_SockRecv( hSocket, pBuffer, ulRecvLen ) ) == ulRecvLen )
 #else
@@ -1232,6 +1344,11 @@ HB_FUNC( LETO_SENDMESSAGE )
                   }
                   HB_PUT_LE_UINT32( szBuffer, ulSendLen );
 #ifdef USE_LZ4
+#if defined( LETO_AUTH )
+                  if( pAuth )
+                     bRetVal = ulSendLen && leto_authWrite( pAuth, szBuffer, ulSendLen + LETO_MSGSIZE_LEN );
+                  else
+#endif
 #if defined( LETO_TLS )
                   if( ulSendLen && ( tls ? leto_AdminWrite( tls, szBuffer, ulSendLen + LETO_MSGSIZE_LEN ) :
                             leto_SockSend( hSocket, szBuffer, ulSendLen + LETO_MSGSIZE_LEN, 0 ) ) )
@@ -1251,6 +1368,9 @@ HB_FUNC( LETO_SENDMESSAGE )
          hb_xfree( pSockAddr );
       }
 
+#if defined( LETO_AUTH )
+      leto_authFree( pAuth );
+#endif
 #if defined( LETO_TLS )
       leto_tlsClose( tls );
 #endif
@@ -1711,12 +1831,15 @@ static HB_THREAD_STARTFUNC( thread3 )
                         int          iServerPort = atoi( ptr );
                         HB_BOOL      fConfirmed = HB_FALSE, fFound = HB_FALSE;
                         const char * szAddrPort = NULL;
+                        char         szAnswer[ 4 + 16 ];  /* with auth:// a proof follows */
+                        int          iAnswer = 4;
 
+                        memcpy( szAnswer, szOk, 4 );
                         /* we seek and countercheck IPport, set hSocket for pUStru .. */
                         /* not found means client have disapeared right after LETOCMD_intro reqquest */
                         /* nor use it if client was tired of waiting and closed it: it would not get our errors,
                            and wait for ever for the answers we leave out if there is a second socket */
-                        if( ! leto_SocketEnded( hSocket ) && leto_SeekUS( iServerPort, hSocket ) )
+                        if( ! leto_SocketEnded( hSocket ) && leto_SeekUS( iServerPort, hSocket, ptr, szAnswer + 4, &iAnswer ) )
                         {
                            fConfirmed = fFound = HB_TRUE;
                            if( ( ptr = strchr( ptr, ';' ) ) != NULL )
@@ -1725,7 +1848,7 @@ static HB_THREAD_STARTFUNC( thread3 )
 
                         if( fConfirmed )
                         {
-                           if( hb_socketSend( hSocket, fConfirmed ? szOk : szErr1, 4, 0, 100 ) < 4 )
+                           if( hb_socketSend( hSocket, szAnswer, iAnswer, 0, 100 ) < iAnswer )
                               fConfirmed = HB_FALSE;
                            else if( iDebugMode() >= 10 )
                               leto_writelog( NULL, -1, "DEBUG thread3() 2. socket for client at address: %s :%d",
@@ -1742,7 +1865,7 @@ static HB_THREAD_STARTFUNC( thread3 )
                               leto_writelog( NULL, -1, "DEBUG thread3() no second socket at address: %s:%d",
                                              szAddrPort ? szAddrPort : "?:?", iServerPort );
                            if( fFound )
-                              leto_SeekUS( iServerPort, HB_NO_SOCKET );
+                              leto_SeekUS( iServerPort, HB_NO_SOCKET, NULL, NULL, NULL );
                         }
                      }
 #if 0  /* 4 bytes send, and about 10 bytes received in one Op, no time for statistics, i'm in hurry */
@@ -1901,6 +2024,33 @@ static HB_THREAD_STARTFUNC( thread2 )
 
    leto_vmThreadInit();
    leto_initSet();
+#if defined( LETO_AUTH )
+   if( leto_authEnabled() )
+   {
+      char            szUser[ LETO_AUTH_USER_MAX + 1 ], szWhy[ 256 ];
+      LETOAUTHLOGIN * pLogin = NULL;
+      LETOAUTH *      pAuth;
+
+      hb_vmUnlock();
+      pAuth = leto_authServe( pUStru->hSocket, ( const char * ) pUStru->szAddr, szUser,
+                              &pUStru->bAuthAdmin, &pLogin, szWhy, sizeof( szWhy ) );
+      hb_vmLock();
+      if( ! pAuth )
+      {
+         leto_writelog( NULL, -1, "INFO: auth:// login of %s:%d refused: %s", pUStru->szAddr, pUStru->iPort, szWhy );
+         goto close_connection;
+      }
+      if( *szUser )
+         pUStru->szUsername = ( HB_BYTE * ) hb_strdup( szUser );
+      pUStru->pAuthLogin = pLogin;
+      pUStru->pAuth = pAuth;
+      if( iDebugMode() > 0 && ! pUStru->bAuthAdmin )
+         leto_writelog( NULL, -1, "INFO: auth:// login of %s:%d as '%s'", pUStru->szAddr, pUStru->iPort, szUser );
+   }
+#if defined( LETO_TLS )
+   else
+#endif
+#endif
 #if defined( LETO_TLS )
    if( leto_tlsEnabled() )
    {
@@ -1934,7 +2084,7 @@ static HB_THREAD_STARTFUNC( thread2 )
       ulTmp = sprintf( szBuffer, "%s%s %s", LETO_RELEASE_STRING,
                        pUStru->pTls ? LETO_TLS_GREETING_SUFFIX LETO_TLS_SCRAM_SUFFIX : "", LETO_VERSION_STRING );
       szBuffer[ ulTmp++ ] = ';';
-      szBuffer[ ulTmp++ ] = s_bCryptTraf && ! pUStru->pTls ? 'Y' : 'N';
+      szBuffer[ ulTmp++ ] = s_bCryptTraf && ! pUStru->pTls && ! pUStru->pAuth ? 'Y' : 'N';
 
       leto_random_block( pUStru->cDopcode, LETO_DOPCODE_LEN, 42 );
       if( pUStru->pTls )
@@ -1960,6 +2110,14 @@ static HB_THREAD_STARTFUNC( thread2 )
       /* bCheckForNext used only for zLib! communication, as a maybe next request already read into buffer */
       if( ! bCheckForNext )
       {
+#endif
+#if defined( LETO_AUTH )
+         if( pUStru->pAuth && leto_authPending( ( LETOAUTH * ) pUStru->pAuth ) )
+         {
+            hb_vmUnlock();
+            iChange = 1;
+         }
+         else
 #endif
 #if defined( LETO_TLS )
          if( leto_tlsPending( pUStru->pTls ) )
@@ -2256,6 +2414,9 @@ static HB_THREAD_STARTFUNC( thread2 )
             leto_wUsLog( pUStru, pUStru->ulDataLen, ( char * ) pUStru->pBuffer );
       }
 
+      if( pUStru->bAuthAdmin && *pUStru->pBuffer != LETOCMD_stop && *pUStru->pBuffer != LETOCMD_udf_rel )
+         break;
+
       if( ! pUStru->szVersion )
       {
          const char cCmd = *pUStru->pBuffer;
@@ -2269,7 +2430,7 @@ static HB_THREAD_STARTFUNC( thread2 )
          }
       }
 
-      if( s_bCryptTraf && ! pUStru->pTls && ! pUStru->bZipCrypt )
+      if( s_bCryptTraf && ! pUStru->pTls && ! pUStru->pAuth && ! pUStru->bZipCrypt )
       {
          const char cCmd = *pUStru->pBuffer;
 
@@ -2799,7 +2960,11 @@ HB_FUNC( LETO_SERVER )
 
 #if defined( LETO_TLS )
       /* The legacy auxiliary socket has no TLS session. */
+#if defined( LETO_AUTH )
+      if( bSocketErr && leto_tlsEnabled() && ! leto_authEnabled() )
+#else
       if( bSocketErr && leto_tlsEnabled() )
+#endif
       {
          hb_socketClose( incoming );
          continue;
@@ -2892,7 +3057,11 @@ HB_FUNC( LETO_SERVER )
          {
             /* tell it, else the client waits for the first answer until its timeout */
 #if defined( LETO_TLS )
+#if defined( LETO_AUTH )
+            if( leto_authEnabled() || ! leto_tlsEnabled() )
+#else
             if( ! leto_tlsEnabled() )
+#endif
 #endif
             {
                char szMsg[ LETO_MSGSIZE_LEN + 14 + 1 ];

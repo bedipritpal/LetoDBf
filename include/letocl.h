@@ -296,6 +296,8 @@ typedef struct _LETOCONNECTION_
    int               iConnectSrv;          /* ID of connection at server */
    int               iError;               /* formerly static s_iError */
    void *            pTls;                    /* TLS session, NULL for legacy */
+   void *            pAuth;                   /* line of a login by auth://, else NULL */
+   void *            pAuthLogin;              /* the login, shared by the connections of the program */
    HB_SOCKET         hSocket;
    HB_SOCKET         hSocketErr;
    PHB_ZNETSTREAM    zstream;
@@ -444,7 +446,10 @@ extern HB_EXPORT int LetoGetConnectRes( void );
 extern HB_EXPORT int leto_Connect( const char * szAddress, const char * szUser, const char * szPass, int iTimeOut, int iRefr, HB_BOOL fZombieCheck );
 extern HB_EXPORT void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck );
 extern HB_EXPORT LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck );
+extern HB_EXPORT LETOCONNECTION * LetoConnectionNewAuth( void * pAuth, void * pLogin, const char * szAddr, int iPort );
+extern HB_SOCKET leto_ipConnect( const char * szHost, int iPort, int iTimeOut, LETOCONNECTION * pConnection );
 extern HB_EXPORT void LetoConnectionClose( LETOCONNECTION * pConnection );
+extern HB_EXPORT void LetoConnectionReset( LETOCONNECTION * pConnection, const char * szAddr, int iPort );
 extern HB_EXPORT const char * LetoGetServerVer( LETOCONNECTION * pConnection );
 extern HB_EXPORT HB_BOOL LetoPing( LETOCONNECTION * pConnection );
 extern HB_EXPORT int LetoToggleZip( LETOCONNECTION * pConnection, int iZipRecord, const char * szPassword );

@@ -3,6 +3,30 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-28 12:26 UTC  Pritpal Bedi
+  + source/common/letoauth.c, source/common/letoauthf.c,
+    source/client/letoauthc.c, source/server/letoauths.c,
+    source/auth/letoauthw.c, include/letoauth.h, include/letoauthf.h,
+    letoauth.hbp
+  * source/client/letocl.c, source/client/leto1.c, include/letocl.h,
+    source/server/leto_2.c, source/server/letofunc.c,
+    source/server/letoacc.c, source/server/server.prg, include/srvleto.h
+  * letodb.hbp, letodbsvc.hbp, rddleto.hbp
+    + Login by auth://, off by default. With Auth_Module and Auth_User in
+      letodb.ini the server accepts only clients which log in with
+      LETOF_BeginMutual() and LETOF_CompleteAuth(). The traffic is encrypted
+      by TLS 1.3 with a certificate the server makes itself, and a .hrb of
+      the application decides who may log in. Module and calls are those of
+      auth:// version 2 of OpenADS.
+    + letoauth, a small program beside the server, runs that module.
+    + Connections of further threads join the login of the program.
+    ; Built with -env:__AUTH=yes, the default. An application needs OpenSSL
+      for it only if it calls LETOF_BeginMutual().
+  * bin/letodb.ini, Readme.txt 4.6 and 7.1
+    + describe it
+  * tests/auth_module.prg, tests/auth_client.prg, tests/test_auth.prg
+    + example for module and application, and a test
+
 2026-12-28 08:54 UTC  Pritpal Bedi
   * source/client/leto1.c, source/client/letocl.c, include/letocl.h,
     source/server/letofunc.c, include/srvleto.h

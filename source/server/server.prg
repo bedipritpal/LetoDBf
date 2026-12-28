@@ -202,6 +202,7 @@ PROCEDURE Main( cCommand, cData )
 
       /* connect and send QUIT */
       oApp := HApp():New()
+      AuthConfig( oApp, .T. )
 
       IF leto_SendMessage( oApp:nPort, LETOCMD_stop, oApp:cAddr )
          OutStd( "LetoDBf shutdown requested on port " + ;
@@ -229,6 +230,7 @@ PROCEDURE Main( cCommand, cData )
       ENDIF
       /* send message to reload letoudf.hrb */
       oApp := HApp():New()
+      AuthConfig( oApp, .T. )
       IF ! leto_SendMessage( oApp:nPort, LETOCMD_udf_rel, oApp:cAddr, cData )
          WrLog( "Can't reload letoudf.hrb at port " + ALLTRIM( STR( oApp:nPort ) ) )
       ENDIF
@@ -340,6 +342,11 @@ PROCEDURE StartServer()
          oApp:lSMBServer, oApp:cSMBPath, oApp:lBackupInfo, oApp:cDataLogFile, oApp:lOpenBag, oApp:lBottomPre,;
          oApp:lExistsUse )
 
+   IF ! AuthConfig( oApp, .F. )
+      ErrorLevel( 2 )
+      RETURN
+   ENDIF
+
 #ifdef LETO_SQLITE
    leto_Sqlt_Config( oApp:aSqlite )
 #endif
@@ -364,6 +371,42 @@ PROCEDURE StartServer()
    ENDIF
 
    RETURN
+
+/* login by auth://, if Auth_Module is set. With lClient only to send 'stop' or 'reload' to the server */
+STATIC FUNCTION AuthConfig( oApp, lClient )
+
+   LOCAL cModule := oApp:cAuthModule
+   LOCAL cWorker := s_cDirBase + "letoauth"
+   LOCAL cError
+
+   IF Empty( cModule )
+      IF ! Empty( oApp:aAuthUsers ) .AND. ! lClient
+         WrLog( "LetoDBf Server: Auth_User without Auth_Module, there is no login by auth://" )
+      ENDIF
+      RETURN .T.
+   ENDIF
+
+#ifdef __PLATFORM__WINDOWS
+   cWorker += ".exe"
+#endif
+   cModule := StrTran( cModule, DEF_CH_SEP, DEF_SEP )
+   IF ! ( Left( cModule, 1 ) == DEF_SEP .OR. SubStr( cModule, 2, 1 ) == ":" )
+      cModule := s_cDirBase + cModule
+   ENDIF
+
+   cError := leto_AuthConfig( cModule, cWorker, oApp:DataPath, oApp:aAuthUsers, lClient )
+   IF ! Empty( cError )
+      WrLog( "LetoDBf Server: Auth_Module: " + cError )
+      RETURN .F.
+   ENDIF
+   IF ! lClient
+      WrLog( "LetoDBf Server: only logins by auth:// are accepted, module " + cModule + ", " + ;
+             iif( Empty( oApp:aAuthUsers ), "no Auth_User: the module alone decides", ;
+                  hb_ntos( Len( oApp:aAuthUsers ) ) + " Auth_User" ) )
+   ENDIF
+
+   RETURN .T.
+
 
 STATIC PROCEDURE leto_hrbLoad( cData )
 
@@ -473,6 +516,8 @@ CLASS HApp
    DATA nSUserID      INIT 0
    DATA nSGroupID     INIT 0
    DATA cSUser        INIT NIL
+   DATA cAuthModule   INIT ""
+   DATA aAuthUsers    INIT {}
    DATA lCryptTraffic INIT .F.
    DATA cTrigger
    DATA nZombieCheck  INIT 0
@@ -611,6 +656,14 @@ METHOD New() CLASS HApp
                   EXIT
                CASE "PASS_FILE"
                   ::cPassFile := cValue
+                  EXIT
+               CASE "AUTH_MODULE"
+                  ::cAuthModule := cValue
+                  EXIT
+               CASE "AUTH_USER"  /* user:password, can be there more than once */
+                  IF ! Empty( cValue )
+                     AAdd( ::aAuthUsers, cValue )
+                  ENDIF
                   EXIT
                CASE "SERVER_USER"
                   ::cSUser := cValue

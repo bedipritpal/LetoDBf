@@ -57,6 +57,8 @@
 #include <setjmp.h>
 #include "srvleto.h"
 #include "letotls.h"
+#define LETO_AUTH_SERVER
+#include "letoauth.h"
 #include "letoscram.h"
 #include "letotxid.h"
 #include "letocloseareas.h"
@@ -469,6 +471,7 @@ extern HB_BOOL leto_memowrite( const char * szFilename, const char * pBuffer, HB
 
 extern void leto_acc_release( void );
 extern HB_BOOL leto_acc_find( PUSERSTRU pUStru, const char * szPass );
+extern void leto_acc_rights( PUSERSTRU pUStru );
 #if defined( LETO_TLS )
 extern HB_BOOL leto_acc_scramFirst( const char * user, const char * nonce, char * first );
 extern HB_BOOL leto_acc_scramVerify( PUSERSTRU user, const char * name, const char * nonce,
@@ -481,7 +484,7 @@ extern HB_BOOL leto_ConnectIsLock( int iLock );
 extern void leto_SendError( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen );
 extern void leto_SendAnswer( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen );
 extern void leto_SendAnswer2( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen, HB_BOOL bAllFine, int iError );
-extern HB_BOOL leto_AskAnswer( HB_SOCKET hSocket );
+extern HB_BOOL leto_AskAnswer( PUSERSTRU pUStru );
 extern void leto_Admin( PUSERSTRU pUStru, char * szData );
 
 extern void leto_Variables( PUSERSTRU pUStru, char * szData );
@@ -4972,6 +4975,12 @@ void leto_CloseUS( PUSERSTRU pUStru )
       hb_socketClose( pUStru->hSocketErr );
       pUStru->hSocketErr = HB_NO_SOCKET;
    }
+#if defined( LETO_AUTH )
+   leto_authFree( ( LETOAUTH * ) pUStru->pAuth );
+   pUStru->pAuth = NULL;
+   leto_authLeave( ( LETOAUTHLOGIN * ) pUStru->pAuthLogin );
+   pUStru->pAuthLogin = NULL;
+#endif
 #if defined( LETO_TLS )
    leto_tlsClose( pUStru->pTls );
    pUStru->pTls = NULL;
@@ -4998,8 +5007,9 @@ void leto_CloseUS( PUSERSTRU pUStru )
    hb_threadLeaveCriticalSection( &pUStru->pMutex );
 }
 
-/* seek the right pUStru for given iServerPort -- used and HB_GC_LOCKU() from thread3 */
-HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocketErr )
+/* seek the right pUStru for given iServerPort -- used and HB_GC_LOCKU() from thread3
+   with auth:// the client adds a proof to its hello ( port;proof; ), and gets one with the answer */
+HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocketErr, const char * szHello, char * szProof, int * piAnswer )
 {
    PUSERSTRU pUStru;
    int       iUserStru = 0, iUserCurr = 0;
@@ -5012,6 +5022,33 @@ HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocketErr )
    {
       if( pUStru->iUserStru )
       {
+#if defined( LETO_AUTH )
+         if( leto_authEnabled() && pUStru->iPort == iServerPort && hSocketErr != HB_NO_SOCKET )
+         {
+            unsigned char aGot[ LETO_AUTH_TAG + 1 ], aWant[ LETO_AUTH_TAG ];
+            const char *  ptr = szHello ? strchr( szHello, ';' ) : NULL;
+
+            if( ptr && strlen( ++ptr ) >= LETO_AUTH_TAG * 2 && pUStru->pAuth )
+            {
+               leto_hexchar2byte( ptr, LETO_AUTH_TAG * 2, ( char * ) aGot );
+               if( leto_authHello( ( LETOAUTH * ) pUStru->pAuth, iServerPort, 0, aWant ) &&
+                   leto_authSame( aGot, aWant, LETO_AUTH_TAG ) &&
+                   leto_authHelloOnce( ( LETOAUTH * ) pUStru->pAuth ) &&
+                   leto_authHello( ( LETOAUTH * ) pUStru->pAuth, iServerPort, 1, ( unsigned char * ) szProof ) )
+               {
+                  *piAnswer += LETO_AUTH_TAG;
+                  pUStru->hSocketErr = hSocketErr;
+                  fRet = HB_TRUE;
+                  break;
+               }
+            }
+         }
+         else
+#else
+         HB_SYMBOL_UNUSED( szHello );
+         HB_SYMBOL_UNUSED( szProof );
+         HB_SYMBOL_UNUSED( piAnswer );
+#endif
          if( pUStru->iPort == iServerPort )
          {
             pUStru->hSocketErr = hSocketErr;
@@ -5162,7 +5199,7 @@ int leto_PingForZombies( long lTimeInactive )
 
       if( pUStru->iUserStru && pUStru->hSocketErr != HB_NO_SOCKET )
       {
-         if( ! leto_AskAnswer( pUStru->hSocketErr ) )
+         if( ! leto_AskAnswer( pUStru ) )
          {
             /* wake up the serving thread for this dead connection,
              * also when shutdown() fails: a vanished peer must never keep its locks */
@@ -14423,13 +14460,18 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
       strncpy( ( char * ) pUStru->szExename, pp2, 23 );  /* 24 bytes pre-filled '\0' */
 
       /* ever store a given username, independent from login restrictions */
-      if( nParam >= 4 && ( ulLen = strlen( pp3 ) ) > 0 )
+      if( ! pUStru->pAuth &&  /* else it is the user of the login by auth:// */
+          nParam >= 4 && ( ulLen = strlen( pp3 ) ) > 0 )
       {
          pUStru->szUsername = ( HB_BYTE * ) hb_xgrab( ulLen + 1 );
          strcpy( ( char * ) pUStru->szUsername, pp3 );
       }
 
-      if( s_bPass4L || s_bPass4M || s_bPass4D )
+      /* the login by auth:// replaces Pass_for_Login; with the other two the rights are
+         those of the same user in Pass_File, and nothing is allowed if he is not there */
+      if( pUStru->pAuth && ( s_bPass4M || s_bPass4D ) )
+         leto_acc_rights( pUStru );
+      else if( ( s_bPass4L || s_bPass4M || s_bPass4D ) && ! pUStru->pAuth )
       {
          HB_BOOL fAccepted = HB_FALSE;
 

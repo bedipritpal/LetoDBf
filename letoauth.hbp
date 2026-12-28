@@ -1,0 +1,17 @@
+# The program that runs the module of the application for logins by auth://
+# ( Auth_Module in letodb.ini ). It must stand beside the server.
+# One program fits all servers, also a 32 bit one for a 64 bit server.
+-obin/letoauth
+-iinclude
+-gtnul
+-w3
+-es2
+-nohbl
+-strip
+{!win}-static
+{win}-fullstatic
+{win}-lbcrypt
+{win}-ladvapi32
+-cflag={clang}-Wall
+source/auth/letoauthw.c
+source/common/letoauthf.c

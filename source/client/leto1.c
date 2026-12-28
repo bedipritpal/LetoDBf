@@ -13578,7 +13578,7 @@ static void LETO_RECONNECT_impl( void )
             }
 
             /* Release all previous connection resources */
-            LetoConnectionClose( pConnection );
+            LetoConnectionReset( pConnection, szAddr, iPort );
 
          if( dIdle > 0 )
             hb_idleSleep( dIdle );

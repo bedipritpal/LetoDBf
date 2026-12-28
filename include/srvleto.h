@@ -227,6 +227,9 @@ typedef struct
    int               iUserStru;
    HB_CRITICAL_T     pMutex;
    void *            pTls;                    /* TLS session, NULL for legacy */
+   void *            pAuth;                   /* line of a login by auth://, else NULL */
+   void *            pAuthLogin;              /* the login it belongs to, shared with other connections */
+   HB_BOOL           bAuthAdmin;              /* auth://, but only for stop and reload */
    HB_SOCKET         hSocket;                 /* socket for odinary communication */
    HB_SOCKET         hSocketErr;              /* second socket for delayed errors */
    PHB_ZNETSTREAM    zstream;                 /* structure used for compressed traffic */
