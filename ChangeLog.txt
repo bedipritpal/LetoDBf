@@ -3,6 +3,11 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-28 05:20 UTC  Pritpal Bedi
+  * tests/run_leto.bat
+    * appends only by default, FULL adds the shared counter and json file. Tells
+      the mode at the start.
+
 2026-12-28 03:05 UTC  Pritpal Bedi
   * source/server/letofunc.c
     ! leto_CloseUS(): letodbf.log got the text "%s" in place of each disconnect.
