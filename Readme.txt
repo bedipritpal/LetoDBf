@@ -408,10 +408,13 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
                                        No relations active at server, Alias names at server are different from
                                        the client.
                                     Recommend '1' if you plan to execute functions at server side ( UDF ).
-      Open_Bag = 1             -    USE also opens the index bag of the table, which saves requests; see 7.5:
-                                    LETOF_OPENBAG(). 0 switches it off for all clients without own setting.
-      Bottom_Prefetch = 1      -    USE and OrdListAdd() also bring the bottom record, for a DbGoBottom() directly
-                                    after; see 7.5: LETOF_BOTTOMPREFETCH(). 0 switches it off as above.
+      Open_Bag = 0             -    1: USE also opens the index bag of the table, which saves requests; see 7.5:
+                                    LETOF_OPENBAG(). For all clients without own setting. Default is 0.
+      Bottom_Prefetch = 0      -    1: USE and OrdListAdd() also bring the bottom record, for a DbGoBottom() directly
+                                    after; see 7.5: LETOF_BOTTOMPREFETCH(). Default is 0.
+      Exists_Use = 0           -    1: dbExists() also opens the table for an USE that follows; see 7.5:
+                                    LETOF_EXISTSUSE(), also for its effect on other programs. Default is 0.
+                                    These three are described in detail in bin/letodb.ini.
       Share_Tables = 0         -    other software simultanous access tables used by server,
                                     which changes logical or physical record locking -- in dependance:
                                     # No_Save_WA = 0
@@ -1900,8 +1903,8 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
       LETOF_BOTTOMPREFETCH( [ <lSet> ] )                       ==> lOldSet
       RddInfo( RDDI_BOTTOMPREFETCH[, <lSet> ] )                ==> lOldSet   ( older form )
 
- By default .T.; nothing is to be set. The first of these that is set decides: this function, environment
- LETO_BOTTOM_PREFETCH ( 0 or 1 ) at the client, Bottom_Prefetch ( 0 or 1 ) in letodb.ini for all clients.
+ By default .F.; to switch it on for all clients, set Bottom_Prefetch = 1 in letodb.ini. The first of these that is
+ set decides: this function, environment LETO_BOTTOM_PREFETCH ( 0 or 1 ) at the client, letodb.ini.
  If on, USE and OrdListAdd() ask the server to send, with their answer, also the bottom record of the
  active order. A DbGoBottom() that follows is then answered from it without an extra request, but only if
  no other request was sent through the connection meanwhile, the active order and SET DELETED are the same,
@@ -1927,8 +1930,7 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
       LETOF_OPENBAG( [ <lSet> ] )                              ==> lOldSet
 
- By default .T.; nothing is to be set. Else as for LETOF_BOTTOMPREFETCH(): this function, environment LETO_OPEN_BAG,
- Open_Bag in letodb.ini.
+ By default .F. As for LETOF_BOTTOMPREFETCH(): this function, environment LETO_OPEN_BAG, Open_Bag in letodb.ini.
  For applications which with SET AUTOPEN OFF open the index bag by themselves, always beside the table and with
  the same extension: USE t, dbExists( "t.z01" ), OrdListAdd( "t.z01" ). If on, the client notes this extension
  when OrdListAdd() follows a USE, and from the next shared USE on the server opens this bag in the same request.
@@ -1945,14 +1947,14 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
       LETOF_EXISTSUSE( [ <lSet> ], [ <cAlias> ] )              ==> lOldSet
 
- By default .F.; can also be switched on for a test with environment LETO_EXISTS_USE=1 on the client.
+ By default .F. As for LETOF_BOTTOMPREFETCH(): this function, environment LETO_EXISTS_USE, Exists_Use in letodb.ini.
  For applications which check a table before each USE: dbExists( "t.dbf" ), USE t. If set, the client notes how a
  table is opened when USE follows its dbExists(), and the next dbExists() of this table lets the server open it in
  the same request. A USE that follows then needs no request, but only if it is the same as before ( file, alias,
  shared, readonly, codepage ), no other request was sent through the connection meanwhile, SET DELETED and the date
- format are the same, no transaction is active, the connection is not lost, and the skip buffer refresh time
- ( RDDI_BUFREFRESHTIME, here at most 1 s ) has not run out. Its first record and RecCount() are then as old as the
- dbExists(). Else the server closes the table with the next request, and USE asks it as before.
+ format are the same, no transaction is active, the connection is not lost, no other thread of the application has
+ changed data, and not more than 100 ms went by ( or RDDI_BUFREFRESHTIME, if less ). Its first record and RecCount()
+ are then as old as the dbExists(). Else the server closes the table with the next request, and USE asks it as before.
  The first open of a table asks as before, as does an exclusive one. If the table can not be opened, dbExists()
  still tells if it exists, and USE asks the server, with the same error.
  A dbExists() without USE leaves the table open at the server, shared, until the next request of the client: an

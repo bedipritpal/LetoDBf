@@ -175,8 +175,9 @@ static HB_USHORT s_uiDataPathLen = 0;
 static HB_USHORT s_uiDriverDef = 0;
 static HB_BOOL   s_bShareTables = HB_FALSE;
 static HB_BOOL   s_bNoSaveWA = HB_FALSE;
-static HB_BOOL   s_bOpenBag = HB_TRUE;           /* what clients do without own setting, see leto_Intro() */
-static HB_BOOL   s_bBottomPrefetch = HB_TRUE;
+static HB_BOOL   s_bOpenBag = HB_FALSE;          /* what clients do without own setting, see leto_Intro() */
+static HB_BOOL   s_bBottomPrefetch = HB_FALSE;
+static HB_BOOL   s_bExistsUse = HB_FALSE;
 static HB_BOOL   s_bFileFunc = HB_FALSE;
 static HB_BOOL   s_bAnyExt = HB_FALSE;
 static HB_USHORT s_uiLockExtended = HB_FALSE;  /* default versus extended mode ( DBFLOCK_CLIPPER2, DBFLOCK_HB32 ) */
@@ -2550,6 +2551,8 @@ HB_FUNC( LETO_SETAPPOPTIONS )  /* during server startup */
       s_bOpenBag = hb_parl( 32 );
    if( HB_ISLOG( 33 ) )
       s_bBottomPrefetch = hb_parl( 33 );
+   if( HB_ISLOG( 34 ) )
+      s_bExistsUse = hb_parl( 34 );
 }
 
 /* leto_udf() */
@@ -5348,8 +5351,8 @@ HB_FUNC( LETO_CREATEDATA )  /* during server startup */
                      ( s_pDataPath ? s_pDataPath : "" ), s_bShareTables, s_bNoSaveWA, s_uiTablesAlloc );
       leto_writelog( NULL, -1, "INFO: LoginPassword=%d, CacheRecords=%d, LockExtended=%d, Max Users=%d",
                      s_bPass4L, s_uiCacheRecords, s_uiLockExtended, s_uiUsersAlloc );
-      leto_writelog( NULL, -1, "INFO: OpenBag=%d, BottomPrefetch=%d ( for clients without own setting )",
-                     s_bOpenBag, s_bBottomPrefetch );
+      leto_writelog( NULL, -1, "INFO: OpenBag=%d, BottomPrefetch=%d, ExistsUse=%d ( for clients without own setting )",
+                     s_bOpenBag, s_bBottomPrefetch, s_bExistsUse );
 #ifdef USE_LZ4
       leto_writelog( NULL, -1, "INFO: Encrypted LZ4 traffic=%c", bCryptTraf ? 'Y' : 'N'  );
 #else
@@ -14504,7 +14507,7 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
       {
          char * szVersion = hb_verHarbour();
 
-         hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;kit:%s;ahead:%c%c;",
+         hb_snprintf( pBuf, 255, "+%c%c%c;%s;%s;%d;%d;%d;%d;%d;%c;%c;kit:%s;ahead:%c%c%c;",
                       ( pUStru->szAccess[ 0 ] & 0x1 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x2 ) ? 'Y' : 'N',
                       ( pUStru->szAccess[ 0 ] & 0x4 ) ? 'Y' : 'N',
@@ -14515,7 +14518,8 @@ static void leto_Intro( PUSERSTRU pUStru, char * szData )
                       s_bLowerPath ? '1' : '0',
                       LETO_KIT_ID,  /* clients before LETOF_SERVERKIT() ignore it, */
                       s_bBottomPrefetch ? '1' : '0',  /* and this one, if older */
-                      s_bOpenBag ? '1' : '0' );
+                      s_bOpenBag ? '1' : '0',
+                      s_bExistsUse ? '1' : '0' );
 #if defined( LETO_TLS )
          if( fScramOK )
          {

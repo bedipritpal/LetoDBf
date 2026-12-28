@@ -4719,8 +4719,8 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->fDbEvalCompat = HB_TRUE;
       pConnection->fRefreshCount = HB_TRUE;
       pConnection->iBufRefreshTime = 1000;
-      pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH", HB_TRUE );
-      pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG", HB_TRUE );
+      pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH", HB_FALSE );
+      pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG", HB_FALSE );
       pConnection->szBagExt[ 0 ] = '\0';
       pConnection->uiBagMiss = 0;
       pConnection->szBagUse = pConnection->pBagAnswer = NULL;
@@ -5020,12 +5020,13 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                         }
                      }
 
-                     /* "ahead:<BottomPrefetch><OpenBag>;", 0 for one switched off in letodb.ini;
+                     /* "ahead:<BottomPrefetch><OpenBag><ExistsUse>;", 1 for one switched on in letodb.ini;
                         missing in the answer of older servers. The environment has priority. */
                      if( ( ptr2 = strstr( pRest, ";ahead:" ) ) != NULL && ptr2[ 7 ] && ptr2[ 8 ] )
                      {
-                        pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH", ptr2[ 7 ] != '0' );
-                        pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG", ptr2[ 8 ] != '0' );
+                        pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH", ptr2[ 7 ] == '1' );
+                        pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG", ptr2[ 8 ] == '1' );
+                        pConnection->fExistsUse = leto_EnvSwitch( "LETO_EXISTS_USE", ptr2[ 9 ] == '1' );
                      }
 
                      /* now the second socket for errors if MT is supported */
@@ -6036,9 +6037,9 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
    - no transaction is active,
    - no other connection of this program has changed data since it was asked for,
    - it is not older than 100 ms, see leto_AheadFresh().
-   ON by default. Off with LETOF_BOTTOMPREFETCH( .F. ), with environment
-   LETO_BOTTOM_PREFETCH=0 at the client, or with Bottom_Prefetch = 0 in letodb.ini
-   for all clients of the server; the first of these that is set counts. */
+   OFF by default. On with Bottom_Prefetch = 1 in letodb.ini for all clients of the
+   server. LETOF_BOTTOMPREFETCH(), or environment LETO_BOTTOM_PREFETCH=0/1 at the
+   client, have priority over it, in this order. */
 static HB_BOOL leto_EnvSwitch( const char * szName, HB_BOOL fDefault )
 {
    char *  szEnv = hb_getenv( szName );
@@ -6121,7 +6122,7 @@ static HB_BOOL leto_BottomValid( LETOCONNECTION * pConnection, LETOTABLE * pTabl
    - it is not older than 100 ms, see leto_AheadFresh().
    For a missing or damaged bag nothing is added, then the application asks the
    server as before, and gets the same result or error at the same place.
-   ON by default. Off with LETOF_OPENBAG( .F. ), LETO_OPEN_BAG=0 or Open_Bag = 0,
+   OFF by default. On with Open_Bag = 1 in letodb.ini, LETOF_OPENBAG(), LETO_OPEN_BAG=1,
    as for the bottom record. */
 static void leto_BagForget( LETOCONNECTION * pConnection )
 {
@@ -6346,7 +6347,8 @@ static HB_ULONG leto_UseRequest( LETOCONNECTION * pConnection, char * szData, co
    - USE would send the very same request: same table, alias, shared, readonly,
      codepage, driver, SET DATE FORMAT and SET DELETED,
    - no transaction is active,
-   - less than RDDI_BUFREFRESHTIME passed, but at most 1 second.
+   - no other connection of this program has changed data since then,
+   - it is not older than 100 ms, see leto_AheadFresh().
    Else the table is closed at the server before the next request is sent, and
    this dbExists() asks for no USE until the same one directly followed it more
    often in a row than it was expected in vain. So a table which is opened with
@@ -6354,7 +6356,8 @@ static HB_ULONG leto_UseRequest( LETOCONNECTION * pConnection, char * szData, co
    server can not open the table, nothing is added: USE asks as before, and gets
    the same NetErr() or error at the same place.
    Only for shared USE, and not for an alias already used in this thread.
-   OFF by default: LETOF_EXISTSUSE(), or environment LETO_EXISTS_USE=1. */
+   OFF by default. On with Exists_Use = 1 in letodb.ini, LETOF_EXISTSUSE(), or
+   environment LETO_EXISTS_USE=1. */
 static void leto_UseForget( LETOUSE * pUse )
 {
    if( pUse->szExists )
@@ -6495,11 +6498,9 @@ HB_BOOL LetoUseArea( LETOCONNECTION * pConnection, const char * szAlias, HB_USHO
    the connection buffer as if it was received now, and return its length, else 0 */
 static long leto_UseTake( LETOCONNECTION * pConnection, const char * szRequest )
 {
-   int iRefresh = pConnection->iBufRefreshTime;
-
    if( ! pConnection->pUseAnswer || pConnection->ulUseSend != pConnection->ulSendCount ||
-       pConnection->fTransActive || iRefresh < 0 ||
-       ( int ) leto_MilliDiff( pConnection->llUseTime ) >= ( iRefresh > 0 && iRefresh < 1000 ? iRefresh : 1000 ) ||
+       pConnection->fTransActive ||
+       ! leto_AheadFresh( pConnection, pConnection->llUseTime, pConnection->iBufRefreshTime ) ||
        strcmp( pConnection->szUseRequest, szRequest ) )
       return 0;
 

@@ -3,6 +3,20 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-28 07:15 UTC  Pritpal Bedi
+  * source/client/letocl.c, source/server/letofunc.c, source/server/server.prg,
+    bin/letodb.ini
+    * LETOF_OPENBAG() and LETOF_BOTTOMPREFETCH() are OFF by default again. They
+      are switched on for all clients with Open_Bag = 1 and Bottom_Prefetch = 1
+      in letodb.ini, and LETOF_EXISTSUSE() with the new Exists_Use = 1. All
+      three are described in bin/letodb.ini, where they are 0.
+    ! LETOF_EXISTSUSE(): a change by another thread of the program between
+      dbExists() and USE was not seen in the first record and by DbGoBottom().
+      Now the same limits as for the other two, and 100 ms instead of 1 s.
+  * Readme.txt, tests/test_ahead.prg, tests/test_open.prg,
+    tests/test_exists_use.prg
+    * follow it
+
 2026-12-28 06:05 UTC  Pritpal Bedi
   * source/client/letocl.c, include/letocl.h,
     source/server/letofunc.c, source/server/server.prg, bin/letodb.ini
