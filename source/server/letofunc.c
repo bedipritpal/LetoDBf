@@ -4921,7 +4921,7 @@ void leto_CloseUS( PUSERSTRU pUStru )
 
    /* not before: the log file can be slow, and meanwhile all others would spin for that lock */
    if( *szInfo )
-      leto_writelog( NULL, 0, "%s", szInfo );
+      leto_writelog( NULL, -1, "%s", szInfo );
 
    pUStru->bGCCollect = HB_TRUE;  /* indicate a still existing mutex */
    hb_threadLeaveCriticalSection( &pUStru->pMutex );

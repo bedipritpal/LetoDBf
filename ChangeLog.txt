@@ -3,6 +3,12 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-28 03:05 UTC  Pritpal Bedi
+  * source/server/letofunc.c
+    ! leto_CloseUS(): letodbf.log got the text "%s" in place of each disconnect.
+      With length 0 leto_writelog() writes the text as it is, only a negative
+      length formats it.
+
 2026-12-27 22:58 UTC-0300  Itamar Lins
   * source/client/letolocalundo.c, source/client/letolocaltx.c,
     source/client/leto_sql.prg, source/client/leto_undo.c,
