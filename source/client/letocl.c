@@ -151,7 +151,7 @@ LETOCONNECTION * LetoConnection( unsigned int uiConnection, LETOTABLE * pTable )
 
 #endif  /* __LETO_C_API__ */
 
-static HB_BOOL leto_EnvSwitch( const char * szName );
+static HB_BOOL leto_EnvSwitch( const char * szName, HB_BOOL fDefault );
 static HB_BOOL leto_BagExists( LETOCONNECTION * pConnection, const char * szBag );
 static void leto_BagForget( LETOCONNECTION * pConnection );
 static LETODEFER * leto_DeferNote( LETOCONNECTION * pConnection, LETOTABLE * pTable );
@@ -1612,7 +1612,7 @@ void LetoInit( void )
    s_letoConnPool = ( LETOCONNECTION * ) hb_xgrabz( sizeof( LETOCONNECTION ) * LETO_POOL_CAPACITY );
    s_uiConnCount = 1;
 #if defined( LETO_CONNECTION_LOCKING )
-   if( leto_EnvSwitch( "LETO_SHARED_POOL" ) )
+   if( leto_EnvSwitch( "LETO_SHARED_POOL", HB_FALSE ) )
       s_fSharedPool = HB_TRUE;
 #endif
 #endif
@@ -2512,6 +2512,86 @@ static void leto_SyncSets( LETOCONNECTION * pConnection, const char * szData )
    }
 }
 
+/* Data changed by any connection of this program.
+   Each thread has its own connection. An answer that came ahead ( bottom record,
+   index bag ) must not hide what another thread of the program wrote meanwhile:
+   the threads can know the order, e.g. by a mutex. So all requests of a
+   connection count from the first one on that is not known to only read. They
+   count when done: a request that is answered ahead was sent before that, or
+   sees the change. A program that only reads counts nothing. */
+static HB_COUNTER s_nChanges = 0;
+
+/* the own ones need no check: any own request ends an answer that came ahead */
+static HB_COUNTER leto_ChangesOfOthers( LETOCONNECTION * pConnection )
+{
+   return HB_ATOM_GET( &s_nChanges ) - pConnection->nChangesOwn;
+}
+
+static void leto_ChangeBegin( LETOCONNECTION * pConnection, char cCommand )
+{
+   pConnection->nChangesSeen = leto_ChangesOfOthers( pConnection );
+   if( pConnection->fWriter )
+      return;
+   switch( cCommand )
+   {
+      case LETOCMD_close:
+      case LETOCMD_closall:
+      case LETOCMD_dbi:
+      case LETOCMD_dboi:
+      case LETOCMD_exists:
+      case LETOCMD_filt:
+      case LETOCMD_goto:
+      case LETOCMD_group:
+      case LETOCMD_intro:
+      case LETOCMD_islock:
+      case LETOCMD_locate:
+      case LETOCMD_lock:
+      case LETOCMD_mgmt:
+      case LETOCMD_mutex:
+      case LETOCMD_open:
+      case LETOCMD_open_i:
+      case LETOCMD_ord:
+      case LETOCMD_ping:
+      case LETOCMD_quit:
+      case LETOCMD_rcou:
+      case LETOCMD_rddinfo:
+      case LETOCMD_rela:
+      case LETOCMD_scop:
+      case LETOCMD_seek:
+      case LETOCMD_set:
+      case LETOCMD_skip:
+      case LETOCMD_sum:
+      case LETOCMD_unlock:
+      case LETOCMD_var:
+      case LETOCMD_zip:
+         break;
+      default:
+         pConnection->fWriter = HB_TRUE;
+   }
+}
+
+static void leto_ChangeEnd( LETOCONNECTION * pConnection )
+{
+   if( pConnection->fWriter )
+   {
+      HB_ATOM_INC( &s_nChanges );
+      pConnection->nChangesOwn++;
+   }
+}
+
+/* May an answer that came ahead of its question still be used? llTime is when it came.
+   The refresh time of the skip buffer is the limit, but at most LETO_AHEAD_MAX ms: it
+   is for the calls that directly follow an USE, a longer time saves no more requests. */
+#define LETO_AHEAD_MAX  100
+static HB_BOOL leto_AheadFresh( LETOCONNECTION * pConnection, HB_U64 llTime, int iRefresh )
+{
+   if( iRefresh < 0 || leto_ChangesOfOthers( pConnection ) != pConnection->nChangesSeen )
+      return HB_FALSE;
+   if( iRefresh == 0 || iRefresh > LETO_AHEAD_MAX )
+      iRefresh = LETO_AHEAD_MAX;
+   return ( int ) leto_MilliDiff( llTime ) < iRefresh;
+}
+
 /* splitted send and receive -- this func calls both after another */
 long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
 {
@@ -2535,6 +2615,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    if( pConnection->pUseAnswer && ! leto_UseRelease( pConnection ) )
       return 0;
    leto_SyncSets( pConnection, szData );
+   leto_ChangeBegin( pConnection, *szData );
 
    if( pConnection->uiDefer )
       lRecv = leto_DeferSend( pConnection, szData, ulLen );
@@ -2591,6 +2672,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    else
       leto_clientlog( NULL, 0, "leto_DataSendRecv() write error %ld", lRecv );
 #endif
+   leto_ChangeEnd( pConnection );
 #ifndef LETO_NO_THREAD
    if( iDelayed && ! pConnection->iError )  /* the reply is read, else the next request would get it */
    {
@@ -2625,10 +2707,12 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
    if( pConnection->hSocketErr != HB_NO_SOCKET )
    {
       leto_SyncSets( pConnection, szData );
+      leto_ChangeBegin( pConnection, *szData );
       if( pConnection->uiDefer )
          ulRet = leto_DeferSend( pConnection, szData, ulLen );
       else
          ulRet = leto_Send( pConnection, szData, ulLen );
+      leto_ChangeEnd( pConnection );
 
 #ifndef LETO_NO_THREAD
       /* also check for deleayed error */
@@ -4635,12 +4719,14 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       pConnection->fDbEvalCompat = HB_TRUE;
       pConnection->fRefreshCount = HB_TRUE;
       pConnection->iBufRefreshTime = 1000;
-      pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH" );
-      pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG" );
+      pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH", HB_TRUE );
+      pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG", HB_TRUE );
       pConnection->szBagExt[ 0 ] = '\0';
       pConnection->uiBagMiss = 0;
       pConnection->szBagUse = pConnection->pBagAnswer = NULL;
-      pConnection->fExistsUse = leto_EnvSwitch( "LETO_EXISTS_USE" );
+      pConnection->fWriter = HB_FALSE;
+      pConnection->nChangesOwn = HB_ATOM_GET( &s_nChanges );
+      pConnection->fExistsUse = leto_EnvSwitch( "LETO_EXISTS_USE", HB_FALSE );
       pConnection->szUseNext[ 0 ] = '\0';
       pConnection->pUses = NULL;
       pConnection->uiUses = pConnection->uiUseNext = 0;
@@ -4896,7 +4982,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                   {
                      unsigned int uiMemoType, uiMemoBlocksize, uiLockScheme;
                      unsigned int uiServerPort, uiSrvMode, uiLowerCase, uiAutOrder;
-                     char *       ptr2 = pName + 1;
+                     char *       ptr2 = pName + 1, * pRest;
 
                      while( *ptr2 != ';' )
                         ptr2++;
@@ -4906,6 +4992,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                      pConnection->szDriver[ ptr2 - ( pName + 2 ) ] = '\0';
                      pConnection->uiDriver = ( strstr( pConnection->szDriver, "NTX" ) != NULL ) ? 1 : 0;
 
+                     pRest = ptr2;
                      sscanf( ptr2, "%u;%u;%u;%u;%u;%u;%u",
                              &uiMemoType, &uiMemoBlocksize, &uiLockScheme,
                              &uiServerPort, &uiAutOrder, &uiSrvMode, &uiLowerCase );
@@ -4931,6 +5018,14 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
                            memcpy( pConnection->szKit, ptr2, nLen );
                            pConnection->szKit[ nLen ] = '\0';
                         }
+                     }
+
+                     /* "ahead:<BottomPrefetch><OpenBag>;", 0 for one switched off in letodb.ini;
+                        missing in the answer of older servers. The environment has priority. */
+                     if( ( ptr2 = strstr( pRest, ";ahead:" ) ) != NULL && ptr2[ 7 ] && ptr2[ 8 ] )
+                     {
+                        pConnection->fBottomPrefetch = leto_EnvSwitch( "LETO_BOTTOM_PREFETCH", ptr2[ 7 ] != '0' );
+                        pConnection->fOpenBag = leto_EnvSwitch( "LETO_OPEN_BAG", ptr2[ 8 ] != '0' );
                      }
 
                      /* now the second socket for errors if MT is supported */
@@ -5931,7 +6026,7 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
 }
 
 /* Bottom record prefetch.
-   A client that sets LETOF_BOTTOMPREFETCH() asks the server to add the bottom
+   With LETOF_BOTTOMPREFETCH() the client asks the server to add the bottom
    record of the active order to the USE and ordListAdd answers, so a
    dbGoBottom() that follows can be answered without a round trip.
    The answer is used once, and only while all of these hold:
@@ -5939,18 +6034,20 @@ HB_ERRCODE LetoDbExists( LETOCONNECTION * pConnection, const char * szTFileName,
      (any write, lock, filter, scope or order change sends one),
    - the active order and SET DELETED are the ones it was taken with,
    - no transaction is active,
-   - the skip buffer would still be hot (RDDI_BUFREFRESHTIME, default 1 s):
-     the same rule by which a skip is answered from buffered records.
-   OFF by default: LETOF_BOTTOMPREFETCH(), or environment LETO_BOTTOM_PREFETCH=1
-   on the client for a test without changing the application. */
-static HB_BOOL leto_EnvSwitch( const char * szName )
+   - no other connection of this program has changed data since it was asked for,
+   - it is not older than 100 ms, see leto_AheadFresh().
+   ON by default. Off with LETOF_BOTTOMPREFETCH( .F. ), with environment
+   LETO_BOTTOM_PREFETCH=0 at the client, or with Bottom_Prefetch = 0 in letodb.ini
+   for all clients of the server; the first of these that is set counts. */
+static HB_BOOL leto_EnvSwitch( const char * szName, HB_BOOL fDefault )
 {
    char *  szEnv = hb_getenv( szName );
-   HB_BOOL fOn = HB_FALSE;
+   HB_BOOL fOn = fDefault;
 
    if( szEnv )
    {
-      fOn = ( *szEnv == '1' || *szEnv == 'T' || *szEnv == 't' || *szEnv == 'Y' || *szEnv == 'y' );
+      if( *szEnv )
+         fOn = ( *szEnv == '1' || *szEnv == 'T' || *szEnv == 't' || *szEnv == 'Y' || *szEnv == 'y' );
       hb_xfree( szEnv );
    }
    return fOn;
@@ -5993,8 +6090,6 @@ static void leto_BottomKeep( LETOCONNECTION * pConnection, LETOTABLE * pTable, c
 
 static HB_BOOL leto_BottomValid( LETOCONNECTION * pConnection, LETOTABLE * pTable )
 {
-   int iRefresh = pTable->iBufRefreshTime;
-
    if( ! pTable->pBottomRec || pConnection->fTransActive ||
        pTable->ulBottomSend != pConnection->ulSendCount ||
        pTable->pBottomTag != pTable->pTagCurrent ||
@@ -6004,7 +6099,7 @@ static HB_BOOL leto_BottomValid( LETOCONNECTION * pConnection, LETOTABLE * pTabl
    if( ! pTable->fShared )
       return HB_TRUE;
 #endif
-   return iRefresh == 0 || ( iRefresh > 0 && ( int ) leto_MilliDiff( pTable->llBottomTime ) < iRefresh );
+   return leto_AheadFresh( pConnection, pTable->llBottomTime, pTable->iBufRefreshTime );
 }
 
 /* USE opens the index bag too.
@@ -6022,10 +6117,12 @@ static HB_BOOL leto_BottomValid( LETOCONNECTION * pConnection, LETOTABLE * pTabl
      so the server has the bag open: its existence is not assumed,
    - the table is still at its record, SET DELETED is the same,
    - no transaction is active,
-   - the skip buffer would still be hot ( RDDI_BUFREFRESHTIME, default 1 s ).
+   - no other connection of this program has changed data since it was asked for,
+   - it is not older than 100 ms, see leto_AheadFresh().
    For a missing or damaged bag nothing is added, then the application asks the
    server as before, and gets the same result or error at the same place.
-   OFF by default: LETOF_OPENBAG(), or environment LETO_OPEN_BAG=1. */
+   ON by default. Off with LETOF_OPENBAG( .F. ), LETO_OPEN_BAG=0 or Open_Bag = 0,
+   as for the bottom record. */
 static void leto_BagForget( LETOCONNECTION * pConnection )
 {
    if( pConnection->pBagAnswer )
@@ -6111,11 +6208,10 @@ static const char * leto_BagOfTable( LETOCONNECTION * pConnection, const char * 
 static HB_BOOL leto_BagValid( LETOCONNECTION * pConnection, const char * szBag, HB_BOOL fAnyPath )
 {
    const char * szExt;
-   int          iRefresh = pConnection->iBufRefreshTime;
 
    if( ! pConnection->pBagAnswer || pConnection->ulBagSend != pConnection->ulSendCount ||
        pConnection->fTransActive || pConnection->fBagDeleted != hb_setGetDeleted() || hb_setGetAutOpen() ||
-       iRefresh < 0 || ( iRefresh > 0 && ( int ) leto_MilliDiff( pConnection->llBagTime ) >= iRefresh ) )
+       ! leto_AheadFresh( pConnection, pConnection->llBagTime, pConnection->iBufRefreshTime ) )
       return HB_FALSE;
    szExt = leto_BagOfTable( pConnection, szBag, fAnyPath );
    return szExt && ! strcmp( szExt, pConnection->szBagExt );

@@ -372,6 +372,9 @@ typedef struct _LETOCONNECTION_
    PHB_ITEM          whoCares;             /* temporary tasks, e.g. collect WA relations for Leto_ReConnect() */
    HB_BOOL           fBottomPrefetch;      /* ask for the bottom record with USE and ordListAdd */
    HB_ULONG          ulSendCount;          /* requests sent, to tell if anything was asked since */
+   HB_COUNTER        nChangesOwn;          /* how much of s_nChanges is from this connection, */
+   HB_COUNTER        nChangesSeen;         /* and from others before the last request, see leto_AheadFresh() */
+   HB_BOOL           fWriter;              /* it has sent a request that may change data */
    LETODEFER         aDefer[ LETO_DEFER_MAX ];  /* order [list] changes to send before the next request */
    HB_USHORT         uiDefer;              /* used elements in aDefer */
    HB_USHORT         uiDeferUnread;        /* order changes sent, answer not yet read */

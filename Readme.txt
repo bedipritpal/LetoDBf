@@ -408,6 +408,10 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
                                        No relations active at server, Alias names at server are different from
                                        the client.
                                     Recommend '1' if you plan to execute functions at server side ( UDF ).
+      Open_Bag = 1             -    USE also opens the index bag of the table, which saves requests; see 7.5:
+                                    LETOF_OPENBAG(). 0 switches it off for all clients without own setting.
+      Bottom_Prefetch = 1      -    USE and OrdListAdd() also bring the bottom record, for a DbGoBottom() directly
+                                    after; see 7.5: LETOF_BOTTOMPREFETCH(). 0 switches it off as above.
       Share_Tables = 0         -    other software simultanous access tables used by server,
                                     which changes logical or physical record locking -- in dependance:
                                     # No_Save_WA = 0
@@ -1896,13 +1900,16 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
       LETOF_BOTTOMPREFETCH( [ <lSet> ] )                       ==> lOldSet
       RddInfo( RDDI_BOTTOMPREFETCH[, <lSet> ] )                ==> lOldSet   ( older form )
 
- By default .F.; can also be switched on for a test with environment LETO_BOTTOM_PREFETCH=1 on the client.
- If set, USE and OrdListAdd() ask the server to send, with their answer, also the bottom record of the
+ By default .T.; nothing is to be set. The first of these that is set decides: this function, environment
+ LETO_BOTTOM_PREFETCH ( 0 or 1 ) at the client, Bottom_Prefetch ( 0 or 1 ) in letodb.ini for all clients.
+ If on, USE and OrdListAdd() ask the server to send, with their answer, also the bottom record of the
  active order. A DbGoBottom() that follows is then answered from it without an extra request, but only if
  no other request was sent through the connection meanwhile, the active order and SET DELETED are the same,
- no transaction is active, and the skip buffer refresh time ( RDDI_BUFREFRESHTIME ) has not run out.
- Like the skip buffer, such a DbGoBottom() does not see records appended by other applications within
- that time. An older server ignores the request, then DbGoBottom() asks the server as before.
+ no transaction is active, no other thread of the application has changed data, and not more than 100 ms went by
+ ( or RDDI_BUFREFRESHTIME, if less ). So it is for the first DbGoBottom() directly after opening, any other one
+ asks the server. It does not see a record that another application appended within that time after USE. For a next
+ number lock first, then DbGoBottom(): the lock is a request, so it gets the current record. A lock after
+ DbGoBottom() reads that record again, but does not go to a newer last one, as with DBFCDX. An older server ignores the request, then DbGoBottom() asks the server as before.
 
       RddInfo( RDDI_ORDBAGEXT[, <cExt> ] )                     ==> cOldExt
 
@@ -1920,14 +1927,16 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
       LETOF_OPENBAG( [ <lSet> ] )                              ==> lOldSet
 
- By default .F.; can also be switched on for a test with environment LETO_OPEN_BAG=1 on the client.
+ By default .T.; nothing is to be set. Else as for LETOF_BOTTOMPREFETCH(): this function, environment LETO_OPEN_BAG,
+ Open_Bag in letodb.ini.
  For applications which with SET AUTOPEN OFF open the index bag by themselves, always beside the table and with
- the same extension: USE t, dbExists( "t.z01" ), OrdListAdd( "t.z01" ). If set, the client notes this extension
+ the same extension: USE t, dbExists( "t.z01" ), OrdListAdd( "t.z01" ). If on, the client notes this extension
  when OrdListAdd() follows a USE, and from the next shared USE on the server opens this bag in the same request.
  The application does not see this: after USE no order is open. If dbExists() and OrdListAdd() of this bag follow,
  they need no request, but only if no other request was sent through the connection meanwhile, SET DELETED is the
- same, no transaction is active, and the skip buffer refresh time ( RDDI_BUFREFRESHTIME ) has not run out.
- Else the bag is closed with the next request, and OrdListAdd() asks the server as before.
+ same, no transaction is active, no other thread of the application has changed data, and not more than 100 ms went
+ by ( or RDDI_BUFREFRESHTIME, if less ). Else the bag is closed with the next request, and OrdListAdd() asks the
+ server as before.
  If the bag is missing or damaged, dbExists() and OrdListAdd() ask the server as before, with the same result.
  Together with LETOF_BOTTOMPREFETCH() a DbGoBottom() after OrdListAdd() needs no request, too.
  After three bags opened in vain in a row, USE does it no more until OrdListAdd() again follows a USE.

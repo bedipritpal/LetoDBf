@@ -3,6 +3,24 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-28 06:05 UTC  Pritpal Bedi
+  * source/client/letocl.c, include/letocl.h,
+    source/server/letofunc.c, source/server/server.prg, bin/letodb.ini
+    * LETOF_OPENBAG() and LETOF_BOTTOMPREFETCH() are ON by default, so no
+      environment is needed for the faster open. New in letodb.ini: Open_Bag
+      and Bottom_Prefetch, 0 switches one off for all clients. Priority: the
+      function, environment LETO_OPEN_BAG/ LETO_BOTTOM_PREFETCH ( 0 or 1 ),
+      letodb.ini. Older servers and clients work as before.
+    ! With these switches a thread did not see for up to 1 s what another
+      thread of the program had just written, also if a mutex gave the order:
+      two threads could get the same next number. Data changes by the other
+      connections of the program now end the use of such an answer.
+    * Such an answer is used for at most 100 ms, was 1 s.
+  * Readme.txt, tests/test_open.prg, tests/test_exists_use.prg
+    * describe it
+  * tests/test_ahead.prg
+    + threads that append between USE and DbGoBottom(), switches off and on
+
 2026-12-28 05:20 UTC  Pritpal Bedi
   * tests/run_leto.bat
     * appends only by default, FULL adds the shared counter and json file. Tells
@@ -13,6 +31,7 @@
     ! leto_CloseUS(): letodbf.log got the text "%s" in place of each disconnect.
       With length 0 leto_writelog() writes the text as it is, only a negative
       length formats it.
+
 2026-12-28 01:53 UTC-0300  Itamar Lins
   * tests/benchmark_local_batch.prg, tests/run_benchmark_local_batch.py,
     tests/Executar-Benchmark-LocalBatch-Windows.ps1,

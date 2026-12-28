@@ -4,7 +4,7 @@
  * and that NetErr() and errors come at the same place as without it.
  *
  * usage: test_exists_use <server:port>
- * Set LETO_OPEN_BAG=1 and/ or LETO_BOTTOM_PREFETCH=1 to test them together.
+ * Set LETO_OPEN_BAG=0 and/ or LETO_BOTTOM_PREFETCH=0 to test it without them.
  * Tables t_exuse1.dbf and t_exuse2.dbf are created in the DataPath, and
  * deleted at the end.
  */
