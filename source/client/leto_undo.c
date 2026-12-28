@@ -1,21 +1,115 @@
 /* Experimental incremental undo for managed local files.
-   Not connected to SQL or the server. Linux durability prototype. */
+   Used by managed local SQL. The server keeps its separate journal. */
 #if defined( __linux__ ) && !defined( _GNU_SOURCE )
 #define _GNU_SOURCE
 #endif
 #include "leto_undo.h"
-#if defined( __linux__ )
+#if defined( __linux__ ) || defined( _WIN32 )
+#if defined( _WIN32 )
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
-#include <sys/stat.h>
-#include <sys/file.h>
+#include <stdio.h>
+
+/* Journal handles are separate from the caller's locked data handles. */
+#if defined( _WIN32 )
+#define strdup _strdup
+static HANDLE jhandle( int fd ) { return ( HANDLE ) _get_osfhandle( fd ); }
+static int jopen( const char * path, int create )
+{
+   HANDLE h = CreateFileA( path, GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+      create ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+   int fd;
+   if( h == INVALID_HANDLE_VALUE ) return -1;
+   fd = _open_osfhandle( ( intptr_t ) h, _O_RDWR | _O_BINARY );
+   if( fd < 0 ) CloseHandle( h );
+   return fd;
+}
+static int jlock( int fd )
+{
+   OVERLAPPED ov;
+   memset( &ov, 0, sizeof( ov ) );
+   return LockFileEx( jhandle( fd ), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                      0, 1, 0, &ov ) != 0;
+}
+static int jinfo( HANDLE h, BY_HANDLE_FILE_INFORMATION * info )
+{
+   return GetFileInformationByHandle( h, info ) && info->nNumberOfLinks == 1 &&
+          !( info->dwFileAttributes & ( FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT ) );
+}
+static int jvalid( int fd ) { BY_HANDLE_FILE_INFORMATION info; return jinfo( jhandle( fd ), &info ); }
+static int jsize( int fd, uint64_t * size )
+{
+   LARGE_INTEGER n;
+   if( ! GetFileSizeEx( jhandle( fd ), &n ) || n.QuadPart < 0 ) return 0;
+   *size = ( uint64_t ) n.QuadPart; return 1;
+}
+static int jsame( int fd, const char * path )
+{
+   BY_HANDLE_FILE_INFORMATION a, b;
+   HANDLE h = CreateFileA( path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+   int ok = h != INVALID_HANDLE_VALUE && jinfo( jhandle( fd ), &a ) && jinfo( h, &b ) &&
+            a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+            a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+   if( h != INVALID_HANDLE_VALUE ) CloseHandle( h );
+   return ok;
+}
+static int jread( int fd, void * p, size_t n ) { return _read( fd, p, ( unsigned ) n ); }
+static int jwrite( int fd, const void * p, size_t n ) { return _write( fd, p, ( unsigned ) n ); }
+static int jrewind( int fd ) { return _lseeki64( fd, 0, SEEK_SET ) >= 0; }
+static int jflush( int fd ) { return FlushFileBuffers( jhandle( fd ) ) != 0; }
+static void jclose( int fd ) { _close( fd ); }
+static int jremove( const char * p ) { return DeleteFileA( p ) != 0; }
+/* Publication is performed by MoveFileEx with MOVEFILE_WRITE_THROUGH. */
+static int sync_parent( const char * p ) { ( void ) p; return 1; }
+#else
+static int jopen( const char * path, int create )
+{
+   return open( path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | ( create ? O_CREAT | O_EXCL : 0 ), 0600 );
+}
+static int jlock( int fd ) { return flock( fd, LOCK_EX | LOCK_NB ) == 0; }
+static int jvalid( int fd )
+{
+   struct stat st;
+   return ! fstat( fd, &st ) && S_ISREG( st.st_mode ) && st.st_nlink == 1 &&
+          st.st_uid == geteuid() && !( st.st_mode & 0077 );
+}
+static int jsize( int fd, uint64_t * size )
+{
+   struct stat st;
+   if( fstat( fd, &st ) || st.st_size < 0 ) return 0;
+   *size = ( uint64_t ) st.st_size; return 1;
+}
+static int jsame( int fd, const char * path )
+{
+   struct stat a, b;
+   return ! fstat( fd, &a ) && ! lstat( path, &b ) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+static int jread( int fd, void * p, size_t n ) { return ( int ) read( fd, p, n ); }
+static int jwrite( int fd, const void * p, size_t n ) { return ( int ) write( fd, p, n ); }
+static int jrewind( int fd ) { return lseek( fd, 0, SEEK_SET ) >= 0; }
+static int jflush( int fd ) { return fsync( fd ) == 0; }
+static void jclose( int fd ) { close( fd ); }
+static int jremove( const char * p ) { return unlink( p ) == 0; }
+#endif
 
 #define BLOCK 4096
-#define FILES 8
+#define FILES 32
 #define NAME_MAXIMUM 4096
 #define MAX_FILE_SIZE ( UINT64_C( 1 ) << 40 )
 typedef struct
@@ -65,7 +159,7 @@ static int write_all( int fd, const void * buf, size_t n )
    const unsigned char * p = ( const unsigned char * ) buf;
    while( n )
    {
-      ssize_t r = write( fd, p, n );
+      int r = jwrite( fd, p, n );
       if( r < 0 && errno == EINTR ) continue;
       if( r <= 0 ) return 0;
       p += r; n -= ( size_t ) r;
@@ -77,13 +171,14 @@ static int read_all( int fd, void * buf, size_t n )
    unsigned char * p = ( unsigned char * ) buf;
    while( n )
    {
-      ssize_t r = read( fd, p, n );
+      int r = jread( fd, p, n );
       if( r < 0 && errno == EINTR ) continue;
       if( r <= 0 ) return 0;
       p += r; n -= ( size_t ) r;
    }
    return 1;
 }
+#if ! defined( _WIN32 )
 static int sync_parent( const char * path )
 {
    char * copy = strdup( path ), * slash;
@@ -99,6 +194,7 @@ static int sync_parent( const char * path )
    close( fd );
    return ok;
 }
+#endif
 /* Record = type, file id, offset, payload length, payload, checksum. */
 static int record( leto_undo * u, unsigned char type, int id, uint64_t offset,
                    const void * data, size_t len )
@@ -120,7 +216,7 @@ static int record( leto_undo * u, unsigned char type, int id, uint64_t offset,
 }
 static int sync_journal( leto_undo * u )
 {
-   if( fsync( u->fd ) ) { u->failed = 1; return 0; }
+   if( ! jflush( u->fd ) ) { u->failed = 1; return 0; }
    return 1;
 }
 leto_undo * leto_undo_begin( const char * path )
@@ -131,12 +227,12 @@ leto_undo * leto_undo_begin( const char * path )
    if( ! u ) return NULL;
    u->path = strdup( path );
    if( ! u->path ) { free( u ); return NULL; }
-   u->fd = open( path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600 );
+   u->fd = jopen( path, 1 );
    if( u->fd < 0 ) { free( u->path ); free( u ); return NULL; }
-   if( flock( u->fd, LOCK_EX | LOCK_NB ) ||
-       ! write_all( u->fd, "LETOUNDO2", 9 ) || fsync( u->fd ) || ! sync_parent( path ) )
+   if( ! jvalid( u->fd ) || ! jlock( u->fd ) ||
+       ! write_all( u->fd, "LETOUNDO2", 9 ) || ! jflush( u->fd ) || ! sync_parent( path ) )
    {
-      close( u->fd ); unlink( path ); free( u->path ); free( u ); return NULL;
+      jclose( u->fd ); jremove( path ); free( u->path ); free( u ); return NULL;
    }
    return u;
 }
@@ -199,11 +295,11 @@ int leto_undo_capture( leto_undo * u, int id, uint64_t offset, uint64_t length )
 static int replay( leto_undo * u, int apply )
 {
    unsigned char magic[9], buf[18 + NAME_MAXIMUM + 4], tail[4];
-   if( lseek( u->fd, 0, SEEK_SET ) < 0 || ! read_all( u->fd, magic, 9 ) ||
+   if( ! jrewind( u->fd ) || ! read_all( u->fd, magic, 9 ) ||
        memcmp( magic, "LETOUNDO2", 9 ) ) return 0;
    for( ;; )
    {
-      ssize_t r = read( u->fd, buf, 1 );
+      int r = jread( u->fd, buf, 1 );
       uint64_t offset, len;
       uint32_t crc, expected;
       int id;
@@ -228,12 +324,10 @@ static int replay( leto_undo * u, int apply )
 }
 static int retire( leto_undo * u )
 {
-   struct stat fdstat, pathstat;
    u->finished = 1;
    if( u->retain ) return 1;
-   if( fstat( u->fd, &fdstat ) || lstat( u->path, &pathstat ) ||
-       fdstat.st_dev != pathstat.st_dev || fdstat.st_ino != pathstat.st_ino ) return 0;
-   return unlink( u->path ) == 0 && sync_parent( u->path );
+   if( ! jsame( u->fd, u->path ) ) return 0;
+   return jremove( u->path ) && sync_parent( u->path );
 }
 int leto_undo_rollback( leto_undo * u )
 {
@@ -264,13 +358,12 @@ int leto_undo_commit( leto_undo * u )
 static int recovery_scan( leto_undo * u, int apply, int * committed )
 {
    unsigned char magic[9], buf[18 + NAME_MAXIMUM], tail[4];
-   struct stat st;
-   uint64_t remaining;
+   uint64_t size, remaining;
    int count = 0;
-   if( fstat( u->fd, &st ) || st.st_size < 9 ||
-       lseek( u->fd, 0, SEEK_SET ) < 0 || ! read_all( u->fd, magic, 9 ) ||
+   if( ! jsize( u->fd, &size ) || size < 9 ||
+       ! jrewind( u->fd ) || ! read_all( u->fd, magic, 9 ) ||
        memcmp( magic, "LETOUNDO2", 9 ) ) return 0;
-   remaining = ( uint64_t ) st.st_size - 9;
+   remaining = size - 9;
    *committed = 0;
    while( remaining )
    {
@@ -351,7 +444,6 @@ static int recover( const char * path, leto_undo_resolve resolve,
                     leto_undo_release release, void * context, int retain )
 {
    leto_undo * u;
-   struct stat st;
    int i, ok = 0, committed = 0, second = 0, opened = 0;
    if( ! path || ! resolve || ! release ) return 0;
    u = ( leto_undo * ) calloc( 1, sizeof( *u ) );
@@ -360,10 +452,8 @@ static int recover( const char * path, leto_undo_resolve resolve,
    u->retain = retain;
    u->path = strdup( path );
    if( ! u->path ) goto done;
-   u->fd = open( path, O_RDWR | O_CLOEXEC | O_NOFOLLOW );
-   if( u->fd < 0 || flock( u->fd, LOCK_EX | LOCK_NB ) || fstat( u->fd, &st ) ||
-       ! S_ISREG( st.st_mode ) || st.st_nlink != 1 || st.st_uid != geteuid() ||
-       ( st.st_mode & 0077 ) ) goto done;
+   u->fd = jopen( path, 0 );
+   if( u->fd < 0 || ! jvalid( u->fd ) || ! jlock( u->fd ) ) goto done;
    if( ! recovery_scan( u, 0, &committed ) ) goto done;
    if( ! committed )
    {
@@ -387,7 +477,7 @@ static int recover( const char * path, leto_undo_resolve resolve,
    ok = retire( u );
 done:
    for( i = 0; i < opened; ++i ) release( context, &u->files[i].io );
-   if( u->fd >= 0 ) close( u->fd );
+   if( u->fd >= 0 ) jclose( u->fd );
    for( i = 0; i < u->count; ++i ) { free( u->files[i].seen ); free( u->files[i].name ); }
    free( u->path ); free( u );
    return ok;
@@ -402,12 +492,12 @@ void leto_undo_close( leto_undo * u )
 {
    int i;
    if( ! u ) return;
-   close( u->fd );
+   jclose( u->fd );
    for( i = 0; i < u->count; ++i ) { free( u->files[i].seen ); free( u->files[i].name ); }
    free( u->path ); free( u );
 }
 #else
-/* This prototype deliberately has no non-Linux implementation. */
+/* Unsupported platforms fail closed. */
 leto_undo * leto_undo_begin( const char * p ) { ( void ) p; return NULL; }
 void leto_undo_retain( leto_undo * u ) { ( void ) u; }
 int leto_undo_add( leto_undo * u, const char * n, uint64_t s, const leto_undo_io * i )

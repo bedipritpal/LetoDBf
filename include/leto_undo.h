@@ -24,7 +24,7 @@ typedef int (*leto_undo_resolve)( void * context, const char * path,
                                  leto_undo_io * io );
 typedef void (*leto_undo_release)( void * context, leto_undo_io * io );
 
-/* Linux prototype. The journal must not already exist. */
+/* Linux or Windows on a managed local filesystem. The journal must not exist. */
 leto_undo * leto_undo_begin( const char * journal );
 /* Keep the journal in its directory until the caller atomically retires
    the enclosing transaction directory. */

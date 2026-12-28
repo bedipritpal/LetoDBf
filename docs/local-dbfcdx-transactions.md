@@ -14,8 +14,41 @@ ENDIF
 ```
 
 Without the fifth argument, SQL writes continue to use the current LETO
-connection. Local statements do not enlist in LETO transactions or span
-multiple tables. The return value is the affected count or NIL on failure.
+connection. Local statements do not enlist in LETO transactions. The return
+value is the affected count or NIL on failure.
+
+## Atomic local SQL batches
+
+`leto_SQLExecLocalBatch()` executes a declared set of INSERT, UPDATE and
+DELETE statements against one to four local DBFCDX tables in one directory.
+The entire batch commits or rolls back together. The return value is an array
+of affected counts, or NIL with an error. For example
+
+```harbour
+aResult := leto_SQLExecLocalBatch( ;
+   { { "UPDATE ITEMS SET QTY = ? WHERE ID = ?", { 42, 1 }, "ITEMS" }, ;
+     { "INSERT INTO AUDIT (ID) VALUES (?)", { 1 }, "AUDIT" } }, ;
+   { { "ITEMS", "/data/items.dbf" }, { "AUDIT", "/data/audit.dbf" } }, ;
+   @cError, @aAffected )
+```
+
+All tables are declared and locked before the first statement. The batch
+uses a full snapshot by default. Setting `LETO_LOCAL_INCREMENTAL=1`
+enables a shared incremental undo journal for all enlisted tables.
+Structural CDX and same-name memo companions are included. The managed-directory contract
+applies to every table. Nested batches, DBFNTX and cross-directory batches
+are currently unsupported. An uncertain commit or failed recovery requires
+recovery before further access. The API executes a batch in one call and does
+not expose a transaction spanning separate calls.
+
+The bounded multi-table comparison in `internal-test-results.md` favored
+incremental journaling for small updates to large synthetic tables. Retain
+the snapshot default until representative workloads justify a change.
+
+Run `python3 tests/run_sql_local_batch.py` on Linux or
+`tests/Executar-SQLLocalBatch-Windows.ps1` with Zig on Windows after building
+the RDD. The tests cover commit, rollback after a failed statement and
+interrupted recovery across two DBFs.
 
 ## Ownership and recovery
 
@@ -61,22 +94,50 @@ named indexes are unsupported. Durability depends on the filesystem honoring
 flush and rename requests. A full snapshot is made per statement, so cost
 grows with the size of the table and its companions.
 
-## Optional incremental journal on Linux
+## Optional incremental journal
 
-Set `LETO_LOCAL_INCREMENTAL=1` in the application environment to opt in.
+Set `LETO_LOCAL_INCREMENTAL=1` in the application environment to opt in on
+Linux or Windows with a managed local NTFS directory.
 The default remains the full-file snapshot. The option applies only to
-managed local SQL writes using `DBFCDX_EXCLUSIVE`. LETO server traffic and
+managed single-table SQL writes using `DBFCDX_EXCLUSIVE` or `DBFNTX_EXCLUSIVE`. LETO server traffic and
 ordinary DBFCDX work areas are unchanged.
 
-The incremental path requires existing, same-name companion files. It rejects
+The incremental path requires existing companion files. It rejects
 unsupported file creation, truncating opens and unrecognized companions before
 writing. The journal records modified 4 KiB blocks and original file sizes.
 Recovery runs under the managed directory gate even if the option is later
 unset. Keep all writers within the managed protocol.
 
-Windows currently uses the snapshot path. Setting the option on Windows
-returns an error until incremental support is implemented and validated there.
+Validate Windows with `tests/Executar-SQLIncremental-Windows.ps1` using
+PowerShell and the Zig Harbour toolchain. Linux validation uses
+`python3 tests/run_sql_incremental.py` after building the RDD.
+The journal and managed directory must remain protected by the operating
+system's permissions.
 See [incremental-journal-plan.md](incremental-journal-plan.md).
+
+## Local DBFNTX
+
+Managed SQL writes also accept `{"ITEMS", "/data/items.dbf", "DBFNTX_EXCLUSIVE"}`
+as the fifth argument to `leto_SQLExec()`. The same directory ownership,
+locking and recovery rules apply. The same-name NTX, such as `items.ntx`,
+is opened automatically when present. Pass a fourth element containing up
+to four additional existing NTX paths in the same directory.
+
+```harbour
+{ "ITEMS", "/data/items.dbf", "DBFNTX_EXCLUSIVE", ;
+  { "/data/by_qty.ntx", "/data/by_name.ntx" } }
+```
+
+Exclude the automatically opened same-name index from the list. Duplicate
+paths, missing files and paths outside the managed directory are rejected.
+The caller must list all additional indexes used by the table.
+Snapshot remains the default, and
+`LETO_LOCAL_INCREMENTAL=1` also enables incremental journaling for this mode.
+
+Use `python3 tests/run_sql_local_ntx.py` on Linux or
+`tests/Executar-SQLLocalNTX-Windows.ps1` with Zig on Windows after building
+the RDD. The tests cover indexed writes, memo data and interrupted recovery
+with both journal modes.
 
 ## Validation
 

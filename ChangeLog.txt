@@ -13,6 +13,86 @@
     ! leto_CloseUS(): letodbf.log got the text "%s" in place of each disconnect.
       With length 0 leto_writelog() writes the text as it is, only a negative
       length formats it.
+2026-12-28 01:53 UTC-0300  Itamar Lins
+  * tests/benchmark_local_batch.prg, tests/run_benchmark_local_batch.py,
+    tests/Executar-Benchmark-LocalBatch-Windows.ps1,
+    docs/internal-test-results.md, docs/local-dbfcdx-transactions.md
+    + Compare snapshot and incremental journals for two-table SQL batches.
+    ; Record Linux and Windows medians. Keep snapshots as the default
+      pending representative workload measurements.
+
+2026-12-28 01:48 UTC-0300  Itamar Lins
+  * include/letolocalundo.h, source/client/leto_undo.c,
+    source/client/letolocalundo.c, source/client/letolocaltx.c,
+    source/client/leto_sql.prg
+    + Allow local multi-DBF batches to use one opt-in incremental journal.
+      Intercept writes to all enlisted tables and companions. Keep snapshots
+      as the default.
+  * tests/test_sql_local_batch.prg, tests/run_sql_local_batch.py,
+    tests/Executar-SQLLocalBatch-Windows.ps1,
+    docs/local-dbfcdx-transactions.md, docs/internal-test-results.md
+    ; Validate both journal modes and recovery with the option disabled
+      on Linux and Windows.
+
+2026-12-28 01:39 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/letolocaltx.c
+    + Add leto_SQLExecLocalBatch() for atomic local DBFCDX statements
+      across up to four tables in one managed directory.
+    + Lock all declared tables and publish one snapshot journal before
+      executing the batch. Roll back all tables on a statement failure.
+  * tests/test_sql_local_batch.prg, tests/run_sql_local_batch.py,
+    tests/Executar-SQLLocalBatch-Windows.ps1,
+    docs/local-dbfcdx-transactions.md, docs/internal-test-results.md
+    ; Validate commit, rollback and interrupted recovery on Linux and Windows.
+
+2026-12-28 01:33 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/letolocaltx.c,
+    source/client/letolocalundo.c, source/client/leto_undo.c,
+    include/letolocalundo.h
+    + Accept up to four additional explicit same-directory NTX paths for
+      managed DBFNTX SQL writes. Journal and recover all listed indexes.
+  * tests/test_sql_local_ntx.prg, docs/local-dbfcdx-transactions.md,
+    docs/internal-test-results.md
+    ; Validate two-index writes and recovery on Linux and Windows.
+
+2026-12-28 01:26 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/letolocaltx.c,
+    source/client/letolocalundo.c
+    + Support managed local SQL writes with DBFNTX_EXCLUSIVE and a single
+      same-name NTX index. Include NTX files in journal recovery.
+  * tests/test_sql_local_ntx.prg, tests/run_sql_local_ntx.py,
+    tests/Executar-SQLLocalNTX-Windows.ps1,
+    docs/local-dbfcdx-transactions.md, docs/internal-test-results.md
+    ; Validate indexed writes and interrupted recovery on Linux and Windows
+      with both journal modes. Document the index ownership requirement.
+
+2026-12-28 00:59 UTC-0300  Itamar Lins
+  * tests/Executar-Benchmark-Journal-Windows.ps1,
+    docs/internal-test-results.md, docs/incremental-journal-plan.md
+    + Add the bounded Windows/Zig local SQL journal comparison.
+    ; Record the 3513 ms snapshot and 3099 ms incremental medians on NTFS.
+      Keep snapshots as the default pending representative workloads.
+
+2026-12-28 00:52 UTC-0300  Itamar Lins
+  * tests/benchmark_local_journal.prg, tests/run_benchmark_local_journal.py,
+    docs/internal-test-results.md
+    + Add a bounded local SQL journal comparison using synthetic data.
+    ; On ext4, the median one-row update was 2151 ms with snapshots and
+      1880 ms with incremental journaling. Record sampled journal sizes
+      and the workload limitations in the internal test report.
+
+2026-12-28 00:46 UTC-0300  Itamar Lins
+  * source/client/leto_undo.c, source/client/letolocalundo.c,
+    source/client/letolocaltx.c, source/server/letotxjournal_win.c,
+    include/leto_undo.h
+    + Enable opt-in incremental local SQL journaling on Windows NTFS.
+      Use native file identities, durable publication and recovery under
+      the managed directory lock. Keep snapshots as the default.
+  * tests/Executar-SQLIncremental-Windows.ps1,
+    docs/local-dbfcdx-transactions.md, docs/incremental-journal-plan.md,
+    docs/internal-test-results.md
+    ; Validate Linux and Windows/Zig SQL writes, interrupted recovery and
+      directory exclusion with synthetic data.
 
 2026-12-27 22:58 UTC-0300  Itamar Lins
   * source/client/letolocalundo.c, source/client/letolocaltx.c,

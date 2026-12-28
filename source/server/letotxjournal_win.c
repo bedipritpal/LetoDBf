@@ -28,6 +28,9 @@ static char ( *paths )[ MAX_PATH ];
 static DWORD npaths;
 static HB_BOOL enabled, poisoned, sealed;
 static HB_BOOL localmode;
+#if defined( LETO_CLIENT_JOURNAL )
+extern HB_BOOL leto_LocalUndoRecover( const char * root );
+#endif
 
 static int joinpath( char * out, const char * base, const char * name )
 {
@@ -269,12 +272,49 @@ static HB_BOOL journalinit( const char * configured, HB_BOOL shareTables, HB_BOO
       attr = GetFileAttributesA( active );
       return attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
    }
-   if( ! removefile( build ) || ! removefile( done ) || ! restorejournal() ) return HB_FALSE;
+   if( ! removefile( build ) || ! removefile( done ) ) return HB_FALSE;
+#if defined( LETO_CLIENT_JOURNAL )
+   if( localmode && GetFileAttributesA( active ) != INVALID_FILE_ATTRIBUTES )
+   {
+      HANDLE h = CreateFileA( active, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+      BYTE magic[9];
+      DWORD n = 0;
+      BY_HANDLE_FILE_INFORMATION st;
+      int valid = h != INVALID_HANDLE_VALUE && GetFileInformationByHandle( h, &st ) &&
+                  !( st.dwFileAttributes & ( FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT ) ) &&
+                  st.nNumberOfLinks == 1 && ReadFile( h, magic, sizeof( magic ), &n, NULL );
+      if( h != INVALID_HANDLE_VALUE ) CloseHandle( h );
+      if( ! valid ) return HB_FALSE;
+      if( n == sizeof( magic ) && ! memcmp( magic, "LETOUNDO2", sizeof( magic ) ) )
+      {
+         if( ! leto_LocalUndoRecover( root ) || ! leto_JournalDeltaRetire() ) return HB_FALSE;
+      }
+   }
+#endif
+   if( ! restorejournal() ) return HB_FALSE;
    paths = ( char ( * )[ MAX_PATH ] ) calloc( TX_MAX_FILES, MAX_PATH );
    if( ! paths ) return HB_FALSE;
    enabled = HB_TRUE;
    return HB_TRUE;
 }
+
+#if defined( LETO_CLIENT_JOURNAL )
+HB_BOOL leto_JournalDeltaBuild( char * path, size_t capacity )
+{
+   if( ! localmode || rootlock == INVALID_HANDLE_VALUE || ! path ||
+       strlen( build ) + 1 > capacity ) return HB_FALSE;
+   strcpy( path, build );
+   return HB_TRUE;
+}
+HB_BOOL leto_JournalDeltaPublish( void )
+{ return localmode && MoveFileExA( build, active, MOVEFILE_WRITE_THROUGH ) != 0; }
+HB_BOOL leto_JournalDeltaRetire( void )
+{
+   return localmode && MoveFileExA( active, done, MOVEFILE_WRITE_THROUGH ) && removefile( done );
+}
+void leto_JournalDeltaCancel( void ) { if( localmode ) removefile( build ); }
+#endif
 HB_BOOL leto_JournalInit( const char * configured, HB_BOOL shareTables, HB_BOOL noSaveWA )
 {
    const char * opt = getenv( "LETO_TX_RECOVERY" );

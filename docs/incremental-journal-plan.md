@@ -4,8 +4,8 @@
 
 Replace full-file recovery copies for managed local SQL writes with an undo
 journal proportional to the data modified. Keep the existing SQL API and
-exclusive-directory contract. The Linux opt-in path is available for
-validation. The default remains the snapshot implementation. The original
+exclusive-directory contract. The opt-in path is available on Linux and
+Windows. The default remains the snapshot implementation. The original
 estimate was 3–6 weeks, depending on file I/O coverage and recovery tests.
 
 ## Checkpoint 1 — Analysis
@@ -70,11 +70,8 @@ file confirms a small edit produces a journal below 8 KiB. The Harbour probe
 also verifies DBF, CDX and FPT contents after rollback and commit by reopening
 with ordinary DBFCDX.
 
-**Stop at the prototype boundary.** The driver is test-only, rejects truncating
-opens and requires existing files. It is not registered by production SQL.
-Crash recovery, validation of persisted paths and records, directory ownership,
-lock lifetime and Windows support remain for checkpoint 4. Keep the existing
-snapshot implementation active until those requirements are met.
+At this checkpoint the driver was test-only. The later integration is
+described in checkpoint 5.
 
 - Record original file sizes and checksummed before-images of each affected
   range before the first modification. Deduplicate overlapping ranges within a
@@ -101,11 +98,9 @@ file, journal corruption, a torn tail and interruption during recovery.
 It verifies that recovery can be repeated. Run
 `python3 tests/run_journal_undo.py`.
 
-**Current stop:** recovery is proven only in the disposable prototype.
-Production integration still needs the existing directory gate, a canonical
-path resolver, correct RDD lock lifetime and a Windows implementation.
 The prototype limits files to 1 TiB and eight existing files per journal.
-Do not enable it in SQL until those requirements are met.
+The managed SQL integration and Windows implementation are covered in
+checkpoint 5.
 
 - Recover incomplete transactions idempotently under the existing managed
   directory exclusion. Validate checksums, paths and journal boundaries before
@@ -118,7 +113,7 @@ Do not enable it in SQL until those requirements are met.
 
 ## Checkpoint 5 — Release validation (3–5 working days)
 
-The Linux integration now uses the existing directory gate and publishes an
+The Linux and Windows integration uses the existing directory gate and publishes an
 incremental journal under the existing active-transaction marker. Older
 snapshot readers fail closed on this marker. The file driver rejects missing
 companions, truncating opens and unexpected files. Enable it with
@@ -128,10 +123,16 @@ Run `python3 tests/run_sql_incremental.py /path/to/librddleto.a` after
 building the RDD. It checks SQL writes, interrupted recovery with the option
 disabled, and directory exclusion. The default snapshot path remains available.
 
-**Current stop:** Linux integration is validated on disposable data. Windows
-incremental support and validation remain open. The option is rejected on
-Windows until that implementation is ready. Production rollout should follow
-the platform validation below.
+**Checkpoint complete:** disposable Linux and Windows tests passed for SQL
+writes, interrupted recovery and directory exclusion. Windows validation used
+the Zig toolchain and `tests/Executar-SQLIncremental-Windows.ps1`.
+The snapshot remains the default. Production rollout is an explicit choice.
+The bounded Linux and Windows comparisons are recorded in
+`internal-test-results.md`. Both showed lower median elapsed time for the
+incremental mode on a single-row update. Retain the snapshot default until
+representative workloads justify changing it. Incremental mode rejects
+unsupported file operations; select snapshot mode before starting a write
+that requires those operations.
 
 - Validate Linux and Windows with the supported DBF formats and access modes.
   Compare bytes journaled and elapsed time for small updates on a large file.

@@ -10,6 +10,7 @@
 #include "letolocalundo.h"
 #include <string.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <errno.h>
@@ -33,6 +34,13 @@
 static HB_CRITICAL_NEW( s_localMutex );
 static HB_BOOL s_active, s_started, s_sealed, s_readonly;
 static char s_file[ LOCAL_PATH_MAX ];
+#define LOCAL_EXTRA_INDEXES 4
+static char s_indexes[ LOCAL_EXTRA_INDEXES ][ LOCAL_PATH_MAX ];
+static size_t s_indexCount;
+#define LOCAL_EXTRA_TABLES 3
+static char s_tables[ LOCAL_EXTRA_TABLES ][ LOCAL_PATH_MAX ];
+static size_t s_tableCount;
+static HB_BOOL s_multiTable;
 #if defined( HB_OS_WIN )
 static DWORD s_owner;
 #elif defined( __linux__ )
@@ -191,6 +199,9 @@ HB_FUNC( LETO_LOCALTXINIT )
             s_active = HB_TRUE;
             setowner();
             s_started = s_sealed = HB_FALSE;
+            s_indexCount = 0;
+            s_tableCount = 0;
+            s_multiTable = hb_parl( 5 );
             s_readonly = hb_parl( 3 );
             if( ! s_readonly && hb_parl( 4 ) )
             {
@@ -198,7 +209,7 @@ HB_FUNC( LETO_LOCALTXINIT )
                if( opt && ! strcmp( opt, "1" ) )
                {
                   char journal[ LOCAL_PATH_MAX + 64 ];
-#if defined( __linux__ )
+#if defined( __linux__ ) || defined( HB_OS_WIN )
                   HB_BOOL built = leto_JournalDeltaBuild( journal, sizeof( journal ) );
                   HB_BOOL started = built && leto_LocalUndoStart( journal, file );
                   HB_BOOL published = started && leto_JournalDeltaPublish();
@@ -243,14 +254,117 @@ HB_FUNC( LETO_LOCALTXPATH )
    hb_retc( result );
 }
 
+/* Enlist additional DBFCDX tables before the snapshot is sealed. */
+HB_FUNC( LETO_LOCALTXADDTABLE )
+{
+   char path[ LOCAL_PATH_MAX ], * slash, * firstSlash;
+   const char * input = hb_parc( 1 );
+   size_t i;
+   HB_BOOL ok = HB_FALSE;
+   hb_threadEnterCriticalSection( &s_localMutex );
+   if( ! s_active || ! isowner() || ! s_multiTable || s_readonly ||
+       s_started || s_sealed || s_indexCount || s_tableCount >= LOCAL_EXTRA_TABLES ||
+       ! localpath( input, path ) ) goto done;
+   slash = strrchr( path, '/' );
+   firstSlash = strrchr( s_file, '/' );
+#if defined( HB_OS_WIN )
+   if( ! slash ) slash = strrchr( path, '\\' );
+   if( ! firstSlash ) firstSlash = strrchr( s_file, '\\' );
+#endif
+   if( ! slash || ! firstSlash || slash - path != firstSlash - s_file ) goto done;
+#if defined( HB_OS_WIN )
+   if( _strnicmp( path, s_file, ( size_t )( slash - path ) ) || ! _stricmp( path, s_file ) ) goto done;
+   for( i = 0; i < s_tableCount; ++i ) if( ! _stricmp( path, s_tables[i] ) ) goto done;
+#else
+   if( strncmp( path, s_file, ( size_t )( slash - path ) ) || ! strcmp( path, s_file ) ) goto done;
+   for( i = 0; i < s_tableCount; ++i ) if( ! strcmp( path, s_tables[i] ) ) goto done;
+#endif
+   if( leto_LocalUndoActive() && ! leto_LocalUndoAddTable( path ) ) goto done;
+   strcpy( s_tables[s_tableCount++], path );
+   ok = HB_TRUE;
+done:
+   hb_threadLeaveCriticalSection( &s_localMutex );
+   if( ok ) hb_retc( path ); else hb_ret();
+}
+
+/* Register only existing regular NTX files beside the managed DBF.
+   The caller opens every registered index through the managed file driver. */
+HB_FUNC( LETO_LOCALTXADDINDEX )
+{
+   const char * input = hb_parc( 1 ), * ext;
+   char path[ LOCAL_PATH_MAX ], * slash, * fileSlash;
+   size_t i;
+   HB_BOOL ok = HB_FALSE;
+   hb_threadEnterCriticalSection( &s_localMutex );
+   if( ! s_active || ! isowner() || s_readonly || s_sealed || s_started ||
+       ! input || s_indexCount >= LOCAL_EXTRA_INDEXES ) goto done;
+#if defined( HB_OS_WIN )
+   {
+      DWORD n = GetFullPathNameA( input, sizeof( path ), path, NULL );
+      DWORD attr;
+      if( ! n || n >= sizeof( path ) ) goto done;
+      attr = GetFileAttributesA( path );
+      if( attr == INVALID_FILE_ATTRIBUTES ) goto done;
+   }
+#elif defined( __linux__ )
+   {
+      char * resolved = realpath( input, NULL );
+      if( ! resolved ) goto done;
+      if( strlen( resolved ) >= sizeof( path ) ) { free( resolved ); goto done; }
+      strcpy( path, resolved );
+      free( resolved );
+   }
+#else
+   goto done;
+#endif
+   slash = strrchr( path, '/' );
+   fileSlash = strrchr( s_file, '/' );
+#if defined( HB_OS_WIN )
+   if( ! slash ) slash = strrchr( path, '\\' );
+   if( ! fileSlash ) fileSlash = strrchr( s_file, '\\' );
+#endif
+   if( ! slash || ! fileSlash || slash - path != fileSlash - s_file ) goto done;
+#if defined( HB_OS_WIN )
+   if( _strnicmp( path, s_file, ( size_t )( slash - path ) ) ) goto done;
+#else
+   if( strncmp( path, s_file, ( size_t )( slash - path ) ) ) goto done;
+#endif
+   ext = strrchr( path, '.' );
+   if( ! ext || strlen( ext ) != 4 ||
+       tolower( ( unsigned char ) ext[1] ) != 'n' ||
+       tolower( ( unsigned char ) ext[2] ) != 't' ||
+       tolower( ( unsigned char ) ext[3] ) != 'x' || ! localcompanion( path ) ) goto done;
+   /* The same-name index is opened automatically. */
+   if( ext - path == ( ptrdiff_t ) strlen( s_file ) - 4 )
+   {
+#if defined( HB_OS_WIN )
+      if( ! _strnicmp( path, s_file, ( size_t )( ext - path ) ) ) goto done;
+#else
+      if( ! strncmp( path, s_file, ( size_t )( ext - path ) ) ) goto done;
+#endif
+   }
+   for( i = 0; i < s_indexCount; ++i )
+#if defined( HB_OS_WIN )
+      if( ! _stricmp( path, s_indexes[i] ) ) goto done;
+#else
+      if( ! strcmp( path, s_indexes[i] ) ) goto done;
+#endif
+   if( leto_LocalUndoActive() && ! leto_LocalUndoAddIndex( path ) ) goto done;
+   strcpy( s_indexes[s_indexCount++], path );
+   ok = HB_TRUE;
+done:
+   hb_threadLeaveCriticalSection( &s_localMutex );
+   if( ok ) hb_retc( path ); else hb_ret();
+}
+
 /* The caller holds an RDD file lock before taking the snapshot. */
 HB_FUNC( LETO_LOCALTXSEAL )
 {
-   static const char * extensions[] = { ".cdx", ".CDX", ".fpt", ".FPT",
+   static const char * extensions[] = { ".cdx", ".CDX", ".ntx", ".NTX", ".fpt", ".FPT",
                                           ".dbt", ".DBT", ".smt", ".SMT" };
    char path[ LOCAL_PATH_MAX ];
    HB_BOOL ok = HB_FALSE;
-   size_t i, n;
+   size_t i, n, tablePos;
    hb_threadEnterCriticalSection( &s_localMutex );
    if( s_active && isowner() && ! s_readonly && leto_LocalUndoActive() )
    {
@@ -269,6 +383,20 @@ HB_FUNC( LETO_LOCALTXSEAL )
          memcpy( path, s_file, n );
          strcpy( path + n, extensions[ i ] );
          ok = localcompanion( path ) && leto_JournalAdd( path, HB_TRUE );
+      }
+      for( i = 0; ok && i < s_indexCount; ++i )
+         ok = localcompanion( s_indexes[i] ) && leto_JournalAdd( s_indexes[i], HB_FALSE );
+      for( tablePos = 0; ok && tablePos < s_tableCount; ++tablePos )
+      {
+         const char * file = s_tables[tablePos];
+         ok = leto_JournalAdd( file, HB_FALSE );
+         n = strlen( file ) - 4;
+         for( i = 0; ok && i < sizeof( extensions ) / sizeof( extensions[0] ); ++i )
+         {
+            memcpy( path, file, n );
+            strcpy( path + n, extensions[i] );
+            ok = localcompanion( path ) && leto_JournalAdd( path, HB_TRUE );
+         }
       }
       if( ok ) ok = leto_JournalSeal();
       if( ok ) s_sealed = HB_TRUE;
@@ -293,7 +421,7 @@ HB_FUNC( LETO_LOCALTXEND )
       if( leto_LocalUndoActive() )
       {
          ok = leto_LocalUndoFinish( commit && s_sealed );
-#if defined( __linux__ )
+#if defined( __linux__ ) || defined( HB_OS_WIN )
          if( ok ) ok = leto_JournalDeltaRetire();
 #else
          ok = HB_FALSE;
@@ -315,6 +443,8 @@ HB_FUNC( LETO_LOCALTXEND )
       }
       leto_JournalCloseLocal();
       s_active = s_started = s_sealed = s_readonly = HB_FALSE;
+      s_indexCount = 0;
+      s_tableCount = 0;
       s_file[ 0 ] = 0;
    }
    else error = "No local SQL transaction is active";

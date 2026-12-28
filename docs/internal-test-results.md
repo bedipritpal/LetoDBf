@@ -5,6 +5,88 @@ or generated DBF, CDX or FPT files are included in this report.
 Environment identifiers use neutral aliases. Customer names, hostnames,
 addresses and credentials must never be included in test reports.
 
+## Incremental local SQL journal — 2026-12-28
+
+| Check | Linux | Windows / Zig |
+| --- | --- | --- |
+| Managed SQL writes and rollback | Passed | Passed |
+| Interrupted journal recovery with opt-in disabled | Passed | Passed |
+| Directory exclusion between processes | Passed | Passed |
+
+The standalone Linux test also verified that a small change to a sparse
+1 GiB file generated a journal smaller than 8 KiB. These are functional
+checks using synthetic data, with no throughput comparison claimed.
+
+## Local multi-DBF journal comparison — 2026-12-28
+
+| Platform | Snapshot median | Incremental median | Lower elapsed time |
+| --- | ---: | ---: | ---: |
+| Linux / ext4 | 4355 ms | 4012 ms | 7.9% |
+| Windows / NTFS / Zig | 8066 ms | 6424 ms | 20.4% |
+
+Three alternating runs per mode updated one row in each of two synthetic
+180,000-row DBFCDX tables. Timings include SQL scans and batch commit.
+Each run verified both updated rows. Linux snapshot times were
+4355/4270/4407 ms and incremental times 4012/3744/4187 ms. Windows times
+were 9532/7010/8066 ms and 6679/6175/6424 ms, respectively.
+
+The snapshot remains the default. These results favor incremental journaling
+for small updates to large tables, with noticeable timing variation on Windows.
+They do not establish performance for large updates or real workloads.
+Reproduce with `python3 tests/run_benchmark_local_batch.py` on Linux
+or `tests/Executar-Benchmark-LocalBatch-Windows.ps1` with Zig on Windows.
+
+## Local SQL journal comparison — local-linux-01, 2026-12-28
+
+| Measurement | Snapshot | Incremental |
+| --- | ---: | ---: |
+| SQL time, three runs | 2237 / 2151 / 2116 ms | 1961 / 1880 / 1879 ms |
+| Median SQL time | 2151 ms | 1880 ms |
+| Observed peak journal bytes | 98,726,371 | 4,467 |
+
+The test updated one row in a synthetic 180,000-row DBF of 97,740,163
+bytes with a structural CDX and an FPT. Both modes scanned the same table
+and verified the changed row. Runs alternated on ext4 with a warm cache.
+The median was 12.6% lower for incremental journaling in this test.
+Journal sizes are sampled peaks, including snapshot companion files.
+The result includes SQL scanning and does not predict performance on
+other storage, workloads or Windows.
+
+## Local SQL journal comparison — local-windows-01, 2026-12-28
+
+| Measurement | Snapshot | Incremental |
+| --- | ---: | ---: |
+| SQL time, three runs | 3513 / 3418 / 3527 ms | 3512 / 3099 / 3059 ms |
+| Median SQL time | 3513 ms | 3099 ms |
+| Observed peak journal bytes | 98,726,400 | 4,541 |
+
+The Windows/Zig test used the same synthetic 180,000-row DBF, CDX and FPT
+workload on a local NTFS volume. The median was 11.8% lower in this run.
+The timings include SQL scanning and verification follows each update.
+This measures local SQL writes, without a network connection or TLS.
+Reproduce with `tests/Executar-Benchmark-Journal-Windows.ps1`.
+
+## Managed local DBFNTX SQL — 2026-12-28
+
+Linux and Windows/Zig passed indexed updates, inserts, deletes and recovery
+with snapshot and incremental journals using synthetic DBF/NTX/DBT files.
+The subsequent multi-index test used a same-name NTX plus one explicitly
+listed NTX. Both platforms passed indexed writes, duplicate-path rejection
+and interrupted recovery in both journal modes. No performance comparison
+was made for DBFNTX.
+
+## Managed local multi-DBF SQL batch — 2026-12-28
+
+Linux and Windows/Zig passed a two-table synthetic DBFCDX batch with commit,
+rollback after a failed second statement, and recovery after interruption.
+Both tables' indexed values and memo data were checked. The initial batch
+used snapshots. A subsequent run on both platforms also passed with a
+shared incremental journal, including recovery after disabling the option.
+The test does not establish performance or cover cross-directory transactions.
+
+Reproduce with `python3 tests/run_benchmark_local_journal.py` after building
+the RDD. Set `TMPDIR` to a directory on the filesystem being measured.
+
 ## SQL JOIN lookup — local-linux-01, 2026-12-27
 
 | Measurement | Result |
