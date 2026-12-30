@@ -17168,6 +17168,24 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
          PAREASTRU pAStru = NULL;
          LETOTAG * pTag = NULL;
 
+         /* Decode once before starting the UDF or its worker thread. */
+         nSize = strtoul( pp6, &ptr, 10 );
+         if( nSize )
+         {
+            const char * ptrTmp = ++ptr;
+
+            pArray = hb_itemDeserialize( &ptrTmp, &nSize );
+            if( ! pArray || ! HB_IS_ARRAY( pArray ) )
+            {
+               if( pArray )
+                  hb_itemRelease( pArray );
+               if( pBlock )
+                  hb_vmDestroyBlockOrMacro( pBlock );
+               leto_SendAnswer( pUStru, szErr4, 4 );
+               return;
+            }
+         }
+
          pUStru->bSetExclusive = ( pp5[ 0 ] == 'T' );
 
          if( uCommand == 9 )  /* run command in extra thread */
@@ -17176,20 +17194,22 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
 
             if( ! pUStruT )
             {
+               if( pArray )
+                  hb_itemRelease( pArray );
+               if( pBlock )
+                  hb_vmDestroyBlockOrMacro( pBlock );
                leto_SendAnswer( pUStru, szErrAcc, 4 );
                return;
             }
 
             pUStruT->cdpage = hb_vmCDP();
             strcpy( pUStruT->szDriver, pUStru->szDriver );
-            nSize = strtoul( pp6, &ptr, 10 );
             hb_threadEnterCriticalSection( &pUStru->pMutex );
             hb_threadEnterCriticalSection( &s_ThxMtx );
-            if( nSize )
+            if( pArray )
             {
-               const char * ptrTmp = ++ptr;
-
-               s_pThxArray = hb_itemDeserialize( &ptrTmp, &nSize );
+               s_pThxArray = pArray;
+               pArray = NULL;
                strncpy( ( char * ) pUStruT->szExename, pp4, 20 );
                strncpy( pUStruT->szLastRequest, pp4, 63 );
                pUStruT->szExename[ strlen( ( char * ) pUStruT->szExename ) ] = '\0';
@@ -17246,14 +17266,6 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
                hb_rddSelectWorkAreaNumber( 0 );
             }
 
-            nSize = strtoul( pp6, &ptr, 10 );
-            if( nSize )
-            {
-               const char * ptrTmp = ++ptr;
-
-               pArray = hb_itemDeserialize( &ptrTmp, &nSize );
-            }
-
             if( s_iDebugMode > 15 )
                 leto_wUsLog( pUStru, -1, "INFO: leto_Udf %s: %s exec with %d argument in WA: %d",
                              pSym ? "FUNC" : "CB", pp4, pArray ? hb_arrayLen( pArray ) : 0, ulAreaID );
@@ -17291,7 +17303,10 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
                hb_xvmSeqEnd();
 
                if( pArray )
+               {
                   hb_itemRelease( pArray );
+                  pArray = NULL;
+               }
                if( ! pUStru->iHbError )
                {
                   char *   pParam = hb_itemSerialize( hb_param( -1, HB_IT_ANY ),  /* not for HB_IT_POINTER */
@@ -17349,6 +17364,8 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
                   leto_ClearAreaEnv( pArea, pTag );
             }
          }
+         if( pArray )
+            hb_itemRelease( pArray );
       }
       else
          leto_SendAnswer( pUStru, szErr2, 4 );

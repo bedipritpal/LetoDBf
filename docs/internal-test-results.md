@@ -296,3 +296,15 @@ synthetic workload and do not justify changing the snapshot default.
 
 Reproduce with `python3 tests/run_benchmark_local_mass.py` after
 building the RDD on Linux.
+
+## Roadmap closure — 2026-12-28
+
+The focused SQL priority 3 suite passed against isolated TLS servers on
+Linux and Windows/Zig. Linux also passed editable LEFT JOIN over TLS and
+local LEFT, RIGHT and FULL cursor edits. Managed local batch tests passed
+on Linux and Windows/Zig for CDX, NTX and mixed tables with declared
+additional NTX indexes, using snapshot and incremental recovery.
+
+These checks use synthetic data. Local SQL batches do not use TLS.
+The documented boundaries remain in force. See
+[roadmap closure](roadmap-completion.md).

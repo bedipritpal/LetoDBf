@@ -160,6 +160,9 @@ STATIC FUNCTION LCIsJoin(a)
 STATIC FUNCTION LCCloseSources(a)
    LOCAL i, source
    IF LCIsJoin(a)
+      IF Len(a[LC_JOIN])>=6
+         RETURN NIL
+      ENDIF
       /* The outer transaction owns retained work areas. */
       IF a[LC_JOIN][4]
          RETURN NIL
@@ -434,8 +437,12 @@ STATIC FUNCTION LCJoinPut(nWA,a,nField,xValue)
    key:=LCJoinKey(m[1],ref[1])
    source:=meta[1][m[1]]
    BEGIN SEQUENCE
-      dbSelectArea(source[1])
-      leto_SQLCursorCheckValue(m[2],xValue)
+      IF Len(meta)>=6
+         leto_SQLCursorCheckValue(m[2],xValue,meta[7][m[1]])
+      ELSE
+         dbSelectArea(source[1])
+         leto_SQLCursorCheckValue(m[2],xValue)
+      ENDIF
       IF !hb_HHasKey(dirty,key)
          dirty[key]:={m[1],ref[1],AClone(ref[2]),AClone(ref[2])}
       ELSEIF !LCEqual(dirty[key][3],ref[2])
@@ -467,6 +474,9 @@ STATIC FUNCTION LCEqual(a,b)
 
 STATIC FUNCTION LCJoinSourcesOK(a)
    LOCAL sources:=a[LC_JOIN][1], s
+   IF Len(a[LC_JOIN])>=6
+      RETURN .T.
+   ENDIF
    FOR EACH s IN sources
       IF Select(s[2])!=s[1]
          RETURN .F.
@@ -513,6 +523,12 @@ FUNCTION leto_SQLCursorCommit(cError)
    LOCAL enlisted:=.F., writing:=.F.
    LOCAL bError:=ErrorBlock({|e| Break(e)})
    cError:=""
+   IF RddName()=="LETOSQLCUR"
+      a:=USRRDD_AREADATA(nWA)
+      IF LCIsJoin(a) .AND. Len(a[LC_JOIN])>=6
+         RETURN LCJoinLocalCommit(nWA,a,@cError)
+      ENDIF
+   ENDIF
    BEGIN SEQUENCE
       IF RddName()!="LETOSQLCUR"
          Break("Select a SQL cursor first")
@@ -651,8 +667,150 @@ FUNCTION leto_SQLCursorCommit(cError)
    ENDIF
    RETURN ok
 
+/* Managed local sources are closed after the snapshot. Reopen the complete
+ * write set under the same exclusive journal protocol as local SQL batches. */
+STATIC FUNCTION LCJoinLocalCommit(nWA,a,cError)
+   LOCAL meta:=a[LC_JOIN], sources:=meta[6], dirty:=meta[2], keys:=hb_HKeys(dirty)
+   LOCAL paths:={}, areas:={}, opened:={}, stored:={=>}, active:=.F., success:=.F.
+   LOCAL closeFailed:=.F., oldError:=ErrorBlock({|e| Break(e)})
+   LOCAL i,j,path,err,failure,key,item,alias,area,idx,values,structure
+   cError:=""
+   IF Len(keys)==0
+      ErrorBlock(oldError)
+      RETURN .T.
+   ENDIF
+   ASort(keys)
+   BEGIN SEQUENCE
+      FOR i:=1 TO Len(sources)
+         IF i==1
+            path:=leto_LocalTxInit(sources[i][2],@err,.F.,.T.,.T.)
+            IF path==NIL
+               Break(err)
+            ENDIF
+            active:=.T.
+         ELSE
+            path:=leto_LocalTxAddTable(sources[i][2])
+            IF path==NIL
+               Break("Managed JOIN requires distinct DBFs in one directory")
+            ENDIF
+         ENDIF
+         AAdd(paths,path)
+      NEXT
+      FOR i:=1 TO Len(paths)
+         j:=1
+         DO WHILE Select("LJ"+StrZero(j,6))!=0
+            j++
+         ENDDO
+         alias:="LJ"+StrZero(j,6)
+         dbUseArea(.T.,"DBFCDX",leto_LocalTxPath(paths[i]),alias,.T.,.F.)
+         area:=Select(alias)
+         IF area==0
+            Break("Cannot open managed JOIN source")
+         ENDIF
+         AAdd(opened,area)
+         AAdd(areas,area)
+         IF !FLock()
+            Break("Cannot lock managed JOIN source")
+         ENDIF
+         structure:=dbStruct()
+         IF Len(structure)!=Len(meta[7][i])
+            Break("Source structure changed; reopen cursor")
+         ENDIF
+         FOR j:=1 TO Len(structure)
+            IF !LCEqual(structure[j],meta[7][i][j])
+               Break("Source structure changed; reopen cursor")
+            ENDIF
+         NEXT
+         idx:=Left(paths[i],Len(paths[i])-4)+".cdx"
+         IF !File(idx)
+            idx:=Left(paths[i],Len(paths[i])-4)+".CDX"
+         ENDIF
+         IF File(idx) .AND. OrdCount()==0
+            OrdListAdd(leto_LocalTxPath(idx))
+            IF OrdCount()==0
+               Break("Cannot open managed JOIN index")
+            ENDIF
+         ENDIF
+         OrdSetFocus(0)
+      NEXT
+      IF !leto_LocalTxSeal()
+         Break("Cannot seal managed JOIN journal")
+      ENDIF
+      /* Check every original image before applying any change. */
+      FOR EACH key IN keys
+         item:=dirty[key]
+         dbSelectArea(areas[item[1]])
+         dbGoTo(item[2])
+         IF Eof() .OR. RecNo()!=item[2] .OR. Deleted() .OR. FCount()!=Len(item[3])
+            Break("Source record changed; reopen cursor")
+         ENDIF
+         FOR i:=1 TO FCount()
+            IF !(FieldGet(i)==item[3][i])
+               Break("Source record changed; reopen cursor")
+            ENDIF
+         NEXT
+      NEXT
+      FOR EACH key IN keys
+         item:=dirty[key]
+         dbSelectArea(areas[item[1]])
+         dbGoTo(item[2])
+         NetErr(.F.)
+         FOR i:=1 TO FCount()
+            IF !(item[3][i]==item[4][i])
+               hb_FieldPut(i,item[4][i])
+            ENDIF
+         NEXT
+         dbCommit()
+         IF NetErr()
+            Break("Managed JOIN update failed")
+         ENDIF
+         values:={}
+         FOR i:=1 TO FCount()
+            AAdd(values,FieldGet(i))
+         NEXT
+         stored[key]:=values
+      NEXT
+      success:=.T.
+   RECOVER USING failure
+      IF ValType(failure)=="C"
+         cError:=failure
+      ELSEIF ValType(failure)=="O"
+         cError:=failure:Description
+      ELSE
+         cError:="Managed JOIN failed"
+      ENDIF
+   END SEQUENCE
+   FOR i:=Len(opened) TO 1 STEP -1
+      BEGIN SEQUENCE
+         dbSelectArea(opened[i])
+         dbCloseArea()
+      RECOVER
+         closeFailed:=.T.
+      END SEQUENCE
+   NEXT
+   IF closeFailed
+      success:=.F.
+      cError:="Cannot close managed JOIN areas; restart before recovery"
+   ELSEIF active
+      IF !leto_LocalTxEnd(success,@err)
+         success:=.F.
+         cError:="Managed JOIN outcome requires recovery: "+err
+         meta[3]:=.F.
+      ENDIF
+   ENDIF
+   IF success
+      FOR EACH key IN keys
+         dirty[key][4]:=stored[key]
+      NEXT
+      LCJoinRebaseRows(a,dirty)
+      meta[2]:={=>}
+   ENDIF
+   dbSelectArea(nWA)
+   ErrorBlock(oldError)
+   RETURN success
+
 STATIC FUNCTION LCJoinRebase(a,dirty)
-   LOCAL keys:=hb_HKeys(dirty), key, item, values, i, p
+   LOCAL keys:=hb_HKeys(dirty), key, item, values, i
    FOR EACH key IN keys
       item:=dirty[key]
       dbSelectArea(a[LC_JOIN][1][item[1]][1])
@@ -667,6 +825,11 @@ STATIC FUNCTION LCJoinRebase(a,dirty)
       NEXT
       item[4]:=values
    NEXT
+   LCJoinRebaseRows(a,dirty)
+   RETURN NIL
+
+STATIC FUNCTION LCJoinRebaseRows(a,dirty)
+   LOCAL key, i, p
    FOR p:=1 TO Len(a[LC_ROWS])
       FOR i:=1 TO Len(a[LC_JOIN][1])
          IF a[LC_ROWS][p][4][i][1]==0

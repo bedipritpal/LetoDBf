@@ -36,17 +36,64 @@ All tables are declared and locked before the first statement. The batch
 accepts an optional third mapping element, `"DBFCDX_EXCLUSIVE"` or
 `"DBFNTX_EXCLUSIVE"`, for each table. Omitting it selects DBFCDX.
 CDX and NTX tables may be mixed in the same batch. NTX batches open the
-same-name NTX index when present. Independently named NTX indexes are not
-supported in batches.
+same-name NTX index when present. A fourth mapping element can list
+additional NTX paths as in single-table writes. At most four additional
+indexes may be registered across the entire batch.
+
+```harbour
+{ "ITEMS", "/data/items.dbf", "DBFNTX_EXCLUSIVE", { "/data/by_qty.ntx" } }
+```
+
+List each additional index once, under its owning table. All paths must
+be in the managed directory. Same-name indexes are opened automatically.
 
 The batch
 uses a full snapshot by default. Setting `LETO_LOCAL_INCREMENTAL=1`
 enables a shared incremental undo journal for all enlisted tables.
-Structural CDX, same-name NTX and memo companions are included. The managed-directory contract
+Structural CDX, same-name and declared NTX, and memo companions are included. The managed-directory contract
 applies to every table. Nested batches and cross-directory batches
 are currently unsupported. An uncertain commit or failed recovery requires
-recovery before further access. The API executes a batch in one call and does
-not expose a transaction spanning separate calls.
+recovery before further access.
+
+## Transactions across SQL calls
+
+Use `leto_SQLLocalBegin()`, `leto_SQLLocalCommit()` and
+`leto_SQLLocalRollback()` to keep a managed transaction open across calls.
+Declare one to four tables in the same directory before beginning. All
+tables remain locked until commit or rollback. The transaction belongs to
+the calling thread. Always finish it on that thread, including on errors.
+
+```harbour
+aTables := { { "ITEMS", "/data/items.dbf" }, { "AUDIT", "/data/audit.dbf" } }
+lActive := leto_SQLLocalBegin( aTables, @cError )
+IF lActive
+   BEGIN SEQUENCE
+      nCount := leto_SQLExec( "UPDATE ITEMS SET QTY = ? WHERE ID = ?", ;
+         { 42, 1 }, @cError, NIL, { "ITEMS", "/data/items.dbf", "DBFCDX_EXCLUSIVE" } )
+      IF nCount == NIL
+         Break()
+      ENDIF
+      nCount := leto_SQLExec( "INSERT INTO AUDIT (ID) VALUES (?)", ;
+         { 1 }, @cError, NIL, { "AUDIT", "/data/audit.dbf", "DBFCDX_EXCLUSIVE" } )
+      IF nCount == NIL
+         Break()
+      ENDIF
+      lActive := .F.
+      lCommitted := leto_SQLLocalCommit( @cError )
+   ALWAYS
+      IF lActive
+         leto_SQLLocalRollback( @cError )
+      ENDIF
+   END SEQUENCE
+ENDIF
+```
+
+Queries through `leto_SQLQuery()` can read the current changes. Supply
+explicit mappings for the enlisted sources, using the same paths and
+`DBFCDX` or `DBFNTX` driver names. A failed SQL statement marks the
+transaction rollback-only. Commit then rolls it back and returns false.
+Nested transactions, self joins and SQL cursors inside the local transaction
+are unsupported. The batch API uses the same transaction mechanism.
 
 The bounded multi-table comparison in `internal-test-results.md` favored
 incremental journaling for small updates to large synthetic tables. Retain

@@ -4,7 +4,7 @@ PROCEDURE Main(cMode,cFlag)
    LOCAL a:=hb_DirBase()+"a.dbf", b:=hb_DirBase()+"b.dbf"
    LOCAL tables:={{"A",a},{"B",b}}, err, result, affected, path
 #if defined(TEST_NTX) || defined(TEST_MIXED)
-   tables:={{"A",a,Mode(a)},{"B",b,Mode(b)}}
+   tables:={Mapping(a),Mapping(b)}
 #endif
    IF cFlag!="--disposable"
       ErrorLevel(2)
@@ -36,6 +36,12 @@ PROCEDURE Main(cMode,cFlag)
       path:=leto_LocalTxInit(a,@err,.F.,.T.,.T.)
       IF path==NIL .OR. leto_LocalTxAddTable(b)==NIL
          Fail("Prepare: "+err)
+      ENDIF
+      IF Driver(a)=="DBFNTX" .AND. leto_LocalTxAddIndex(ExtraIndex(a))==NIL
+         Fail("Register index A")
+      ENDIF
+      IF Driver(b)=="DBFNTX" .AND. leto_LocalTxAddIndex(ExtraIndex(b))==NIL
+         Fail("Register index B")
       ENDIF
       OpenTable(leto_LocalTxPath(a),"A1",.F.)
       IF ! FLock()
@@ -80,6 +86,7 @@ STATIC PROCEDURE Seed(file,qty)
    FieldPut(3,"memo")
    IF Driver(file)=="DBFNTX"
       INDEX ON QTY TO (Left(file,Len(file)-4)+".ntx")
+      INDEX ON ID TO (ExtraIndex(file)) ADDITIVE
    ELSE
       INDEX ON QTY TAG QTY
    ENDIF
@@ -91,6 +98,12 @@ STATIC PROCEDURE Verify(file,qty,note)
    OrdSetFocus(1)
    IF ! dbSeek(qty) .OR. FieldGet(2)!=qty .OR. RTrim(FieldGet(3))!=note
       Fail("Data or index mismatch")
+   ENDIF
+   IF Driver(file)=="DBFNTX"
+      OrdSetFocus(2)
+      IF !dbSeek(1) .OR. FieldGet(2)!=qty
+         Fail("Additional index mismatch")
+      ENDIF
    ENDIF
    dbCloseArea()
    RETURN
@@ -108,10 +121,20 @@ STATIC FUNCTION Driver(file)
 STATIC FUNCTION Mode(file)
    RETURN Driver(file)+"_EXCLUSIVE"
 
+STATIC FUNCTION ExtraIndex(cFile)
+   RETURN Left(cFile,Len(cFile)-4)+"_id.ntx"
+
+STATIC FUNCTION Mapping(cFile)
+   IF Driver(cFile)=="DBFNTX"
+      RETURN {hb_FNameName(cFile),cFile,Mode(cFile),{ExtraIndex(cFile)}}
+   ENDIF
+   RETURN {hb_FNameName(cFile),cFile,Mode(cFile)}
+
 STATIC PROCEDURE OpenTable(file,alias,readonly)
    dbUseArea(.T.,Driver(file),file,alias,.T.,readonly)
    IF Driver(file)=="DBFNTX"
       OrdListAdd(Left(file,Len(file)-4)+".ntx")
+      OrdListAdd(ExtraIndex(file))
    ENDIF
    RETURN
 

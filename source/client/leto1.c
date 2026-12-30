@@ -81,6 +81,8 @@ static HB_BYTE * leto_TableType( void )
 
 static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea );
 static HB_BOOL leto_HasIndexedTransUpdates( LETOTABLE * pTable );
+static HB_BOOL leto_TransExpressionFields( LETOAREAP pArea, const char * p, HB_U64 * pullFields );
+static int leto_TransSeekCompare( LETOAREAP pArea, LETOTAGINFO * pTag, PHB_ITEM pValue, PHB_ITEM pKey );
 static HB_ERRCODE leto_MoveTransFieldOrder( LETOAREAP pArea, int iDirection, HB_BOOL fBoundary );
 static PHB_ITEM leto_mkCodeBlock( const char * szExp, HB_ULONG ulLen );
 
@@ -614,13 +616,65 @@ static HB_ERRCODE letoFound( LETOAREAP pArea, HB_BOOL * pFound )
    return HB_SUCCESS;
 }
 
+/* Custom tags contain manually managed keys. With no filter, conditional
+   expression or deleted-record filtering, the server's key set remains
+   authoritative while record images are buffered. */
+static HB_BOOL leto_TransStaticCustomOrder( LETOAREAP pArea )
+{
+   LETOTAGINFO * pTag = pArea->pTable->pTagCurrent;
+   return pTag && pTag->fCustom && ! pTag->fUniqueKey &&
+          ( ! pTag->ForExpr || ! *pTag->ForExpr ) &&
+          ( ! pTag->WhileExpr || ! *pTag->WhileExpr ) &&
+          ! pArea->area.dbfi.itmCobExpr && ! pArea->area.dbfi.abFilterText &&
+          ! hb_setGetDeleted();
+}
+
+/* A unique tag can use the server index while its keys and membership
+   remain unchanged. New rows or changed dependencies require a merge. */
+static HB_BOOL leto_TransStaticUniqueOrder( LETOAREAP pArea )
+{
+   LETOTABLE * pTable = pArea->pTable;
+   LETOTAGINFO * pTag = pTable->pTagCurrent;
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   HB_ULONG ulIndex;
+   HB_U64 ullFields = 0;
+
+   if( ! pTag || ! pTag->fUniqueKey || pTag->fCustom ||
+       ( pTag->WhileExpr && *pTag->WhileExpr ) ||
+       pArea->area.dbfi.itmCobExpr || pArea->area.dbfi.abFilterText ||
+       hb_setGetDeleted() || ! pConnection || pConnection->uiTransAppend )
+      return HB_FALSE;
+
+   if( pTag->uiFieldTag )
+   {
+      if( pTag->uiFieldTag > 64 )
+         return HB_FALSE;
+      ullFields = ( ( HB_U64 ) 1 << ( pTag->uiFieldTag - 1 ) );
+   }
+   else if( ! leto_TransExpressionFields( pArea, pTag->KeyExpr, &ullFields ) )
+      return HB_FALSE;
+   if( pTag->ForExpr && *pTag->ForExpr &&
+       ! leto_TransExpressionFields( pArea, pTag->ForExpr, &ullFields ) )
+      return HB_FALSE;
+   for( ulIndex = 0; ulIndex < pConnection->ulRecsInList; ++ulIndex )
+   {
+      TRANSACTLIST * pEntry = &pConnection->pTransList[ ulIndex ];
+      if( ( pEntry->hTable == pTable->hTable ||
+            ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) ) &&
+          ( pEntry->ullFieldsChanged & ullFields ) )
+         return HB_FALSE;
+   }
+   return HB_TRUE;
+}
+
 /* Do not silently omit pending records when the current order or filter
    cannot be evaluated against the transaction's local images. */
 static HB_BOOL leto_UnsupportedLockedNavigation( LETOAREAP pArea )
 {
    LETOTABLE * pTable = pArea->pTable;
    if( ( pTable->pTagCurrent && leto_HasIndexedTransUpdates( pTable ) &&
-         ! leto_UseTransFieldOrder( pArea ) ) ||
+         ! leto_UseTransFieldOrder( pArea ) && ! leto_TransStaticCustomOrder( pArea ) &&
+         ! leto_TransStaticUniqueOrder( pArea ) ) ||
        ( leto_HasLockedAppends( pTable ) &&
          ! pTable->pTagCurrent &&
          ( pArea->area.dbfi.itmCobExpr || pArea->area.dbfi.abFilterText ) ) )
@@ -895,11 +949,23 @@ static HB_BOOL leto_HasTransRecord( LETOTABLE * pTable, HB_ULONG ulRec )
    {
       TRANSACTLIST * pEntry = &pConnection->pTransList[ i ];
       if( pEntry->ulRecNo == ulRec &&
+          ( ! pTable->pTagCurrent || ! pTable->pTagCurrent->fUniqueKey ||
+            ( pTable->pTagCurrent->pExtra &&
+              ( ( LETOTAGEXTRAINFO * ) pTable->pTagCurrent->pExtra )->ullUniqueFields &
+              pEntry->ullFieldsChanged ) ) &&
           ( pEntry->hTable == pTable->hTable ||
             ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) ) )
          return HB_TRUE;
    }
    return HB_FALSE;
+}
+
+static HB_BOOL leto_TransOrderEntry( LETOTABLE * pTable, TRANSACTLIST * pEntry )
+{
+   LETOTAGINFO * pTag = pTable->pTagCurrent;
+   return ! pTag->fUniqueKey ||
+          ( pTag->pExtra &&
+            ( ( LETOTAGEXTRAINFO * ) pTag->pExtra )->ullUniqueFields & pEntry->ullFieldsChanged );
 }
 
 /* Explicit opt-in for trusted, deterministic functions implemented identically
@@ -1002,7 +1068,7 @@ HB_FUNC( LETO_TRANSKEYFUNCTION )
 
 /* Only evaluate expressions made of fields, literals, operators and
    deterministic Harbour functions. Reject macros, aliases and UDFs. */
-static HB_BOOL leto_TransSafeExpression( LETOAREAP pArea, const char * p )
+static HB_BOOL leto_TransExpressionFields( LETOAREAP pArea, const char * p, HB_U64 * pullFields )
 {
    static const char * const functions[] = {
       "UPPER", "LOWER", "DTOS", "STOD", "LEFT", "RIGHT", "SUBSTR",
@@ -1039,6 +1105,12 @@ static HB_BOOL leto_TransSafeExpression( LETOAREAP pArea, const char * p )
             field = hb_rddFieldExpIndex( ( AREAP ) pArea, name );
             if( ! field )
                return HB_FALSE;
+            if( pullFields )
+            {
+               if( field > 64 )
+                  return HB_FALSE;
+               *pullFields |= ( ( HB_U64 ) 1 << ( field - 1 ) );
+            }
             switch( pArea->area.lpFields[ field - 1 ].uiType )
             {
                case HB_FT_STRING:
@@ -1097,6 +1169,11 @@ static HB_BOOL leto_TransSafeExpression( LETOAREAP pArea, const char * p )
    return HB_TRUE;
 }
 
+static HB_BOOL leto_TransSafeExpression( LETOAREAP pArea, const char * p )
+{
+   return leto_TransExpressionFields( pArea, p, NULL );
+}
+
 static HB_BOOL leto_TransFieldExpression( LETOAREAP pArea, LETOTAGINFO * pTag )
 {
    return pTag->pExtra && ( ( LETOTAGEXTRAINFO * ) pTag->pExtra )->pKeyItem &&
@@ -1137,6 +1214,98 @@ static HB_BOOL leto_TransForVisible( LETOAREAP pArea, LETOTAGINFO * pTag )
    return visible;
 }
 
+/* Merge a bounded set of unique key or FOR changes. Each visible key
+   must be distinct in the overlay and have no other server owner.
+   Swaps and collisions remain guarded. */
+static HB_BOOL leto_TransUniqueMerge( LETOAREAP pArea )
+{
+   enum { LETO_UNIQUE_MERGE_MAX = 64 };
+   LETOTABLE * pTable = pArea->pTable;
+   LETOTAGINFO * pTag = pTable->pTagCurrent;
+   LETOCONNECTION * pConnection = letoGetConnPool( pTable->uiConnection );
+   LETOTAGEXTRAINFO * pExtra;
+   HB_ULONG aRecords[ LETO_UNIQUE_MERGE_MAX ], ulIndex, ulSaved;
+   PHB_ITEM aKeys[ LETO_UNIQUE_MERGE_MAX ];
+   unsigned int uiCount = 0, uiKeys = 0, ui;
+   HB_BOOL fEof, fBof, fFound, fValid = HB_FALSE;
+   HB_U64 ullField, ullForFields = 0;
+
+   if( ! pTag || ! pTag->fUniqueKey || pTag->fCustom || ! pTag->pExtra ||
+       ! pTag->uiFieldTag || pTag->uiFieldTag > 64 ||
+       ( pTag->WhileExpr && *pTag->WhileExpr ) ||
+       pArea->area.dbfi.itmCobExpr || pArea->area.dbfi.abFilterText ||
+       hb_setGetDeleted() || ! pConnection || pConnection->uiTransAppend )
+      return HB_FALSE;
+   pExtra = ( LETOTAGEXTRAINFO * ) pTag->pExtra;
+   if( pExtra->fUniqueChecked && pExtra->ullUniqueEpoch == pConnection->ullTransEpoch &&
+       pExtra->ullUniqueRevision == pConnection->ullTransRevision )
+      return pExtra->fUniqueMerge;
+
+   if( pTag->ForExpr && *pTag->ForExpr &&
+       ! leto_TransExpressionFields( pArea, pTag->ForExpr, &ullForFields ) )
+      return HB_FALSE;
+   ullField = ( ( HB_U64 ) 1 << ( pTag->uiFieldTag - 1 ) );
+   for( ulIndex = 0; ulIndex < pConnection->ulRecsInList; ++ulIndex )
+   {
+      TRANSACTLIST * pEntry = &pConnection->pTransList[ ulIndex ];
+      if( pEntry->hTable == pTable->hTable ||
+          ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) )
+      {
+         if( ! ( pEntry->ullFieldsChanged & ( ullField | ullForFields ) ) )
+            continue;
+         for( ui = 0; ui < uiCount && aRecords[ ui ] != pEntry->ulRecNo; ++ui ) {}
+         if( ui == uiCount )
+         {
+            if( uiCount == LETO_UNIQUE_MERGE_MAX )
+               return HB_FALSE;
+            aRecords[ uiCount++ ] = pEntry->ulRecNo;
+         }
+      }
+   }
+   if( ! uiCount )
+      return HB_FALSE;
+
+   ulSaved = pTable->ulRecNo;
+   fEof = pTable->fEof;
+   fBof = pTable->fBof;
+   fFound = pTable->fFound;
+   fValid = HB_TRUE;
+   for( ui = 0; fValid && ui < uiCount; ++ui )
+   {
+      if( LetoDbGoTo( pTable, aRecords[ ui ] ) != HB_SUCCESS )
+         fValid = HB_FALSE;
+      else if( leto_TransForVisible( pArea, pTag ) )
+      {
+         char szKey[ LETO_MAX_KEY ];
+         PHB_ITEM pKey = hb_itemNew( leto_KeyEval( pArea, pTag ) );
+         HB_USHORT uiLen = leto_KeyToStr( pArea, szKey, pTag->cKeyType, pKey, pTag->uiKeySize );
+         unsigned int uiKey;
+         for( uiKey = 0; uiKey < uiKeys; ++uiKey )
+            if( leto_TransSeekCompare( pArea, pTag, pKey, aKeys[ uiKey ] ) == 0 )
+               break;
+         if( uiKey < uiKeys )
+            fValid = HB_FALSE;
+         else if( LetoDbSeek( pTable, szKey, uiLen, HB_FALSE, HB_FALSE ) != HB_SUCCESS ||
+                  ( pTable->fFound && pTable->ulRecNo != aRecords[ ui ] ) )
+            fValid = HB_FALSE;
+         aKeys[ uiKeys++ ] = pKey;
+      }
+   }
+   for( ui = 0; ui < uiKeys; ++ui )
+      hb_itemRelease( aKeys[ ui ] );
+   if( LetoDbGoTo( pTable, fEof ? 0 : ulSaved ) != HB_SUCCESS )
+      return HB_FALSE;
+   pTable->fEof = fEof;
+   pTable->fBof = fBof;
+   pTable->fFound = fFound;
+   pExtra->ullUniqueEpoch = pConnection->ullTransEpoch;
+   pExtra->ullUniqueRevision = pConnection->ullTransRevision;
+   pExtra->ullUniqueFields = fValid ? ullField | ullForFields : 0;
+   pExtra->fUniqueChecked = HB_TRUE;
+   pExtra->fUniqueMerge = fValid;
+   return fValid;
+}
+
 static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea )
 {
    LETOTABLE * pTable = pArea->pTable;
@@ -1156,7 +1325,7 @@ static HB_BOOL leto_UseTransFieldOrder( LETOAREAP pArea )
           ( pTag->uiFieldTag || ( pArea->area.cdPage == HB_CDP_PAGE() &&
                                   leto_TransFieldExpression( pArea, pTag ) ) ) &&
           leto_TransForSupported( pArea, pTag ) &&
-          ! pTag->WhileExpr && ! pTag->fUniqueKey &&
+          ! pTag->WhileExpr && ( ! pTag->fUniqueKey || leto_TransUniqueMerge( pArea ) ) &&
           ! pTag->fCustom &&
           ( pArea->area.dbfi.fOptimized ? pArea->pTransFilter != NULL :
             ( pArea->area.dbfi.itmCobExpr || ! pArea->area.dbfi.abFilterText ) );
@@ -1331,8 +1500,9 @@ static HB_ERRCODE leto_MoveTransFieldOrder( LETOAREAP pArea, int iDirection, HB_
    for( i = 0; err == HB_SUCCESS && i < pConnection->ulRecsInList; ++i )
    {
       TRANSACTLIST * pEntry = &pConnection->pTransList[ i ];
-      if( pEntry->hTable == pTable->hTable ||
-          ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) )
+      if( leto_TransOrderEntry( pTable, pEntry ) &&
+          ( pEntry->hTable == pTable->hTable ||
+            ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) ) )
       {
          PHB_ITEM pValue;
          err = LetoDbGoTo( pTable, pEntry->ulRecNo );
@@ -1417,8 +1587,9 @@ static HB_ERRCODE leto_SeekTransFieldField( LETOAREAP pArea, PHB_ITEM pKey, HB_B
    {
       TRANSACTLIST * pEntry = &pConnection->pTransList[ i ];
       HB_ULONG ulRec = pEntry->ulRecNo;
-      if( pEntry->hTable == pTable->hTable ||
-          ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) )
+      if( leto_TransOrderEntry( pTable, pEntry ) &&
+          ( pEntry->hTable == pTable->hTable ||
+            ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) ) )
       {
          if( LetoDbGoTo( pTable, ulRec ) != HB_SUCCESS )
          {
@@ -1479,8 +1650,9 @@ static HB_ERRCODE leto_SoftSeekTransFieldField( LETOAREAP pArea, PHB_ITEM pKey )
    for( i = 0; err == HB_SUCCESS && i < pConnection->ulRecsInList; ++i )
    {
       TRANSACTLIST * pEntry = &pConnection->pTransList[ i ];
-      if( pEntry->hTable == pTable->hTable ||
-          ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) )
+      if( leto_TransOrderEntry( pTable, pEntry ) &&
+          ( pEntry->hTable == pTable->hTable ||
+            ( pTable->ullTableIdentity && pEntry->ullTableIdentity == pTable->ullTableIdentity ) ) )
       {
          PHB_ITEM pValue;
          int iCmp;
@@ -6116,6 +6288,13 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
       {
          HB_BOOL fResult;
 
+         if( pConnection->fTransActive && uiIndex != DBOI_ISDESC &&
+             pOrderInfo->itmNewVal && HB_IS_LOGICAL( pOrderInfo->itmNewVal ) )
+         {
+            commonError( pArea, EG_UNSUPPORTED, 1000, 0, NULL, 0, NULL );
+            return HB_FAILURE;
+         }
+
          if( ! pTagInfo )
             fResult = HB_FALSE;
          else if( pOrderInfo->itmNewVal && HB_IS_LOGICAL( pOrderInfo->itmNewVal ) )
@@ -6300,6 +6479,13 @@ static HB_ERRCODE letoOrderInfo( LETOAREAP pArea, HB_USHORT uiIndex, LPDBORDERIN
          pOrderInfo->itmResult = hb_itemPutL( pOrderInfo->itmResult, HB_FALSE );
          if( ! pTagInfo || ! pTagInfo->fCustom )  /* need a custom index to work with */
             return HB_FAILURE;
+         /* Custom key operations are sent immediately and are not part of
+            the transaction buffer or its rollback journal. */
+         if( pConnection->fTransActive )
+         {
+            commonError( pArea, EG_UNSUPPORTED, 1000, 0, NULL, 0, NULL );
+            return HB_FAILURE;
+         }
 
          ulLen = eprintf( pData, "%c;%lu;%d;%s;%lu;", LETOCMD_dboi, pTable->hTable, uiIndex,
                                   pTagInfo->TagName, pTable->ulRecNo );

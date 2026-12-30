@@ -1256,7 +1256,8 @@ HB_FUNC( LETO_VARGETLIST )
 
                   hb_arraySetC( pSubarray, 1, pItem->szName );
                   pVar = leto_var_ret( pItem );
-                  hb_arraySet( pSubarray, 2, pVar );
+                  if( pVar )
+                     hb_arraySet( pSubarray, 2, pVar );
                   hb_arrayAddForward( pArray, pSubarray );
                   if( pVar )
                      hb_itemRelease( pVar );

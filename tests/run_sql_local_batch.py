@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory(prefix="leto-batch-") as temp:
                 if step == "seed":
                     expected = ("a.ntx", "b.ntx") if format_name == "ntx" else (
                         ("a.ntx", "b.cdx") if format_name == "mixed" else ("a.cdx", "b.cdx"))
+                    expected += ("a_id.ntx", "b_id.ntx") if format_name == "ntx" else (
+                        ("a_id.ntx",) if format_name == "mixed" else ())
                     for index in expected:
                         if not (directory / index).is_file():
                             raise RuntimeError("Missing expected index: " + index)

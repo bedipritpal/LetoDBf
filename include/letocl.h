@@ -129,6 +129,11 @@ typedef struct _LETOTAGEXTRAINFO
    PHB_ITEM   pBottomScopeValue;
    HB_USHORT  uiFCount;                /* index fields count */
    HB_USHORT * puiFields;               /* index fields array */
+   HB_U64      ullUniqueEpoch;
+   HB_U64      ullUniqueRevision;
+   HB_U64      ullUniqueFields;
+   HB_BOOL     fUniqueChecked;
+   HB_BOOL     fUniqueMerge;
 
 } LETOTAGEXTRAINFO;
 
@@ -261,6 +266,7 @@ typedef struct
    HB_ULONG          hTable;
    HB_ULONG          ulRecNo;
    HB_U64            ullTableIdentity;
+   HB_U64            ullFieldsChanged;
 } TRANSACTLIST;
 
 typedef struct

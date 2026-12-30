@@ -3,6 +3,115 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-30 00:11 UTC-0300  Itamar Lins
+  * source/client/letocl.c, source/client/letomgmn.c
+    ! Use correctly sized Harbour length variables when decoding replies
+      and handle rejected serialized values.
+  * source/server/letofunc.c, source/server/letovars.c
+    ! Reject invalid UDF arguments before execution and handle failed
+      variable deserialization.
+  + tests/test_serialization_compat.prg
+    ; Verify shared hashes with defaults, variable round trips and directory
+      queries against a disposable server.
+
+2026-12-28 10:13 UTC-0300  Itamar Lins
+  * docs/roadmap-completion.md, docs/internal-test-results.md
+    ; Record roadmap closure boundaries and final Linux and Windows
+      SQL/TLS and local batch validation results.
+
+2026-12-28 10:07 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, docs/local-dbfcdx-transactions.md
+    + Allow declared additional NTX indexes in managed multi-table
+      SQL batches. Register and open them before sealing the journal.
+  * tests/test_sql_local_batch.prg, tests/run_sql_local_batch.py
+    ; Verify indexed writes and recovery for CDX, NTX and mixed batches.
+
+2026-12-28 10:04 UTC-0300  Itamar Lins
+  * tests/test_transaction_alias_identity.prg
+    ; Verify interleaved writes, late and idle aliases, and visibility
+      through different indexes across commit and rollback.
+
+2026-12-28 10:00 UTC-0300  Itamar Lins
+  * include/letocl.h, source/client/leto1.c
+    + Merge up to 64 affected records in unique orders after checking
+      server keys and collisions between pending changes.
+    ! Keep key swaps and conflicting changes guarded.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Cover multiple key moves and document the merge limits.
+
+2026-12-28 09:58 UTC-0300  Itamar Lins
+  * include/letocl.h, source/client/leto1.c
+    + Support single-record membership changes in unique conditional
+      orders. Check indexed key collisions before merging.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Verify entry, exit and collision handling for UNIQUE FOR orders.
+
+2026-12-28 09:54 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+    + Allow a single non-colliding unique key move in a conditional
+      order when all FOR dependencies remain unchanged.
+    ! Keep navigation guarded when a FOR dependency changes.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Verify conditional unique key navigation and document its limits.
+
+2026-12-28 09:32 UTC-0300  Itamar Lins
+  * include/letocl.h, source/client/letocl.c, source/client/leto1.c
+    + Track changed fields in buffered transactions. Allow navigation
+      through unique field orders when the key is unchanged, no appends
+      are pending and no filters or conditional expressions apply.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Verify non-key updates and rejection after a key change. Document
+      the remaining limits.
+
+2026-12-28 09:27 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+    + Allow navigation through existing custom index keys during buffered
+      updates when no conditional expression, filter or deleted-record
+      filtering applies. Keep unique orders guarded.
+    ! Reject changes to CUSTOM and UNIQUE flags during transactions.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Verify manual key navigation and document the remaining limits.
+
+2026-12-28 09:21 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+    ! Reject custom index key additions and deletions during transactions
+      because these operations bypass the buffered rollback path.
+  * tests/test_transaction_appends.prg, docs/transaction-recovery-design.md
+    ; Verify and document the restriction. Unique and custom order
+      navigation with pending updates remains guarded.
+
+2026-12-28 09:16 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Evaluate table-local WHERE predicates before subsequent INNER JOIN
+      sources. Preserve cross-table predicates and outer join semantics.
+  * docs/sql-query-optimization.md, tests/test_sql_filter_pushdown.prg
+    ; Document predicate pushdown and verify reduced record visits on Linux.
+
+2026-12-28 09:13 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Support editable RIGHT and FULL JOIN cursors using the existing
+      transactional update path. Protect missing records and join keys.
+    + Add thread-owned local SQL transactions across calls with explicit
+      begin, commit and rollback. Mark failed statements rollback-only.
+    ; Reuse the managed transaction path for local SQL batches and allow
+      queries to read enlisted changes.
+  * docs/left-join-cursors.md, docs/local-dbfcdx-transactions.md,
+    tests/test_sql_outer_cursor.prg, tests/test_sql_local_session.prg
+    ; Document the APIs and verify outer cursor edits, local commits and
+      rollback on Linux. Existing CDX, NTX and mixed batch tests passed.
+  * AGENTS.md
+    ; Record descriptive Harbour variable naming conventions.
+
+2026-12-28 09:03 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/leto_sqlcursor.prg
+    + Support editable local DBFCDX JOIN cursors with explicit managed
+      sources. Commit staged changes through the local recovery journal
+      after locking all tables and validating record images and structures.
+    ; Keep missing outer records and join keys protected.
+  * docs/left-join-cursors.md, tests/test_sql_local_left_edit.prg
+    ; Document managed local sources and verify indexed updates and
+      concurrent-change detection using synthetic data on Linux.
+
 2026-12-28 14:19 UTC  Pritpal Bedi
   * source/server/leto_2.c, source/server/letoauths.c
     * letodbf.log: a connection which joins the login of its program is

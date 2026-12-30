@@ -3526,7 +3526,7 @@ static HB_BOOL leto_SearchTransList( LETOCONNECTION * pConnection, LETOTABLE * p
    return HB_FALSE;
 }
 
-static void leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable )
+static TRANSACTLIST * leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable )
 {
    HB_ULONG i;
    /* Keep each writing handle, even when another alias touched this row.
@@ -3534,7 +3534,7 @@ static void leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable 
    for( i = 0; i < pConnection->ulRecsInList; ++i )
       if( pConnection->pTransList[ i ].hTable == pTable->hTable &&
           pConnection->pTransList[ i ].ulRecNo == pTable->ulRecNo )
-         return;
+         return &pConnection->pTransList[ i ];
    {
       if( ! pConnection->pTransList )
       {
@@ -3555,6 +3555,7 @@ static void leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable 
       pConnection->pTransList[ pConnection->ulRecsInList ].hTable = pTable->hTable;
       pConnection->pTransList[ pConnection->ulRecsInList ].ulRecNo = pTable->ulRecNo;
       pConnection->pTransList[ pConnection->ulRecsInList ].ullTableIdentity = pTable->ullTableIdentity;
+      pConnection->pTransList[ pConnection->ulRecsInList ].ullFieldsChanged = 0;
       pConnection->ulRecsInList++;
 
       pConnection->pRecsNotList.ulRecNo = pConnection->pRecsNotList.hTable = 0;
@@ -3562,6 +3563,7 @@ static void leto_AddTransList( LETOCONNECTION * pConnection, LETOTABLE * pTable 
       pTable->ullOverlayEpoch = pConnection->ullTransEpoch;
       pTable->ullOverlayRevision = 0;
    }
+   return &pConnection->pTransList[ pConnection->ulRecsInList - 1 ];
 }
 
 static void leto_AddTransAppend( LETOCONNECTION * pConnection, LETOTABLE * pTable )
@@ -8134,6 +8136,7 @@ HB_ERRCODE LetoDbPutRecord( LETOTABLE * pTable )
    HB_USHORT     ui, uiUpd = 0;
    char *        szData, * pData, * ptr;
    HB_ULONG      ulLen;
+   HB_U64        ullFieldsChanged = 0;
    int           iRet = 0;
    char          cUnlockFlag;
 
@@ -8311,6 +8314,12 @@ HB_ERRCODE LetoDbPutRecord( LETOTABLE * pTable )
       }
    }
    ulLen = pData - szData - 4;
+   if( pConnection->fTransActive && ! fAppend )
+   {
+      for( ui = 0; ui < pTable->uiFieldExtent && ui < 64; ++ui )
+         if( pTable->pFieldUpd[ ui ] || ( pTable->uiUpdated & LETO_FLAG_UPD_ALL ) )
+            ullFieldsChanged |= ( ( HB_U64 ) 1 << ui );
+   }
    leto_SetUpdated( pTable, LETO_FLAG_UPD_NONE );
 
    if( pConnection->fTransActive )
@@ -8318,7 +8327,9 @@ HB_ERRCODE LetoDbPutRecord( LETOTABLE * pTable )
       pData = leto_AddLen( szData + 4, &ulLen, HB_TRUE );  /* before */
       leto_AddTransBuffer( pConnection, pData, ulLen );
       if( ! fAppend && pTable->ulRecNo )
-         leto_AddTransList( pConnection, pTable );
+      {
+         leto_AddTransList( pConnection, pTable )->ullFieldsChanged |= ullFieldsChanged;
+      }
       else
          leto_AddTransAppend( pConnection, pTable );
    }
@@ -10578,13 +10589,20 @@ HB_BOOL LetoUdf( LETOCONNECTION * pConnection, LETOTABLE * pTable, HB_BOOL fInTh
 
                if( ulLen )
                {
-                  pResult = hb_itemDeserialize( &ptrTmp, ( HB_SIZE * ) &ulLen );
+                  HB_SIZE nSize = ( HB_SIZE ) ulLen;
+                  pResult = hb_itemDeserialize( &ptrTmp, &nSize );
                   hb_itemSetNil( *pItem );
-                  if( ! HB_IS_NIL( pResult ) )
+                  if( ! pResult )
+                  {
+                     fSuccess = HB_FALSE;
+                     pConnection->iError = 1021;
+                  }
+                  else if( ! HB_IS_NIL( pResult ) )
                      hb_itemCloneTo( *pItem , pResult );
                   else
                      hb_itemPutL( *pItem, HB_TRUE );
-                  hb_itemRelease( pResult );
+                  if( pResult )
+                     hb_itemRelease( pResult );
                }
                else
                   hb_itemSetNil( *pItem );

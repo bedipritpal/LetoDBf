@@ -1155,8 +1155,15 @@ static void LETO_DIRECTORY_impl( void )  /* ( cPathSpec, cnAttributes ) */
          ptr = leto_DecryptText( pConnection, &ulLen, pConnection->szBuffer + 3 );
          if( ulLen )
          {
-            hb_itemReturnRelease( hb_itemDeserialize( &ptr, ( HB_SIZE * ) &ulLen ) );
-            return;
+            HB_SIZE nSize = ( HB_SIZE ) ulLen;
+            PHB_ITEM pArray = hb_itemDeserialize( &ptr, &nSize );
+            if( pArray && HB_IS_ARRAY( pArray ) )
+            {
+               hb_itemReturnRelease( pArray );
+               return;
+            }
+            if( pArray )
+               hb_itemRelease( pArray );
          }
       }
    }
@@ -3389,9 +3396,13 @@ static void LETO_VARGETLIST_impl( void )
                         HB_SIZE      nSize = ( HB_SIZE ) ulValLength;
                         PHB_ITEM     pArr = hb_itemDeserialize( &ptrTmp, &nSize );
 
-                        hb_itemMove( hb_arrayGetItemPtr( aVar, 2 ), pArr );
                         if( pArr )
+                        {
+                           hb_itemMove( hb_arrayGetItemPtr( aVar, 2 ), pArr );
                            hb_itemRelease( pArr );
+                        }
+                        else
+                           hb_itemClear( hb_arrayGetItemPtr( aVar, 2 ) );
                      }
                      else
                         hb_itemPutC( hb_arrayGetItemPtr( aVar, 2 ), "{ ... }" );
