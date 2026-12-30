@@ -233,6 +233,9 @@ typedef struct _LETOTABLE
    unsigned int      uiRecInBuf;
    signed char       BufDirection;
    HB_BOOL           fBufDeleted;       /* SET DELETED the skip buffer was read with */
+   HB_COUNTER        nBufChanges;       /* leto_TableChanges() before the skip buffer was read */
+   HB_USHORT         uiChange;          /* index of its change counter, see leto_TableChanged() */
+   HB_BOOL           fWritten;          /* data sent since the last unlock */
    unsigned long     lLastUpdate;       /* from dbf header: last update */
    int               iBufRefreshTime;   /* cache refresh time in 1/1000 sec */
    HB_BOOL           fTemporary;        /* temporary file */

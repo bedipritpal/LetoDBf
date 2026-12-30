@@ -2655,12 +2655,70 @@ static void leto_ChangeBegin( LETOCONNECTION * pConnection, char cCommand )
    }
 }
 
-static void leto_ChangeEnd( LETOCONNECTION * pConnection )
+/* Records read ahead for SKIP and GOTO must not hide what this program has written
+   to the same table through another alias, also in another thread. So each write
+   counts for its table, and a skip buffer is used only if nothing was counted since.
+   A counter belongs to the plain file name: two tables may share one, then a buffer is
+   read once more than needed. The last one is for requests that can write any table. */
+#define LETO_CHANGE_SLOTS  256
+static HB_COUNTER s_nTableChanges[ LETO_CHANGE_SLOTS + 1 ];
+
+static HB_USHORT leto_TableChangeSlot( const char * szFile )
+{
+   const char * ptr;
+   HB_UINT      uiHash = 5381;
+
+   for( ptr = szFile; *ptr; ptr++ )
+   {
+      if( *ptr == '/' || *ptr == '\\' || *ptr == ':' )
+         szFile = ptr + 1;
+   }
+   for( ptr = szFile; *ptr && ( *ptr != '.' || ptr == szFile ); ptr++ )
+      uiHash = uiHash * 33 + ( HB_UINT ) HB_TOLOWER( ( HB_UCHAR ) *ptr );
+
+   return ( HB_USHORT ) ( uiHash % LETO_CHANGE_SLOTS );
+}
+
+static HB_COUNTER leto_TableChanges( LETOTABLE * pTable )
+{
+   return HB_ATOM_GET( &s_nTableChanges[ pTable->uiChange ] ) +
+          HB_ATOM_GET( &s_nTableChanges[ LETO_CHANGE_SLOTS ] );
+}
+
+/* the own skip buffer is kept up to date by the caller */
+static void leto_TableChanged( LETOTABLE * pTable )
+{
+   HB_ATOM_INC( &s_nTableChanges[ pTable->uiChange ] );
+   pTable->nBufChanges++;
+}
+
+/* A write may be sent without waiting for the server. Another thread can have read ahead
+   before the server had it: such a buffer ends with the unlock. */
+static void leto_TableReleased( LETOTABLE * pTable )
+{
+   if( pTable->fWritten )
+   {
+      pTable->fWritten = HB_FALSE;
+      leto_TableChanged( pTable );
+   }
+}
+
+static void leto_ChangeEnd( LETOCONNECTION * pConnection, char cCommand )
 {
    if( pConnection->fWriter )
    {
       HB_ATOM_INC( &s_nChanges );
       pConnection->nChangesOwn++;
+   }
+   switch( cCommand )
+   {
+      case LETOCMD_dbeval:
+      case LETOCMD_sql:
+      case LETOCMD_ta:
+      case LETOCMD_trans:
+      case LETOCMD_udf_dbf:
+      case LETOCMD_udf_fun:
+         HB_ATOM_INC( &s_nTableChanges[ LETO_CHANGE_SLOTS ] );
    }
 }
 
@@ -2681,6 +2739,7 @@ static HB_BOOL leto_AheadFresh( LETOCONNECTION * pConnection, HB_U64 llTime, int
 long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsigned long ulLen )
 {
    long    lRecv;
+   char    cCommand = *szData;  /* the answer may overwrite it */
 #ifndef LETO_NO_THREAD
    int     iDelayed;
 #endif
@@ -2757,7 +2816,7 @@ long leto_DataSendRecv( LETOCONNECTION * pConnection, const char * szData, unsig
    else
       leto_clientlog( NULL, 0, "leto_DataSendRecv() write error %ld", lRecv );
 #endif
-   leto_ChangeEnd( pConnection );
+   leto_ChangeEnd( pConnection, cCommand );
 #ifndef LETO_NO_THREAD
    if( iDelayed && ! pConnection->iError )  /* the reply is read, else the next request would get it */
    {
@@ -2797,7 +2856,7 @@ unsigned long leto_SendRecv2( LETOCONNECTION * pConnection, const char * szData,
          ulRet = leto_DeferSend( pConnection, szData, ulLen );
       else
          ulRet = leto_Send( pConnection, szData, ulLen );
-      leto_ChangeEnd( pConnection );
+      leto_ChangeEnd( pConnection, *szData );
 
 #ifndef LETO_NO_THREAD
       /* also check for deleayed error */
@@ -3428,6 +3487,12 @@ static _HB_INLINE_ HB_BOOL leto_HotBuffer( LETOTABLE * pTable )
 #endif
 }
 
+/* may the skip buffer be used: hot, and nothing written to the table by this program since */
+static _HB_INLINE_ HB_BOOL leto_SkipBufValid( LETOTABLE * pTable )
+{
+   return pTable->ptrBuf && pTable->nBufChanges == leto_TableChanges( pTable ) && leto_HotBuffer( pTable );
+}
+
 static _HB_INLINE_ HB_BOOL leto_OutBuffer( LETOBUFFER * pLetoBuf, char * ptr )
 {
    return ( ( unsigned long ) ( ptr - ( char * ) pLetoBuf->pBuffer ) ) >= pLetoBuf->ulBufDataLen - 1;
@@ -3476,7 +3541,7 @@ static unsigned char * leto_replSkipBuf( LETOTABLE * pTable, unsigned long ulRec
 {
    unsigned char * pPos = NULL;
 
-   if( ulRecNo && pTable->ptrBuf && leto_HotBuffer( pTable ) )
+   if( ulRecNo && leto_SkipBufValid( pTable ) )
    {
       HB_UCHAR * ptrBuf = pTable->Buffer.pBuffer;
       HB_ULONG   ulRecLen;
@@ -6264,6 +6329,7 @@ LETOTABLE * LetoDbCreateTable( LETOCONNECTION * pConnection, const char * szFile
    pTable->fShared = pTable->fReadonly = pTable->fEncrypted = HB_FALSE;
    pTable->fTemporary = fTemporary;
    pTable->fMemIO = strstr( szFile, "mem:" ) != NULL;
+   pTable->uiChange = leto_TableChangeSlot( szFile );
 
    pTable->pLocksPos = NULL;
    pTable->ulLocksMax = pTable->ulLocksAlloc = 0;
@@ -7026,6 +7092,7 @@ LETOTABLE * LetoDbOpenTable( LETOCONNECTION * pConnection, const char * szFile, 
    strcpy( pTable->szAlias, szNewAlias );
 
    pTable->fMemIO = fMemIO;
+   pTable->uiChange = leto_TableChangeSlot( szFile );
    pTable->fShared = fShared;
    pTable->fReadonly = fReadOnly;
    pTable->fEncrypted = HB_FALSE;
@@ -7418,6 +7485,8 @@ HB_ERRCODE LetoDbPutMemo( LETOTABLE * pTable, unsigned int uiIndex, const char *
          hb_xfree( szData );
          return 1;
       }
+      leto_TableChanged( pTable );
+      pTable->fWritten = HB_TRUE;
    }
    hb_xfree( szData );
    return 0;
@@ -7678,7 +7747,7 @@ static HB_BOOL leto_GoToBuffer( LETOCONNECTION * pConnection, LETOTABLE * pTable
    HB_BOOL fFound = HB_FALSE;
 
    /* check hotbuffer also for same ulRecno */
-   if( ulRecNo && ulRecNo <= pTable->ulRecCount && pTable->ptrBuf && leto_HotBuffer( pTable ) )
+   if( ulRecNo && ulRecNo <= pTable->ulRecCount && leto_SkipBufValid( pTable ) )
    {
       HB_UCHAR * ptrBuf = pTable->Buffer.pBuffer;
       HB_ULONG   ulRecLen;
@@ -7687,6 +7756,9 @@ static HB_BOOL leto_GoToBuffer( LETOCONNECTION * pConnection, LETOTABLE * pTable
       {
          if( HB_GET_LE_UINT32( ptrBuf + 4 ) == ulRecNo )  /* fix: + 4 */
          {
+            /* the blank record of Eof() has the number that the next appended record gets */
+            if( ptrBuf[ 3 ] & LETO_FLG_EOF )
+               break;
             if( ptrBuf != pTable->ptrBuf )  /* not re-read active record */
             {
                pTable->ptrBuf = ptrBuf;
@@ -7934,6 +8006,7 @@ HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
    const char *     ptr;
    char             sData[ 42 ];
    const HB_BOOL    fBof = pTable->fBof, fEof = pTable->fEof;
+   HB_COUNTER       nChanges;
 
    if( pTable->uiUpdated )
       LetoDbPutRecord( pTable );
@@ -7943,7 +8016,7 @@ HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
    if( lToSkip && pTable->ptrBuf && pTable->fBufDeleted != hb_setGetDeleted() )
       pTable->ptrBuf = NULL;
 
-   if( pTable->ptrBuf && leto_HotBuffer( pTable ) )
+   if( leto_SkipBufValid( pTable ) )
    {
       if( ! lToSkip )
          return 0;
@@ -8000,9 +8073,12 @@ HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
    }
 
    /* if( lToSkip == 0 || pTable->iBufRefreshTime < 0 ) will fetch only one record */
+   /* At Eof() of an order record number 0 keeps the server there: the number after the last
+      record may be a real record meanwhile, appended by another alias or program. */
    ulDataLen = eprintf( sData, "%c;%lu;%ld;%lu;%c;%c;", LETOCMD_skip, pTable->hTable, lToSkip,
-                        pTable->ulRecNo, ( char ) ( ( hb_setGetDeleted() ) ? 0x41 : 0x40 ),
+                        lToSkip && fEof && pTable->pTagCurrent ? 0UL : pTable->ulRecNo, ( char ) ( ( hb_setGetDeleted() ) ? 0x41 : 0x40 ),
                         pTable->iBufRefreshTime >= 0 ? 'T' : 'F'  );
+   nChanges = leto_TableChanges( pTable );
    ulDataLen = leto_SendRecv( pConnection, sData, ulDataLen, 1020 );
    if( ! ulDataLen-- )  /* first char is '+' */
       return 1;
@@ -8012,6 +8088,7 @@ HB_ERRCODE LetoDbSkip( LETOTABLE * pTable, long lToSkip )
    if( lToSkip )
    {
       leto_setSkipBuf( pTable, ptr, ulDataLen );
+      pTable->nBufChanges = nChanges;
       pTable->BufDirection = ( lToSkip > 0 ? 1 : -1 );
       pTable->fBufDeleted = hb_setGetDeleted();
       pTable->uiRecInBuf = 0;
@@ -8447,6 +8524,8 @@ HB_ERRCODE LetoDbPutRecord( LETOTABLE * pTable )
          iOk = leto_SendRecv( pConnection, szData + 4, ulLen, 0 );
       else
          iOk = leto_SendRecv2( pConnection, szData + 4, ulLen, 1021 );
+      leto_TableChanged( pTable );
+      pTable->fWritten = HB_TRUE;
 
       ptr = pConnection->szBuffer;
       if( ! iOk )
@@ -9459,6 +9538,7 @@ HB_ERRCODE LetoDbRecUnLock( LETOTABLE * pTable, unsigned long ulRecNo )
    else if( ! leto_SendRecv2( pConnection, szData, ulLen, 1038 ) )
       return 1;
 
+   leto_TableReleased( pTable );
    if( ulRecNo == pTable->ulRecNo )
       pTable->fRecLocked = HB_FALSE;
    if( pTable->pLocksPos )
@@ -9540,6 +9620,7 @@ HB_ERRCODE LetoDbFileUnLock( LETOTABLE * pTable )
    else if( ! leto_SendRecv2( pConnection, szData, ulLen, 1038 ) )
       return 1;
 
+   leto_TableReleased( pTable );
    pTable->fFLocked = pTable->fRecLocked = HB_FALSE;
    pTable->ulLocksMax = 0;  /* maybe better in letoUnLock() */
 
@@ -9563,6 +9644,7 @@ HB_ERRCODE LetoDbPack( LETOTABLE * pTable )
    ulLen = eprintf( szData, "%c;%lu;", LETOCMD_pack, pTable->hTable );
    if( ! leto_SendRecv( pConnection, szData, ulLen, 1021 ) )
       return 1; /* 2; */
+   leto_TableChanged( pTable );
    pTable->ptrBuf = NULL;
 
    return 0;
@@ -9585,6 +9667,7 @@ HB_ERRCODE LetoDbZap( LETOTABLE * pTable )
    ulLen = eprintf( szData, "%c;%lu;", LETOCMD_zap, pTable->hTable );
    if( ! leto_SendRecv( pConnection, szData, ulLen, 1021 ) )
       return 1;  /* 2; */
+   leto_TableChanged( pTable );
    pTable->ptrBuf = NULL;
 
    return 0;

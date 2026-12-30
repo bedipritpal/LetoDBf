@@ -2119,21 +2119,28 @@ local filesystem users. Restrict write access to DataPath accordingly.
 
 Linux systemd deployments: temporary files and indexes
 -------------------------------------------------------
-Landlock confines connection threads to DataPath. Temporary files created
-in the OS default directory (usually /tmp) can therefore fail with
-LETO/1006, DOS error 5 (for example /tmp/??????.cdx). Set TMPDIR for the
-server process to an existing private directory inside DataPath.
+Landlock confines connection threads to DataPath, so temporary files ( INDEX ON
+of a big table, temporary indexes ) can not be created in the OS default
+directory (usually /tmp). The server takes care of it: if TMPDIR, or /tmp
+without TMPDIR, is outside of DataPath, it creates the private directory
+.letodb-tmp in DataPath at start and uses that. With Debug > 0 letodbf.log shows
+"temporary files in ...". Harbour deletes these files after use; after a crash
+of the server one may stay there, and can be deleted while no server runs.
 
-For example, if DataPath is /srv/letodb/data, create the directory as the
-service user (or assign ownership to that user):
+If the server can not create that directory, letodbf.log has a WARNING, and
+these functions fail with LETO/1006, DOS error 5 (for example /tmp/??????.cdx),
+or end the connection. To use another place, set TMPDIR for the server process
+to an existing private directory inside DataPath. For example, if DataPath is
+/srv/letodb/data, create the directory as the service user (or assign ownership
+to that user):
 
-    mkdir -p /srv/letodb/data/.letodb-tmp
-    chmod 700 /srv/letodb/data/.letodb-tmp
+    mkdir -p /srv/letodb/data/mytemp
+    chmod 700 /srv/letodb/data/mytemp
 
 Add a systemd service drop-in with the actual absolute DataPath:
 
     [Service]
-    Environment=TMPDIR=/srv/letodb/data/.letodb-tmp
+    Environment=TMPDIR=/srv/letodb/data/mytemp
 
 For a user service, use `systemctl --user edit letodb.service`, then
 `systemctl --user daemon-reload` and `systemctl --user restart letodb.service`.
@@ -3094,8 +3101,7 @@ does not require disabling Landlock.
      can open such a table only once per connection.
    # You cannot use *in your UDF* in mode No_Save_WA=0 !! [ the very only exception ] ALIAS names
     "Exxxxx", where "xxxxx" is a numeric value, aka: "E123" :-)
-   # Using temporary index orders [ created in the server temporary path ] requires
-     the TMPDIR configuration described in 7.6 when Linux Landlock is active.
+   # Temporary index orders are created in the server temporary path, for Linux see 7.6.
      Temporary index orders are only possible in
      mode: NO_Save_Wa = 1.
    # maximum numeric value for a field: "N", 20, 0 is: +/- 9223372036854775807
