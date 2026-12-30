@@ -614,6 +614,7 @@ extern HB_BOOL leto_ConfinedThread( void );
 static __thread int s_iConfinedThread = 0;
 static __thread HB_FHANDLE s_hConfinedLog = FS_ERROR;
 static __thread HB_FHANDLE s_hConfinedUserLog = FS_ERROR;
+static char s_szTempDir[ HB_PATH_MAX ] = "";  /* made by the server for its temporary files, else empty */
 #endif
 
 #if defined( HB_OS_WIN )
@@ -1835,6 +1836,62 @@ HB_BOOL leto_ConfinedThread( void )
 #endif
 }
 
+/* Harbour creates its temporary files ( swap file of INDEX ON for a big table,
+ * temporary indexes ) in TMPDIR, else in /tmp. The confined threads can not
+ * write there. If that place is outside of DataPath, use the private directory
+ * ".letodb-tmp" in DataPath. Called once, before the first thread starts.
+ */
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+static HB_BOOL leto_TempDirUsable( const char * szDir )
+{
+   struct stat st;
+
+   return lstat( szDir, &st ) == 0 && S_ISDIR( st.st_mode ) && access( szDir, R_OK | W_OK | X_OK ) == 0;
+}
+
+static void leto_TempDirInit( void )
+{
+   char    szTemp[ HB_PATH_MAX ];
+   char *  szRoot, * szReal;
+   HB_SIZE nRoot;
+   HB_BOOL fInside = HB_FALSE;
+
+   if( ! s_pDataPath || ! *s_pDataPath )
+      return;
+
+   hb_fsTempDir( szTemp );
+   szRoot = realpath( s_pDataPath, NULL );
+   szReal = realpath( szTemp, NULL );
+   if( szRoot && szReal )
+   {
+      nRoot = strlen( szRoot );
+      fInside = strncmp( szReal, szRoot, nRoot ) == 0 &&
+                ( szRoot[ nRoot - 1 ] == '/' || szReal[ nRoot ] == '/' || ! szReal[ nRoot ] );
+   }
+   free( szRoot );
+   free( szReal );
+   if( fInside )
+      return;
+
+   nRoot = strlen( s_pDataPath );
+   if( nRoot + 14 < sizeof( s_szTempDir ) )
+   {
+      hb_snprintf( s_szTempDir, sizeof( s_szTempDir ), "%s%s.letodb-tmp", s_pDataPath,
+                   s_pDataPath[ nRoot - 1 ] == '/' ? "" : "/" );
+      if( ( mkdir( s_szTempDir, 0700 ) == 0 || errno == EEXIST ) && leto_TempDirUsable( s_szTempDir ) &&
+          setenv( "TMPDIR", s_szTempDir, 1 ) == 0 )
+      {
+         if( s_iDebugMode > 0 )
+            leto_writelog( NULL, -1, "INFO: temporary files in %s", s_szTempDir );
+         return;
+      }
+      leto_writelog( NULL, -1, "WARNING: no access to %s, INDEX ON of big tables and temporary indexes will fail, see TMPDIR in Readme.txt",
+                     s_szTempDir );
+   }
+   s_szTempDir[ 0 ] = '\0';
+}
+#endif
+
 HB_BOOL leto_ConfineConnection( int iUserStru )
 {
 #if defined( __linux__ )
@@ -1847,6 +1904,9 @@ HB_BOOL leto_ConfineConnection( int iUserStru )
    abi = ( int ) syscall( SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION );
    if( abi < 3 || ! s_pDataPath || ! *s_pDataPath )
       return HB_FALSE;  /* fail closed: ABI 3 includes truncate protection */
+
+   if( *s_szTempDir )
+      ( void ) mkdir( s_szTempDir, 0700 );  /* only if someone has removed it meanwhile */
 
    access = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
             LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
@@ -2614,6 +2674,10 @@ HB_FUNC( LETO_SETAPPOPTIONS )  /* during server startup */
       s_bBottomPrefetch = hb_parl( 33 );
    if( HB_ISLOG( 34 ) )
       s_bExistsUse = hb_parl( 34 );
+
+#if defined( __linux__ ) && defined( SYS_landlock_create_ruleset ) && defined( LANDLOCK_ACCESS_FS_TRUNCATE )
+   leto_TempDirInit();
+#endif
 }
 
 /* leto_udf() */

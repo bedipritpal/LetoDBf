@@ -373,6 +373,15 @@ static void leto_errResetCdxLocks( void )
          pIdx->lockWrite = pIdx->lockRead = 0;
          pIdx->WrLck = pIdx->RdLck = HB_FALSE;
       }
+      /* stopped while it made an index: the record buffer of the area points into the read
+       * buffer of the sort. Closing the area would free it there, and that ends the server */
+      if( ( ( CDXAREAP ) pArea )->pSort && ( ( CDXAREAP ) pArea )->pSort->pRecBuff )
+      {
+         DBFAREAP pDbf = &( ( CDXAREAP ) pArea )->dbfarea;
+
+         pDbf->pRecord = ( HB_BYTE * ) hb_xgrabz( ( HB_SIZE ) pDbf->uiRecordLen + 1 );
+         pDbf->fRecordChanged = HB_FALSE;
+      }
    }
    hb_rddSelectWorkAreaNumber( iSave );
 }
@@ -403,6 +412,7 @@ void leto_errInternal( HB_ULONG ulIntCode, const char * szText, const char * szP
    HB_USHORT  uiLine;
 
    leto_writelog( NULL, 0, "!!!!! leto_errInternal -> letodbf_crash.log !!!!!" );
+   leto_writelog( NULL, -1, "ERROR internal error %lu: %s %s %s", ulIntCode, szText ? szText : "", szPar1, szPar2 );
 
    pUStru = leto_FindUserStru( HB_THREAD_SELF() );
    strcpy( sFileDef, leto_sDirBase() );
