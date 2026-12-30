@@ -180,7 +180,7 @@ Substitua o caminho de inclusão conforme a instalação.
 
 ```bash
 cc -DLETO_TLS=1 -DUSE_LZ4=1 -Iinclude -I/caminho/harbour/include \
-  source/common/letotls.c tests/test_tls_resumption.c -lssl -lcrypto -o /tmp/test-tickets
+  source/common/letotls.c source/common/letoline.c tests/test_tls_resumption.c -lssl -lcrypto -o /tmp/test-tickets
 python3 tests/run_tls_resumption.py /tmp/test-tickets --server /caminho/letodb --bench
 ```
 

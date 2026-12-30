@@ -31,6 +31,7 @@ Contents
    4.4 Samba file service
    4.5 Security
    4.6 Login by auth://
+   4.7 tcp, auth:// and tls:// together
 5. How to work with the letodb server
    5.1 Connecting to the server from client programs
    5.2 Filters and Relations
@@ -849,7 +850,7 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
    Instead of a password for LETO_CONNECT(), or a TLS certificate, the application can bring its own
    rule who may log in. It is off by default, and switched on with 'Auth_Module' in letodb.ini, where
-   all settings are described.
+   all settings are described. Plain connections stay possible beside it, see 4.7.
 
    How it works:
    a) The client opens a connection which is encrypted from its first byte ( TLS 1.3 ). The server
@@ -896,6 +897,42 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
 
    The application needs OpenSSL 1.1.1 or newer linked to it, but only if it calls LETOF_BeginMutual().
    Link 'ssl' and 'crypto' after the LetoDBf library, for Windows also 'crypt32' and 'ws2_32'.
+
+
+      4.7 tcp, auth:// and tls:// together
+
+   One server accepts all three at the same port and at the same time, the program chooses:
+      LETO_CONNECT( "tcp://host:port/" )     plain, as always. Also "//host:port/" and "host:port"
+      LETOF_BeginMutual( "auth://..." )      see 4.6
+      LETO_CONNECT( "tls://host:port/" )     TLS 1.3 with a certificate, user and password as with tcp
+   In letodb.ini Tcp, Auth and Tls = 1 or 0 decide what is accepted. Without them tcp always is, auth://
+   with 'Auth_Module', and tls:// with 'Tls_Cert' and 'Tls_Key'. All is described there.
+   As long as tcp is accepted, a program can go around the module of auth://. Use Pass_for_Login,
+   a firewall, or Tcp = 0 where that matters.
+
+   In the application:
+   - Threads, and tables with "//host:port/" in their name, use the kind of connection which the program
+     already has to this server. Write the address always the same way: "localhost" and "127.0.0.1" are
+     two servers for the client, and the second one is then connected plain.
+   - A thread has one connection to a server. To ask in it for another kind than it has gives -1, and
+     LETO_CONNECT_ERR() is LETO_ERR_LINE ( 12 ). Call LETO_DISCONNECT() first.
+   - Nothing changes to plain by itself: if tls:// is refused, or the certificate is not trusted, or has
+     another name, LETO_CONNECT() gives -1 and LETO_CONNECT_ERR() is LETO_ERR_TLS ( 11 ).
+   - LETOF_Line() ==> "tcp", "auth" or "tls", the kind of the current connection, "" without one.
+   - LETOF_TlsCA( [ cFile ] ) ==> lDone. Must be called before the first tls://. <cFile> ( PEM ) has the
+     certificates to trust, without it those of the system are used ( Linux only ). Only a program which calls it, or
+     LETOF_BeginMutual(), needs OpenSSL, for tls:// it is 3.5 or newer.
+
+   Client and server must be replaced together for auth:// and tls://, older ones do not understand each
+   other there. A plain client can be older or newer than the server.
+
+   Building it: with __TLS=yes alone, as is the default in the .hbp files, TLS is used for all connections
+   and a server takes no plain ones without Tcp = 1. With also __TLS_OPTIONAL=yes ( client and server ) it
+   works as described here. A server without TLS has tcp and auth://. LETO_TLS_ANYGCC allows a MinGW GCC
+   older than 14.
+
+   A server with TLS keeps the users in a new format in 'Pass_File' after the first change there; the old
+   file stays beside it with the extension ".pre-scram". Older servers can not read the new one.
 
 
 
@@ -1454,6 +1491,7 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
  <cAddress> can be given as raw IP-address "127.0.0.1" or "//127.0.0.1/".
  If the port is omitted ( aka: "//127.0.0.1:2812/" ), the default port number: 2812 is choosen.
  Alternatively DNS names can be used instead of an IP number, example: 'localhost'.
+ "tcp://IP:port/" and "tls://IP:port/" tell how to connect, see: 4.7 tcp, auth:// and tls:// together
  <nTimeOut> defines, how log for an answer from server application will wait, in 0.001 seconds.
  This timeout value is valid for each request to the server, not only for the initial connect.
  Default is 120000 aka 2 minutes. '-1' means infinite wait. After that timespan, application will

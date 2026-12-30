@@ -3,6 +3,38 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-30 10:59 UTC  Pritpal Bedi
+  * source/server/leto_2.c, source/server/server.prg, include/srvleto.h
+    + Plain connections, auth:// and tls:// at the same time and at the same
+      port. Tcp, Auth and Tls = 1 or 0 in letodb.ini tell which are accepted.
+    * Without them tcp stays open beside Auth_Module. Until now a server with
+      Auth_Module refused plain connections.
+    + Tls_Cert and Tls_Key in letodb.ini, as LETO_TLS_CERT and LETO_TLS_KEY.
+    * The server greets at once, and looks at the first bytes of the client to
+      see what it is. This costs a plain client neither a request nor time.
+      Clients with auth:// or TLS and the server must be replaced together.
+  + include/letoline.h, source/common/letoline.c
+    + What both sides need for it, without OpenSSL
+  * source/client/letocl.c, include/letocl.h, include/rddleto.ch
+    + LETO_CONNECT( "tcp://..." ) and ( "tls://..." ). Threads and tables use
+      the kind of connection the program has. LETO_ERR_TLS, LETO_ERR_LINE
+    ! LETO_CONNECT_ERR() in a thread without connection was 0 after a failed
+      LETO_CONNECT(), if the program had a connection
+  + source/client/letotlsc.c
+    + LETOF_TlsCA( [ cFile ] ), the certificates to trust
+  * source/client/letomgmn.c
+    + LETOF_Line(), the kind of the current connection
+  * source/common/letotls.c, include/letotls.h
+    ! Linux: the handshake failed with more than 1024 open handles
+    + LETO_TLS_ANYGCC for a MinGW GCC older than 14
+  * *.hbp
+    + __TLS_OPTIONAL=yes: TLS is built in, but not the default. A program that
+      does not call LETOF_TlsCA() then needs no OpenSSL. Not set here, so
+      a build with __TLS=yes uses TLS for all connections, as before.
+  * bin/letodb.ini, Readme.txt, docs/transporte-tls.md
+  * tests/test_auth.prg
+  + tests/test_lines.prg
+
 2026-12-30 10:40 UTC  Pritpal Bedi
   * include/letocl.h, source/client/letocl.c
     ! One table open under two aliases, or in two threads: SKIP and GOTO of
