@@ -3,6 +3,30 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-30 10:40 UTC  Pritpal Bedi
+  * include/letocl.h, source/client/letocl.c
+    ! One table open under two aliases, or in two threads: SKIP and GOTO of
+      one could show a record up to 1 second older than what this program had
+      written through the other, if it had read that record ahead. Each write
+      now counts for its table, and records read ahead before it are read
+      again. Reading a table while others are written costs no more requests.
+    ! SKIP at Eof() of an active order: if another alias or program had
+      appended a record since, it moved from the place of that record.
+    ! GOTO a record just appended by another alias could show the blank record
+      of Eof(), read ahead with the same number, and Eof() was .F.
+  * source/server/letofunc.c, Readme.txt, README.md
+    ! Linux: INDEX ON of a big table and temporary indexes failed, as Landlock
+      blocks Harbour's temporary files in /tmp. If TMPDIR is outside of
+      DataPath, the server now uses the private directory .letodb-tmp there.
+      Landlock is not opened for any place outside of DataPath.
+  * source/server/leto_2.c
+    ! An internal error during INDEX ON with CDX, as no space for the temporary
+      file, ended the whole server: closing the table freed the record buffer
+      of the sort. Now it ends only that connection, as meant.
+    + The text of an internal error is also in letodbf.log: under Landlock
+      letodbf_crash.log can not be written.
+  + tests/test_two_aliases.prg, tests/test_big_index.prg
+
 2026-12-30 00:11 UTC-0300  Itamar Lins
   * source/client/letocl.c, source/client/letomgmn.c
     ! Use correctly sized Harbour length variables when decoding replies
