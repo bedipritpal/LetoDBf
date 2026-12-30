@@ -96,7 +96,7 @@ static void leto_ServiceTlsFiles( void )
       cert[ prefix ] = '\0';
       strcat( cert, "\\certs\\server.pem" );
    }
-   leto_tlsSetServerFiles( cert, key );
+   leto_tlsSetServerFiles( cert, key );  /* Tls_Cert and Tls_Key in letodb.ini come later and replace it */
 }
 #endif
 

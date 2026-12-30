@@ -51,9 +51,30 @@
 #include <stdlib.h>
 #include "rddleto.h"
 #include "letotls.h"
+#include "letoline.h"
 #include "letoauth.h"
 #include "letoscram.h"
 #include "letotxid.h"
+
+#if defined( LETO_TLS_OPTIONAL )
+   /* else each application would have to link OpenSSL, see letotls.h */
+   #define leto_tlsConnect( s, h, t )             leto_pTlsApi->connect( s, h, t )
+   #define leto_tlsRead( t, b, n, e )             leto_pTlsApi->read( t, b, n, e )
+   #define leto_tlsWrite( t, b, n )               leto_pTlsApi->write( t, b, n )
+   #define leto_tlsPending( t )                   ( ( t ) && leto_pTlsApi->pending( t ) )
+   #define leto_tlsClose( t )                     do { if( t ) leto_pTlsApi->close( t ); } while( 0 )
+   #define leto_scramNonce( n )                   leto_pTlsApi->scramNonce( n )
+   #define leto_scramClient( w, n, f, p, s )      leto_pTlsApi->scramClient( w, n, f, p, s )
+   #define leto_scramEqual( a, b )                leto_pTlsApi->scramEqual( a, b )
+   #define leto_tlsEnabled()                      leto_tlsDefault()
+
+   static HB_BOOL leto_tlsDefault( void )
+   {
+      const char * szMode = getenv( "LETO_TRANSPORT" );
+
+      return szMode && ! strcmp( szMode, "tls" );
+   }
+#endif
 
 #if defined( HB_OS_UNIX )
    #if defined( HB_OS_LINUX ) && ! defined( __USE_GNU )
@@ -1450,15 +1471,15 @@ HB_BOOL leto_IsRecLocked( LETOTABLE * pTable, unsigned long ulRecNo )
 
 int LetoGetConnectRes( void )
 {
-   LETOCONNECTION * pCurrentConn = letoGetCurrConn();
+   LETOCONNECTION * pCurrentConn;
 
-   if( pCurrentConn )
-      return pCurrentConn->iConnectRes;
 #if defined( LETO_CONNECTION_LOCKING ) && ! defined( LETO_POOL_TSD )
+   /* the last try of this thread, before letoGetCurrConn() can connect it as the others are */
    if( ( ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn ) )->iConnectRes )
       return ( ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn ) )->iConnectRes;
 #endif
-   return 1;
+   pCurrentConn = letoGetCurrConn();
+   return pCurrentConn ? pCurrentConn->iConnectRes : 1;
 }
 
 int LetoGetError( void )
@@ -1727,6 +1748,10 @@ void LetoExit( unsigned int uiFull )
 #if defined( LETO_AUTH )
 /* set by the first LETOF_BeginMutual(), see letoauthc.c */
 const LETOAUTHAPI * leto_pAuthApi = NULL;
+#endif
+#if defined( LETO_TLS_OPTIONAL )
+/* set by LETOF_TlsCA(), see letotlsc.c */
+const LETOTLSAPI * leto_pTlsApi = NULL;
 #endif
 
 static long leto_ClientRead( LETOCONNECTION * connection, char * buffer, unsigned long size )
@@ -2970,13 +2995,39 @@ void leto_BeautifyPath( char * szPath, const char cReplace )
    }
 }
 
-HB_BOOL leto_getIpFromPath( const char * szSource, char * szAddr, int * piPort, char * szPath )
+#if defined( LETO_TLS )
+/* Asked for by tls:// or tcp://, else as another connection of the program to this
+   server, else as is the default. */
+static int leto_LineSource( LETOCONNECTION * pNew, const char * szAddr, int iPort )
+{
+   unsigned int ui, uiCount = letoGetConnCount();
+
+   for( ui = 0; ui < uiCount; ui++ )
+   {
+      LETOCONNECTION * pConnection = letoGetConnPool( ui );
+
+      if( pConnection != pNew && pConnection->iLine && pConnection->pAddr && pConnection->iPort == iPort &&
+          ( ! strcmp( pConnection->pAddr, szAddr ) ||
+            ( pConnection->pAddrDNS && ! strcmp( pConnection->pAddrDNS, szAddr ) ) ) )
+         return pConnection->iLine;
+   }
+   return leto_tlsEnabled() ? LETO_LINE_TLS : LETO_LINE_TCP;
+}
+
+static HB_BOOL leto_LineIsTls( int iLine, const char * szAddr, int iPort )
+{
+   return ( iLine ? iLine : leto_LineSource( NULL, szAddr, iPort ) ) == LETO_LINE_TLS;
+}
+#endif
+
+static HB_BOOL leto_getIpOfLine( const char * szSource, char * szAddr, int * piPort, char * szPath, int iLine )
 {
    const char * ptrPort = szSource;
    const char * ptr = szSource;
    int          iLen = ptr ? strlen( ptr ) : 0;
    HB_BOOL      fWithPort = HB_TRUE, fWithIP = iLen >= 5 ? HB_TRUE : HB_FALSE;
 
+   HB_SYMBOL_UNUSED( iLine );
    szAddr[ 0 ] = '\0';
    while( iLen >= 5 )  /* "//1.1.1.1/" len 10-18 or "//lh/" len 5-66 */
    {
@@ -3021,7 +3072,7 @@ HB_BOOL leto_getIpFromPath( const char * szSource, char * szAddr, int * piPort, 
        * intact until leto_ipConnect resolves the socket address. */
       if( atoi( szAddr ) == 0
 #if defined( LETO_TLS )
-          && ! leto_tlsEnabled()
+          && ! leto_LineIsTls( iLine, szAddr, fWithPort && *piPort ? *piPort : LETO_DEFAULT_PORT )
 #endif
         )  /* hostname in the legacy transport */
       {
@@ -3087,6 +3138,11 @@ HB_BOOL leto_getIpFromPath( const char * szSource, char * szAddr, int * piPort, 
    return fWithIP;
 }
 
+HB_BOOL leto_getIpFromPath( const char * szSource, char * szAddr, int * piPort, char * szPath )
+{
+   return leto_getIpOfLine( szSource, szAddr, piPort, szPath, 0 );
+}
+
 void leto_getFileFromPath( const char * szSource, char * szFile, HB_USHORT uLenMax )
 {
    const char * ptrEnd = szSource + strlen( szSource ) - 1;
@@ -3109,6 +3165,19 @@ void leto_getFileFromPath( const char * szSource, char * szFile, HB_USHORT uLenM
    szFile[ uLen ] = '\0';
 }
 
+static LETOCONNECTION * leto_ConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass,
+                                            int iTimeOut, HB_BOOL fZombieCheck, void * pAuth, void * pLogin, int iLine );
+
+static void leto_ConnectResult( int iConnectRes )
+{
+#if defined( LETO_CONNECTION_LOCKING ) && ! defined( LETO_POOL_TSD )
+   ( ( LETOTHREADCONN * ) hb_stackGetTSD( &s_threadConn ) )->iConnectRes = iConnectRes;
+#else
+   HB_SYMBOL_UNUSED( iConnectRes );
+#endif
+}
+
+/* "tcp://host:port/" and "tls://host:port/" tell how to connect, "//host:port/" leaves it open */
 int leto_Connect( const char * szAddress, const char * szUser, const char * szPass, int iTimeOut, int iRefr, HB_BOOL fZombieCheck )
 {
    LETOCONNECTION * pConnection;
@@ -3116,9 +3185,27 @@ int leto_Connect( const char * szAddress, const char * szUser, const char * szPa
    char szPath[ 96 ] = { 0 };
    int  iPort = 0;
    int  iRet = -1;
+   int  iLine = 0;
+
+   leto_ConnectResult( 0 );
+   if( szAddress && ! hb_strnicmp( szAddress, "tcp://", 6 ) )
+      iLine = LETO_LINE_TCP;
+   else if( szAddress && ! hb_strnicmp( szAddress, "tls://", 6 ) )
+      iLine = LETO_LINE_TLS;
+   if( iLine )
+      szAddress += 4;
+#if ! defined( LETO_TLS )
+   if( iLine == LETO_LINE_TLS )
+   {
+      leto_ConnectResult( LETO_ERR_TLS );
+      return -1;
+   }
+#endif
 
    if( szAddress )
       leto_strncpy( szPath, szAddress, 95 );
+   if( iLine && ! strchr( szPath + 2, '/' ) && strlen( szPath ) < 95 )
+      strcat( szPath, "/" );
 
    if( szPath[ 0 ] != '/' )  /* add "//.../" */
    {
@@ -3128,10 +3215,16 @@ int leto_Connect( const char * szAddress, const char * szUser, const char * szPa
       szPath[ HB_MIN( 94, strlen( szPath ) ) ] = '/';
    }
 
-   if( leto_getIpFromPath( szPath, szAddr, &iPort, NULL ) &&
+   if( leto_getIpOfLine( szPath, szAddr, &iPort, NULL, iLine ) &&
        ( ( ( pConnection = leto_ConnectionFind( szAddr, iPort ) ) != NULL ) ||
-         ( ( pConnection = LetoConnectionNew( szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck ) ) != NULL ) ) )
+         ( ( pConnection = leto_ConnectionNew( szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck, NULL, NULL, iLine ) ) != NULL ) ) )
    {
+      /* never pretend that an existing connection is what was asked for */
+      if( iLine && ( pConnection->pAuth ? LETO_LINE_AUTH : pConnection->pTls ? LETO_LINE_TLS : LETO_LINE_TCP ) != iLine )
+      {
+         leto_ConnectResult( LETO_ERR_LINE );
+         return -1;
+      }
       if( iTimeOut > -2 )  /* -2 == not determined */
       {
          if( iTimeOut == 0 )
@@ -4790,7 +4883,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
    }
 
 #if defined( LETO_AUTH )
-   if( ! pConnection->pAuthLogin )
+   if( ! pConnection->pAuthLogin && ! pConnection->iLine )
       pConnection->pAuthLogin = leto_AuthSource( pConnection, szAddr, iPort );
    if( pConnection->pAuth )  /* line of LETOF_CompleteAuth() */
    {
@@ -4823,15 +4916,24 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
 #if defined( LETO_AUTH )
    if( ! pConnection->pAuth )
 #endif
-   if( hSocket != HB_NO_SOCKET && ! pConnection->iErrorCode && leto_tlsEnabled() )
+   if( hSocket != HB_NO_SOCKET && ! pConnection->iErrorCode )
    {
-      pConnection->pTls = leto_tlsConnect( hSocket, szAddr, iTimeOut );
-      if( ! pConnection->pTls )
+      if( ! pConnection->iLine )
+         pConnection->iLine = leto_LineSource( pConnection, szAddr, iPort );
+      if( pConnection->iLine == LETO_LINE_TLS )
       {
-         hb_socketClose( hSocket );
-         hSocket = HB_NO_SOCKET;
+#if defined( LETO_TLS_OPTIONAL )
+         if( leto_pTlsApi )
+#endif
+            pConnection->pTls = leto_tlsConnect( hSocket, szAddr, iTimeOut );
+         if( ! pConnection->pTls )
+         {
+            hb_socketClose( hSocket );
+            pConnection->iConnectRes = LETO_ERR_TLS;
+            return;
+         }
+         fZombieCheck = HB_FALSE;
       }
-      fZombieCheck = HB_FALSE;
    }
 #endif
 
@@ -5365,7 +5467,7 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
       leto_LoginKeep( pConnection, szUser, szPass );
 }
 
-static LETOCONNECTION * leto_ConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck, void * pAuth, void * pLogin )
+static LETOCONNECTION * leto_ConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck, void * pAuth, void * pLogin, int iLine )
 {
 #ifdef LETO_POOL_TSD
    LETOPOOL *       pLetoPool = ( LETOPOOL * ) hb_stackGetTSD( &s_TSData );
@@ -5478,6 +5580,7 @@ static LETOCONNECTION * leto_ConnectionNew( const char * szAddr, int iPort, cons
    pConnection->fZombieCheck = fZombieCheck;
    pConnection->pAuth = pAuth;
    pConnection->pAuthLogin = pLogin;
+   pConnection->iLine = iLine;
    LetoConnectionOpen( pConnection, szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck );
 #if defined( LETO_CONNECTION_LOCKING )
    if( szLoginUser )
@@ -5500,13 +5603,13 @@ static LETOCONNECTION * leto_ConnectionNew( const char * szAddr, int iPort, cons
       LetoConnectionClose( pConnection );
       return NULL;
    }
-   else
-      return pConnection;
+   leto_ConnectResult( 0 );
+   return pConnection;
 }
 
 LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck )
 {
-   return leto_ConnectionNew( szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck, NULL, NULL );
+   return leto_ConnectionNew( szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck, NULL, NULL, 0 );
 }
 
 #if defined( LETO_AUTH )
@@ -5516,7 +5619,7 @@ LETOCONNECTION * LetoConnectionNewAuth( void * pAuth, void * pLogin, const char 
    LETOCONNECTION * pConnection = NULL;
 
    if( szAddr && *szAddr )
-      pConnection = leto_ConnectionNew( szAddr, iPort, NULL, NULL, 0, LETO_USE_THREAD, pAuth, pLogin );
+      pConnection = leto_ConnectionNew( szAddr, iPort, NULL, NULL, 0, LETO_USE_THREAD, pAuth, pLogin, 0 );
    return pConnection;
 }
 #endif
@@ -5525,15 +5628,15 @@ LETOCONNECTION * LetoConnectionNewAuth( void * pAuth, void * pLogin, const char 
    that works while the program has another connection in it */
 void LetoConnectionReset( LETOCONNECTION * pConnection, const char * szAddr, int iPort )
 {
+   HB_BOOL fSame = pConnection->pAddr && ! strcmp( pConnection->pAddr, szAddr ) && pConnection->iPort == iPort;
 #if defined( LETO_AUTH )
-   void * pLogin = NULL;
+   void *  pLogin = NULL;
 
-   if( pConnection->pAuthLogin && pConnection->pAddr && ! strcmp( pConnection->pAddr, szAddr ) && pConnection->iPort == iPort )
+   if( pConnection->pAuthLogin && fSame )
       pLogin = leto_pAuthApi->addref( ( LETOAUTHLOGIN * ) pConnection->pAuthLogin );
-#else
-   HB_SYMBOL_UNUSED( szAddr );
-   HB_SYMBOL_UNUSED( iPort );
 #endif
+   if( ! fSame )
+      pConnection->iLine = 0;  /* another server, tls:// or tcp:// was not said for it */
    LetoConnectionClose( pConnection );
 #if defined( LETO_AUTH )
    pConnection->pAuthLogin = pLogin;

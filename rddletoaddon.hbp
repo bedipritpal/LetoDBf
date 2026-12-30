@@ -66,6 +66,8 @@ source/client/rddsys.prg
 
 source/common/blowfish.c
 source/common/common_c.c
+{__TLS}source/common/letoline.c
+{__TLS}source/client/letotlsc.c
 {__TLS}source/common/letotls.c
 {__TLS}source/common/letoscram.c
 {__LZ4}source/3rd/lz4/lib/lz4.c

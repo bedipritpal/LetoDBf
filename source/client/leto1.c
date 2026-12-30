@@ -210,6 +210,12 @@ static const char * leto_ConnectResText( int iResult )
       case LETO_ERR_RESTORE:
          szResult = "restoring WA failed";
          break;
+      case LETO_ERR_TLS:
+         szResult = "no trusted tls:// connection";
+         break;
+      case LETO_ERR_LINE:
+         szResult = "server already connected in another way (tcp, auth, tls)";
+         break;
       case 0:
          szResult = "connection ok";
          break;

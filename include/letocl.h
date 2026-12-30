@@ -304,6 +304,7 @@ typedef struct _LETOCONNECTION_
    void *            pTls;                    /* TLS session, NULL for legacy */
    void *            pAuth;                   /* line of a login by auth://, else NULL */
    void *            pAuthLogin;              /* the login, shared by the connections of the program */
+   int               iLine;                   /* LETO_LINE_TCP or LETO_LINE_TLS, 0 = not decided */
    HB_SOCKET         hSocket;
    HB_SOCKET         hSocketErr;
    PHB_ZNETSTREAM    zstream;

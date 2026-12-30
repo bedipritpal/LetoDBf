@@ -82,6 +82,7 @@ source/server/leto_2.c
 
 source/common/blowfish.c
 source/common/common_c.c
+{__TLS}source/common/letoline.c
 {__TLS}source/common/letotls.c
 {__TLS}source/common/letoscram.c
 source/common/common.prg

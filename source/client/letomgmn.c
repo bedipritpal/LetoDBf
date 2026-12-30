@@ -1301,6 +1301,22 @@ static void LETO_CONNECT_impl( void )
    hb_retni( iRet );
 }
 
+static void LETOF_LINE_impl( void );
+HB_FUNC( LETOF_LINE )
+{
+   leto_mtxLock();
+   LETOF_LINE_impl();
+   leto_mtxUnlock();
+}
+/* how the current connection was made: "tcp", "auth", "tls", or "" if there is none */
+static void LETOF_LINE_impl( void )
+{
+   LETOCONNECTION * pConnection = letoGetCurrConn();
+
+   hb_retc_const( ! pConnection || pConnection->hSocket == HB_NO_SOCKET ? "" :
+                  pConnection->pAuth ? "auth" : pConnection->pTls ? "tls" : "tcp" );
+}
+
 static void LETO_DISCONNECT_impl( void );
 HB_FUNC( LETO_DISCONNECT )
 {

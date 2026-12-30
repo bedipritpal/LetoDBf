@@ -290,7 +290,7 @@ HB_FUNC( LETOF_BEGINMUTUAL )
 
    if( ! pAuth )
    {
-      leto_authError( "no encrypted line, is Auth_Module set at the server ?" );
+      leto_authError( "no encrypted line, is auth:// switched on at the server ?" );
       hb_socketShutdown( hSocket, HB_SOCKET_SHUT_RDWR );
       hb_socketClose( hSocket );
    }

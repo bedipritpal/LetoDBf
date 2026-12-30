@@ -5023,12 +5023,12 @@ HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocketErr, const char * szHello
       if( pUStru->iUserStru )
       {
 #if defined( LETO_AUTH )
-         if( leto_authEnabled() && pUStru->iPort == iServerPort && hSocketErr != HB_NO_SOCKET )
+         if( pUStru->pAuth && pUStru->iPort == iServerPort && hSocketErr != HB_NO_SOCKET )
          {
             unsigned char aGot[ LETO_AUTH_TAG + 1 ], aWant[ LETO_AUTH_TAG ];
             const char *  ptr = szHello ? strchr( szHello, ';' ) : NULL;
 
-            if( ptr && strlen( ++ptr ) >= LETO_AUTH_TAG * 2 && pUStru->pAuth )
+            if( ptr && strlen( ++ptr ) >= LETO_AUTH_TAG * 2 )
             {
                leto_hexchar2byte( ptr, LETO_AUTH_TAG * 2, ( char * ) aGot );
                if( leto_authHello( ( LETOAUTH * ) pUStru->pAuth, iServerPort, 0, aWant ) &&
@@ -5049,7 +5049,8 @@ HB_BOOL leto_SeekUS( int iServerPort, HB_SOCKET hSocketErr, const char * szHello
          HB_SYMBOL_UNUSED( szProof );
          HB_SYMBOL_UNUSED( piAnswer );
 #endif
-         if( pUStru->iPort == iServerPort )
+         /* not for a connection which may still become an encrypted one, nor with tls:// */
+         if( pUStru->iPort == iServerPort && ( hSocketErr == HB_NO_SOCKET || ( pUStru->bLineKnown && ! pUStru->pTls ) ) )
          {
             pUStru->hSocketErr = hSocketErr;
             fRet = HB_TRUE;

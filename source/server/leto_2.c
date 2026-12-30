@@ -64,6 +64,7 @@
 #include "hbrddcdx.h"
 #include "srvleto.h"
 #include "letotls.h"
+#include "letoline.h"
 #define LETO_AUTH_SERVER
 #include "letoauth.h"
 
@@ -1127,6 +1128,62 @@ void leto_SendError( PUSERSTRU pUStru, const char * szData, HB_ULONG ulLen )
       leto_SendAnswer( pUStru, szData, ulLen );
 }
 
+/* --- the kinds of connections which are accepted, see letoline.h --- */
+
+/* Tcp, Auth and Tls in letodb.ini: 1 = accept, 0 = refuse, -1 = no such line */
+static int     s_iTcp = -1, s_iAuth = -1, s_iTls = -1;
+static HB_BOOL s_bTlsCert = HB_FALSE;  /* Tls_Cert and Tls_Key are set */
+
+/* Without these lines plain ones are accepted always, auth:// with Auth_Module, tls://
+   with a certificate. Only a server built with TLS as default accepts then no plain
+   ones, unless LETO_TRANSPORT=legacy. */
+static int leto_Lines( void )
+{
+   int     iLines = 0;
+   HB_BOOL bTls = HB_FALSE;
+
+#if defined( LETO_AUTH )
+   if( s_iAuth && leto_authEnabled() )
+      iLines |= LETO_LINE_AUTH;
+#endif
+#if defined( LETO_TLS )
+   bTls = leto_tlsEnabled() != 0;
+#endif
+   if( s_iTls && ( bTls || s_bTlsCert ) )
+      iLines |= LETO_LINE_TLS;
+   if( s_iTcp < 0 ? ! bTls : s_iTcp )
+      iLines |= LETO_LINE_TCP;
+   return iLines;
+}
+
+/* leto_LineConfig( nTcp, nAuth, nTls ) -> bits of what is accepted: 1 tcp, 2 auth, 4 tls */
+HB_FUNC( LETO_LINECONFIG )
+{
+   s_iTcp = hb_parnidef( 1, -1 );
+   s_iAuth = hb_parnidef( 2, -1 );
+   s_iTls = hb_parnidef( 3, -1 );
+   hb_retni( leto_Lines() );
+}
+
+/* leto_TlsConfig( cCert, cKey, lOnlyClient ) -> "" or why it does not work */
+HB_FUNC( LETO_TLSCONFIG )
+{
+   char szError[ 256 ] = "";
+
+   if( hb_parclen( 1 ) || hb_parclen( 2 ) )
+   {
+#if defined( LETO_TLS )
+      if( ! leto_tlsSetServerFiles( hb_parcx( 1 ), hb_parcx( 2 ) ) )
+         hb_strncpy( szError, "both must be set", sizeof( szError ) - 1 );
+      else if( hb_parl( 3 ) || leto_tlsServerReady( szError, sizeof( szError ) ) )
+         s_bTlsCert = HB_TRUE;
+#else
+      hb_strncpy( szError, "this server was built without tls://", sizeof( szError ) - 1 );
+#endif
+   }
+   hb_retc( szError );
+}
+
 #if defined( LETO_TLS )
 static HB_ULONG leto_AdminRead( void * tls, char * buffer, HB_ULONG size )
 {
@@ -1202,7 +1259,7 @@ HB_FUNC( LETO_SENDMESSAGE )
 
             hb_socketSetNoDelay( hSocket, HB_TRUE );
 #if defined( LETO_AUTH )
-            if( leto_authEnabled() )
+            if( ( leto_Lines() & ( LETO_LINE_TCP | LETO_LINE_AUTH ) ) == LETO_LINE_AUTH )
             {
                hb_vmUnlock();
                pAuth = leto_authAdmin( hSocket );
@@ -1221,10 +1278,10 @@ HB_FUNC( LETO_SENDMESSAGE )
 #endif
 #endif
 #if defined( LETO_TLS )
-            if( leto_tlsEnabled() )
+            if( leto_Lines() == LETO_LINE_TLS )
             {
                hb_vmUnlock();
-               tls = leto_tlsConnect( hSocket, szAddr, 10000 );
+               tls = s_bTlsCert ? leto_tlsConnectOwn( hSocket, 10000 ) : leto_tlsConnect( hSocket, szAddr, 10000 );
                hb_vmLock();
                if( ! tls )
                {
@@ -1979,6 +2036,126 @@ static HB_THREAD_STARTFUNC( healthy )
    HB_THREAD_END
 }
 
+#if defined( LETO_AUTH ) || defined( LETO_TLS )
+/* The encrypted line for a client which has started with it, and with auth:// the login */
+static HB_BOOL leto_LineOpen( PUSERSTRU pUStru, int iKind )
+{
+#if defined( LETO_AUTH )
+   if( iKind == LETO_LINE_AUTH )
+   {
+      char            szUser[ LETO_AUTH_USER_MAX + 1 ], szWhy[ 256 ];
+      LETOAUTHLOGIN * pLogin = NULL;
+      LETOAUTH *      pAuth;
+
+      hb_vmUnlock();
+      pAuth = leto_authServe( pUStru->hSocket, ( const char * ) pUStru->szAddr, szUser,
+                              &pUStru->bAuthAdmin, &pLogin, szWhy, sizeof( szWhy ) );
+      hb_vmLock();
+      if( ! pAuth )
+      {
+         leto_writelog( NULL, -1, "INFO: auth:// login of %s:%d refused: %s", pUStru->szAddr, pUStru->iPort, szWhy );
+         return HB_FALSE;
+      }
+      if( *szUser )
+         pUStru->szUsername = ( HB_BYTE * ) hb_strdup( szUser );
+      pUStru->pAuthLogin = pLogin;
+      pUStru->pAuth = pAuth;
+      if( iDebugMode() > 0 && ! pUStru->bAuthAdmin )
+         leto_writelog( NULL, -1, *szWhy ? "INFO: auth:// %s:%d joins the login of '%s'" : "INFO: auth:// login of %s:%d as '%s'",
+                        pUStru->szAddr, pUStru->iPort, szUser );
+   }
+#endif
+#if defined( LETO_TLS )
+   if( iKind == LETO_LINE_TLS )
+   {
+      LETO_TLS_ERROR tlsError;
+
+      hb_vmUnlock();
+      pUStru->pTls = leto_tlsAccept( pUStru->hSocket, 10000, &tlsError );
+      hb_vmLock();
+      if( ! pUStru->pTls )
+      {
+         leto_writelog( NULL, -1,
+                        "TLS handshake failed for %s (ssl=%d, errno=%d, openssl=%s, state=%s)",
+                        pUStru->szAddr, tlsError.sslError, tlsError.systemError,
+                        tlsError.opensslText[ 0 ] ? tlsError.opensslText : "none",
+                        tlsError.sslState[ 0 ] ? tlsError.sslState : "unknown" );
+         return HB_FALSE;
+      }
+   }
+#endif
+   return HB_TRUE;
+}
+
+/* What the client wants, LETO_LINE_*. With only one encrypted kind it can be nothing else.
+   0 = the connection is to be closed. */
+static int leto_LineAsked( PUSERSTRU pUStru )
+{
+   int iLines = leto_Lines(), iKind;
+
+   if( iLines == LETO_LINE_TCP || iLines == LETO_LINE_AUTH || iLines == LETO_LINE_TLS )
+      return iLines;
+
+   hb_vmUnlock();
+   iKind = leto_lineKind( pUStru->hSocket, LETO_LINE_WAIT );
+   if( iKind == 0 && !( iLines & LETO_LINE_TCP ) )  /* a plain client waits for the greeting: tell it */
+   {
+      char szMsg[ LETO_MSGSIZE_LEN + 14 + 1 ];
+
+      HB_PUT_LE_UINT32( szMsg, 14 );
+      strcpy( szMsg + LETO_MSGSIZE_LEN, "-ERR:AUTH_ONLY" );
+#ifdef USE_LZ4
+      leto_SockSend( pUStru->hSocket, szMsg, LETO_MSGSIZE_LEN + 14, 0 );
+#endif
+   }
+   hb_vmLock();
+   /* an auth:// client of an older version sends no mark */
+   if( iKind == LETO_LINE_TLS && !( iLines & LETO_LINE_TLS ) )
+      iKind = LETO_LINE_AUTH;
+   if( iKind > 0 && !( iLines & iKind ) )
+   {
+      leto_writelog( NULL, -1, "INFO: %s:%d refused: %s is not switched on", pUStru->szAddr, pUStru->iPort,
+                     iKind == LETO_LINE_TCP ? "tcp" : iKind == LETO_LINE_AUTH ? "auth" : "tls" );
+      iKind = 0;
+   }
+   return iKind > 0 ? iKind : 0;
+}
+#endif
+
+/* initial answer for a fresh connect */
+static void leto_Greeting( PUSERSTRU pUStru )
+{
+   HB_ULONG ulTmp;
+
+   {
+      char     szBuffer[ 128 ];
+      char     szTmp[ 64 ];
+      HB_ULONG ulLen;
+
+      ulTmp = sprintf( szBuffer, "%s%s %s", LETO_RELEASE_STRING,
+                       pUStru->pTls ? LETO_TLS_GREETING_SUFFIX LETO_TLS_SCRAM_SUFFIX : "", LETO_VERSION_STRING );
+      szBuffer[ ulTmp++ ] = ';';
+      szBuffer[ ulTmp++ ] = s_bCryptTraf && ! pUStru->pTls && ! pUStru->pAuth ? 'Y' : 'N';
+
+      leto_random_block( pUStru->cDopcode, LETO_DOPCODE_LEN, 42 );
+      if( pUStru->pTls )
+      {
+         memcpy( szTmp, pUStru->cDopcode, LETO_DOPCODE_LEN );
+         ulLen = LETO_DOPCODE_LEN;
+      }
+      else
+         leto_encrypt( pUStru->cDopcode, LETO_DOPCODE_LEN, szTmp, &ulLen, LETO_PASSWORD, HB_TRUE );
+      leto_byte2hexchar( szTmp, ( int ) ulLen, szBuffer + ulTmp );
+      ulLen *= 2;
+      *( szBuffer + ulTmp + ulLen ) = '\0';
+      leto_SendAnswer( pUStru, szBuffer, ulTmp + ulLen );
+
+      HB_GC_LOCKS();
+      s_ullBytesSend += pUStru->ulBytesSend;
+      HB_GC_UNLOCKS();
+   }
+}
+
 /* ### connection specific thread, one for each connection, this is their main loop ### */
 static HB_THREAD_STARTFUNC( thread2 )
 {
@@ -1992,6 +2169,9 @@ static HB_THREAD_STARTFUNC( thread2 )
    int       iChange;
 #if defined( LETO_TLS )
    LETO_TLS_ERROR tlsError;
+#endif
+#if defined( LETO_AUTH ) || defined( LETO_TLS )
+   volatile HB_BOOL fAsk = HB_FALSE;  /* greeted in plain, but the client may start with TLS */
 #endif
 #ifdef USE_LZ4
    volatile HB_BOOL bCompressed = HB_FALSE;
@@ -2024,86 +2204,32 @@ static HB_THREAD_STARTFUNC( thread2 )
 
    leto_vmThreadInit();
    leto_initSet();
-#if defined( LETO_AUTH )
-   if( leto_authEnabled() )
+   if( leto_Lines() & LETO_LINE_TCP )
+      leto_Greeting( pUStru );  /* a client of auth:// or tls:// throws it away, see letoline.h */
+#if defined( LETO_AUTH ) || defined( LETO_TLS )
+   if( leto_Lines() != LETO_LINE_TCP )
+      fAsk = HB_TRUE;
+   if( ! ( leto_Lines() & LETO_LINE_TCP ) )
    {
-      char            szUser[ LETO_AUTH_USER_MAX + 1 ], szWhy[ 256 ];
-      LETOAUTHLOGIN * pLogin = NULL;
-      LETOAUTH *      pAuth;
+      int iKind = leto_LineAsked( pUStru );
 
-      hb_vmUnlock();
-      pAuth = leto_authServe( pUStru->hSocket, ( const char * ) pUStru->szAddr, szUser,
-                              &pUStru->bAuthAdmin, &pLogin, szWhy, sizeof( szWhy ) );
-      hb_vmLock();
-      if( ! pAuth )
+      if( ! iKind || ! leto_LineOpen( pUStru, iKind ) )
+         goto close_connection;
+      fAsk = HB_FALSE;
+   }
+   if( ! fAsk )
+#endif
+   {
+      pUStru->bLineKnown = HB_TRUE;
+      if( ! leto_ConfineConnection( pUStru->iUserStru ) )
       {
-         leto_writelog( NULL, -1, "INFO: auth:// login of %s:%d refused: %s", pUStru->szAddr, pUStru->iPort, szWhy );
+         leto_writelog( NULL, 0, "ERROR: cannot confine connection to DataPath; connection refused" );
          goto close_connection;
       }
-      if( *szUser )
-         pUStru->szUsername = ( HB_BYTE * ) hb_strdup( szUser );
-      pUStru->pAuthLogin = pLogin;
-      pUStru->pAuth = pAuth;
-      if( iDebugMode() > 0 && ! pUStru->bAuthAdmin )
-         leto_writelog( NULL, -1, *szWhy ? "INFO: auth:// %s:%d joins the login of '%s'" : "INFO: auth:// login of %s:%d as '%s'",
-                        pUStru->szAddr, pUStru->iPort, szUser );
-   }
-#if defined( LETO_TLS )
-   else
-#endif
-#endif
-#if defined( LETO_TLS )
-   if( leto_tlsEnabled() )
-   {
-      hb_vmUnlock();
-      pUStru->pTls = leto_tlsAccept( pUStru->hSocket, 10000, &tlsError );
-      hb_vmLock();
-      if( ! pUStru->pTls )
-      {
-         leto_writelog( NULL, -1,
-                        "TLS handshake failed for %s (ssl=%d, errno=%d, openssl=%s, state=%s)",
-                        pUStru->szAddr, tlsError.sslError, tlsError.systemError,
-                        tlsError.opensslText[ 0 ] ? tlsError.opensslText : "none",
-                        tlsError.sslState[ 0 ] ? tlsError.sslState : "unknown" );
-         goto close_connection;
-      }
-   }
-#endif
-   if( ! leto_ConfineConnection( pUStru->iUserStru ) )
-   {
-      leto_writelog( NULL, 0, "ERROR: cannot confine connection to DataPath; connection refused" );
-      goto close_connection;
    }
    leto_wUsLogDelete( pUStru->iUserStru );
-
-   /* prepare and send initial answer for fresh connect */
-   {
-      char     szBuffer[ 128 ];
-      char     szTmp[ 64 ];
-      HB_ULONG ulLen;
-
-      ulTmp = sprintf( szBuffer, "%s%s %s", LETO_RELEASE_STRING,
-                       pUStru->pTls ? LETO_TLS_GREETING_SUFFIX LETO_TLS_SCRAM_SUFFIX : "", LETO_VERSION_STRING );
-      szBuffer[ ulTmp++ ] = ';';
-      szBuffer[ ulTmp++ ] = s_bCryptTraf && ! pUStru->pTls && ! pUStru->pAuth ? 'Y' : 'N';
-
-      leto_random_block( pUStru->cDopcode, LETO_DOPCODE_LEN, 42 );
-      if( pUStru->pTls )
-      {
-         memcpy( szTmp, pUStru->cDopcode, LETO_DOPCODE_LEN );
-         ulLen = LETO_DOPCODE_LEN;
-      }
-      else
-         leto_encrypt( pUStru->cDopcode, LETO_DOPCODE_LEN, szTmp, &ulLen, LETO_PASSWORD, HB_TRUE );
-      leto_byte2hexchar( szTmp, ( int ) ulLen, szBuffer + ulTmp );
-      ulLen *= 2;
-      *( szBuffer + ulTmp + ulLen ) = '\0';
-      leto_SendAnswer( pUStru, szBuffer, ulTmp + ulLen );
-
-      HB_GC_LOCKS();
-      s_ullBytesSend += pUStru->ulBytesSend;
-      HB_GC_UNLOCKS();
-   }
+   if( ! ( leto_Lines() & LETO_LINE_TCP ) )
+      leto_Greeting( pUStru );
 
    while( ! leto_ExitGlobal( HB_FALSE ) && pUStru->hSocket != HB_NO_SOCKET )
    {
@@ -2230,6 +2356,30 @@ static HB_THREAD_STARTFUNC( thread2 )
       }
       else if( iChange > 0 )
       {
+#if defined( LETO_AUTH ) || defined( LETO_TLS )
+         if( fAsk )
+         {
+            int iKind;
+
+            hb_vmLock();
+            iKind = leto_LineAsked( pUStru );
+            if( ! iKind || ! leto_LineOpen( pUStru, iKind ) )
+               break;
+            fAsk = HB_FALSE;
+            pUStru->bLineKnown = HB_TRUE;
+            if( ! leto_ConfineConnection( pUStru->iUserStru ) )
+            {
+               leto_writelog( NULL, 0, "ERROR: cannot confine connection to DataPath; connection refused" );
+               break;
+            }
+            if( iKind != LETO_LINE_TCP )
+            {
+               leto_Greeting( pUStru );
+               continue;
+            }
+            hb_vmUnlock();
+         }
+#endif
 #ifdef USE_LZ4
 #if defined( LETO_TLS )
          memset( &tlsError, 0, sizeof( tlsError ) );
@@ -2961,11 +3111,7 @@ HB_FUNC( LETO_SERVER )
 
 #if defined( LETO_TLS )
       /* The legacy auxiliary socket has no TLS session. */
-#if defined( LETO_AUTH )
-      if( bSocketErr && leto_tlsEnabled() && ! leto_authEnabled() )
-#else
-      if( bSocketErr && leto_tlsEnabled() )
-#endif
+      if( bSocketErr && leto_Lines() == LETO_LINE_TLS )
       {
          hb_socketClose( incoming );
          continue;
@@ -3058,11 +3204,7 @@ HB_FUNC( LETO_SERVER )
          {
             /* tell it, else the client waits for the first answer until its timeout */
 #if defined( LETO_TLS )
-#if defined( LETO_AUTH )
-            if( leto_authEnabled() || ! leto_tlsEnabled() )
-#else
-            if( ! leto_tlsEnabled() )
-#endif
+            if( leto_Lines() != LETO_LINE_TLS )
 #endif
             {
                char szMsg[ LETO_MSGSIZE_LEN + 14 + 1 ];

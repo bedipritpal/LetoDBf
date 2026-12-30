@@ -203,6 +203,7 @@ PROCEDURE Main( cCommand, cData )
       /* connect and send QUIT */
       oApp := HApp():New()
       AuthConfig( oApp, .T. )
+      LineConfig( oApp, .T. )
 
       IF leto_SendMessage( oApp:nPort, LETOCMD_stop, oApp:cAddr )
          OutStd( "LetoDBf shutdown requested on port " + ;
@@ -231,6 +232,7 @@ PROCEDURE Main( cCommand, cData )
       /* send message to reload letoudf.hrb */
       oApp := HApp():New()
       AuthConfig( oApp, .T. )
+      LineConfig( oApp, .T. )
       IF ! leto_SendMessage( oApp:nPort, LETOCMD_udf_rel, oApp:cAddr, cData )
          WrLog( "Can't reload letoudf.hrb at port " + ALLTRIM( STR( oApp:nPort ) ) )
       ENDIF
@@ -342,7 +344,7 @@ PROCEDURE StartServer()
          oApp:lSMBServer, oApp:cSMBPath, oApp:lBackupInfo, oApp:cDataLogFile, oApp:lOpenBag, oApp:lBottomPre,;
          oApp:lExistsUse )
 
-   IF ! AuthConfig( oApp, .F. )
+   IF ! AuthConfig( oApp, .F. ) .OR. ! LineConfig( oApp, .F. )
       ErrorLevel( 2 )
       RETURN
    ENDIF
@@ -400,12 +402,55 @@ STATIC FUNCTION AuthConfig( oApp, lClient )
       RETURN .F.
    ENDIF
    IF ! lClient
-      WrLog( "LetoDBf Server: only logins by auth:// are accepted, module " + cModule + ", " + ;
+      WrLog( "LetoDBf Server: Auth_Module " + cModule + ", " + ;
              iif( Empty( oApp:aAuthUsers ), "no Auth_User: the module alone decides", ;
                   hb_ntos( Len( oApp:aAuthUsers ) ) + " Auth_User" ) )
    ENDIF
 
    RETURN .T.
+
+
+/* which kinds of connections are accepted: Tcp, Auth, Tls, with Tls_Cert and Tls_Key */
+STATIC FUNCTION LineConfig( oApp, lClient )
+
+   LOCAL cError := leto_TlsConfig( IniFile( oApp:cTlsCert ), IniFile( oApp:cTlsKey ), lClient )
+   LOCAL nLines
+
+   IF ! Empty( cError )
+      WrLog( "LetoDBf Server: Tls_Cert, Tls_Key: " + cError )
+      RETURN .F.
+   ENDIF
+
+   nLines := leto_LineConfig( oApp:nTcp, oApp:nAuth, oApp:nTls )
+   IF ! lClient
+      IF oApp:nAuth == 1 .AND. hb_bitAnd( nLines, 2 ) == 0
+         WrLog( "LetoDBf Server: Auth = 1, but auth:// is refused: Auth_Module is not set" )
+      ENDIF
+      IF oApp:nTls == 1 .AND. hb_bitAnd( nLines, 4 ) == 0
+         WrLog( "LetoDBf Server: Tls = 1, but tls:// is refused: Tls_Cert and Tls_Key are not set" )
+      ENDIF
+      IF nLines == 0
+         WrLog( "LetoDBf Server: Tcp, Auth and Tls: no connection would be accepted" )
+         RETURN .F.
+      ENDIF
+      WrLog( "LetoDBf Server: accepts" + iif( hb_bitAnd( nLines, 1 ) != 0, " tcp", "" ) + ;
+             iif( hb_bitAnd( nLines, 2 ) != 0, " auth", "" ) + iif( hb_bitAnd( nLines, 4 ) != 0, " tls", "" ) )
+   ENDIF
+
+   RETURN .T.
+
+
+/* a file named in letodb.ini, without a path it is beside the server */
+STATIC FUNCTION IniFile( cFile )
+
+   IF ! Empty( cFile )
+      cFile := StrTran( cFile, DEF_CH_SEP, DEF_SEP )
+      IF ! ( Left( cFile, 1 ) == DEF_SEP .OR. SubStr( cFile, 2, 1 ) == ":" )
+         cFile := s_cDirBase + cFile
+      ENDIF
+   ENDIF
+
+   RETURN cFile
 
 
 STATIC PROCEDURE leto_hrbLoad( cData )
@@ -518,6 +563,11 @@ CLASS HApp
    DATA cSUser        INIT NIL
    DATA cAuthModule   INIT ""
    DATA aAuthUsers    INIT {}
+   DATA nTcp          INIT -1     /* -1 = not in letodb.ini */
+   DATA nAuth         INIT -1
+   DATA nTls          INIT -1
+   DATA cTlsCert      INIT ""
+   DATA cTlsKey       INIT ""
    DATA lCryptTraffic INIT .F.
    DATA cTrigger
    DATA nZombieCheck  INIT 0
@@ -664,6 +714,21 @@ METHOD New() CLASS HApp
                   IF ! Empty( cValue )
                      AAdd( ::aAuthUsers, cValue )
                   ENDIF
+                  EXIT
+               CASE "TCP"
+                  ::nTcp := iif( Empty( cValue ), -1, iif( cValue == '1', 1, 0 ) )
+                  EXIT
+               CASE "AUTH"
+                  ::nAuth := iif( Empty( cValue ), -1, iif( cValue == '1', 1, 0 ) )
+                  EXIT
+               CASE "TLS"
+                  ::nTls := iif( Empty( cValue ), -1, iif( cValue == '1', 1, 0 ) )
+                  EXIT
+               CASE "TLS_CERT"
+                  ::cTlsCert := cValue
+                  EXIT
+               CASE "TLS_KEY"
+                  ::cTlsKey := cValue
                   EXIT
                CASE "SERVER_USER"
                   ::cSUser := cValue

@@ -8,6 +8,10 @@
 {(__TLS|__AUTH)&LETO_OPENSSL_ROOT&zig}-cflag=-idirafter${LETO_OPENSSL_ROOT}/include
 {(__TLS|__AUTH)&LETO_OPENSSL_ROOT}-L${LETO_OPENSSL_ROOT}/lib
 {__TLS}-cflag=-DLETO_TLS=1
+# With the next line TLS is built in, but only used for tls:// in LETO_CONNECT(), and the server takes
+# plain, auth:// and tls:// connections at the same time. Without it TLS is used for all connections.
+#-env:__TLS_OPTIONAL=yes
+{__TLS&__TLS_OPTIONAL}-cflag=-DLETO_TLS_OPTIONAL=1
 {__AUTH}-cflag=-DLETO_AUTH=1
 {__TLS|__AUTH}-lssl
 {__TLS|__AUTH}-lcrypto
@@ -108,6 +112,7 @@ source/common/common_c.c
 {__AUTH}source/common/letoauth.c
 {__AUTH}source/common/letoauthf.c
 source/server/letoauths.c
+{__TLS|__AUTH}source/common/letoline.c
 {__TLS}source/common/letotls.c
 {__TLS}source/common/letoscram.c
 source/common/common.prg

@@ -68,6 +68,8 @@
 #define LETO_ERR_PROTO        8
 #define LETO_ERR_LOCKED       9
 #define LETO_ERR_RESTORE     10
+#define LETO_ERR_TLS         11
+#define LETO_ERR_LINE        12
 
 #define LETO_DBF
 #define LETO_CDX              0

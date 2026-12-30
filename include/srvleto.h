@@ -230,6 +230,7 @@ typedef struct
    void *            pAuth;                   /* line of a login by auth://, else NULL */
    void *            pAuthLogin;              /* the login it belongs to, shared with other connections */
    HB_BOOL           bAuthAdmin;              /* auth://, but only for stop and reload */
+   HB_BOOL           bLineKnown;              /* it is plain, or the encrypted line is open */
    HB_SOCKET         hSocket;                 /* socket for odinary communication */
    HB_SOCKET         hSocketErr;              /* second socket for delayed errors */
    PHB_ZNETSTREAM    zstream;                 /* structure used for compressed traffic */

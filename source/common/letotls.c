@@ -5,12 +5,14 @@
 #include "hbapi.h"
 #include "funcleto.h"
 #include "letotls.h"
+#include "letoline.h"
 #include "hbsocket.h"
 
 #if defined( LETO_TLS )
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
+#include <openssl/pem.h>
 #include <openssl/sslerr.h>
 #include <openssl/crypto.h>
 #include <openssl/x509_vfy.h>
@@ -22,7 +24,7 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #endif
@@ -105,6 +107,34 @@ static void leto_bioInit( void )
 }
 #endif
 
+/* Client: a server which also accepts plain connections has sent its plain greeting,
+   it must not be read as TLS. Called before each read until TLS follows. */
+static long leto_tlsBeforeRead( BIO * bio, int operation, const char * data, size_t len, int argi,
+                                long argl, int ret, size_t * processed )
+{
+   ( void ) data;
+   ( void ) len;
+   ( void ) argi;
+   ( void ) argl;
+   ( void ) processed;
+   if( operation == BIO_CB_READ )
+   {
+      HB_SOCKET socket;
+      int skipped;
+      memcpy( &socket, BIO_get_callback_arg( bio ), sizeof( socket ) );
+      skipped = leto_lineSkip( socket, 0 );
+      BIO_clear_retry_flags( bio );
+      if( skipped <= 0 )
+      {
+         if( skipped == 0 )
+            BIO_set_retry_read( bio );
+         return -1;
+      }
+      BIO_set_callback_ex( bio, NULL );  /* the next reads can begin inside of a TLS record */
+   }
+   return ret;
+}
+
 static int leto_tlsSocket( SSL * ssl, HB_SOCKET socket )
 {
 #if ! defined( HB_OS_WIN ) && defined( MSG_NOSIGNAL )
@@ -130,6 +160,9 @@ static int leto_tlsSocket( SSL * ssl, HB_SOCKET socket )
 int leto_tlsEnabled( void )
 {
    const char * mode = getenv( "LETO_TRANSPORT" );
+#if defined( LETO_TLS_OPTIONAL )
+   return mode && strcmp( mode, "tls" ) == 0;
+#endif
    /* Only the exact legacy value opts out. Unknown values fail closed. */
    return ! mode || strcmp( mode, "legacy" ) != 0;
 }
@@ -165,8 +198,6 @@ static int leto_tlsHandshake( SSL * ssl, HB_SOCKET socket, int server, int timeo
    int result = 0;
 #if ! defined( HB_OS_WIN )
    int original = 0;
-   if( socket >= FD_SETSIZE )
-      return 0;
 #endif
    if( ! leto_tlsNonblocking( socket, 1
 #if ! defined( HB_OS_WIN )
@@ -174,14 +205,24 @@ static int leto_tlsHandshake( SSL * ssl, HB_SOCKET socket, int server, int timeo
 #endif
                               ) )
       return 0;
+   if( ! server )
+   {
+      BIO_set_callback_arg( SSL_get_rbio( ssl ), ( char * ) &socket );
+      BIO_set_callback_ex( SSL_get_rbio( ssl ), leto_tlsBeforeRead );
+   }
    for( ;; )
    {
       int rc;
       ERR_clear_error();
       rc = server ? SSL_accept( ssl ) : SSL_connect( ssl );
       int err;
+#if defined( HB_OS_WIN )
       fd_set reads, writes;
       struct timeval tv;
+#else
+      struct pollfd wait;  /* select() is limited to the first 1024 handles */
+      int ready;
+#endif
       if( rc == 1 )
       {
          result = 1;
@@ -206,6 +247,7 @@ static int leto_tlsHandshake( SSL * ssl, HB_SOCKET socket, int server, int timeo
          }
          break;
       }
+#if defined( HB_OS_WIN )
       FD_ZERO( &reads );
       FD_ZERO( &writes );
       if( err == SSL_ERROR_WANT_READ )
@@ -216,6 +258,21 @@ static int leto_tlsHandshake( SSL * ssl, HB_SOCKET socket, int server, int timeo
       tv.tv_usec = ( timeout % 1000 ) * 1000;
       if( select( ( int ) socket + 1, &reads, &writes, NULL, &tv ) <= 0 )
          break;
+#else
+      wait.fd = socket;
+      wait.events = err == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT;
+      wait.revents = 0;
+      do
+         ready = poll( &wait, 1, timeout );
+      while( ready < 0 && errno == EINTR );
+      if( ready <= 0 )
+         break;
+#endif
+   }
+   if( ! server )
+   {
+      BIO_set_callback_ex( SSL_get_rbio( ssl ), NULL );
+      BIO_set_callback_arg( SSL_get_rbio( ssl ), NULL );
    }
    if( ! leto_tlsNonblocking( socket, 0
 #if ! defined( HB_OS_WIN )
@@ -381,6 +438,18 @@ done:
    return result;
 }
 
+static char s_tlsClientCA[ 4096 ];
+static int s_tlsClientSet;
+
+int leto_tlsSetClientCA( const char * ca )
+{
+   if( ! ca || strlen( ca ) >= sizeof( s_tlsClientCA ) )
+      return 0;
+   strcpy( s_tlsClientCA, ca );
+   s_tlsClientSet = 1;
+   return 1;
+}
+
 static SSL_CTX * leto_tlsContext( int server )
 {
    SSL_CTX * ctx;
@@ -388,6 +457,9 @@ static SSL_CTX * leto_tlsContext( int server )
 
    if( server )
       return leto_tlsContextFiles( 1, leto_tlsServerFile( 0 ), leto_tlsServerFile( 1 ) );
+
+   if( s_tlsClientSet )
+      return leto_tlsContextFiles( 0, s_tlsClientCA, NULL );
 
    /* Read through Harbour so hb_SetEnv() changes are visible on Windows. */
    ca = hb_getenv( "LETO_TLS_CA" );
@@ -630,6 +702,63 @@ fail:
    sk_X509_pop_free( chain, X509_free );
    SSL_free( ssl );
    return NULL;
+}
+
+int leto_tlsServerReady( char * reason, unsigned long size )
+{
+   const char * cert = leto_tlsServerFile( 0 );
+   const char * key = leto_tlsServerFile( 1 );
+   SSL_CTX * ctx;
+   unsigned long code;
+   if( ! cert || ! *cert || ! key || ! *key )
+   {
+      hb_strncpy( reason, "no certificate or no private key is set", size - 1 );
+      return 0;
+   }
+   ERR_clear_error();
+   ctx = leto_tlsContext( 1 );
+   if( ctx )
+   {
+      SSL_CTX_free( ctx );
+      return 1;
+   }
+   code = ERR_peek_last_error();
+   if( code )
+      ERR_error_string_n( code, reason, size );
+   else
+      hb_strncpy( reason, "certificate or private key not found, or they do not fit together", size - 1 );
+   ERR_clear_error();
+   return 0;
+}
+
+void * leto_tlsConnectOwn( HB_SOCKET socket, int timeout )
+{
+   const char * file = leto_tlsServerFile( 0 );
+   BIO * bio = file && *file ? BIO_new_file( file, "r" ) : NULL;
+   X509 * own = bio ? PEM_read_bio_X509( bio, NULL, NULL, NULL ) : NULL;
+   SSL_CTX * ctx = own ? SSL_CTX_new( TLS_client_method() ) : NULL;
+   SSL * ssl = NULL;
+   int ok = 0;
+   BIO_free( bio );
+   if( ctx && SSL_CTX_set_min_proto_version( ctx, TLS1_3_VERSION ) &&
+       SSL_CTX_set_ciphersuites( ctx, "TLS_CHACHA20_POLY1305_SHA256" ) )
+      ssl = SSL_new( ctx );
+   if( ssl && leto_tlsSocket( ssl, socket ) &&
+       leto_tlsHandshake( ssl, socket, 0, timeout > 0 ? timeout : 10000, NULL ) )
+   {
+      X509 * peer = SSL_get1_peer_certificate( ssl );
+      ok = peer && X509_cmp( peer, own ) == 0;
+      X509_free( peer );
+   }
+   if( ! ok )
+   {
+      SSL_free( ssl );
+      ssl = NULL;
+   }
+   SSL_CTX_free( ctx );
+   X509_free( own );
+   ERR_clear_error();
+   return ssl;
 }
 
 void * leto_tlsAccept( HB_SOCKET socket, int timeout, LETO_TLS_ERROR * error )

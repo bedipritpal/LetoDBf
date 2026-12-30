@@ -52,6 +52,7 @@
 #endif
 #include "hbapi.h"
 #include "letoauth.h"
+#include "letoline.h"
 
 #if defined( LETO_AUTH )
 
@@ -89,6 +90,7 @@ struct _LETOAUTH
    HB_BOOL          fServer;
    HB_BOOL          fEnded;                     /* closed by the other side */
    HB_BOOL          fHello;                     /* the second socket has come */
+   HB_BOOL          fGreeting;                  /* a plain greeting may come before TLS */
    HB_U64           nDeadline;                  /* 0 = none, else leto_authTicks() */
    unsigned char    aBinding[ LETO_AUTH_BIND ];
    /* second socket */
@@ -195,6 +197,14 @@ static int leto_authBioRead( BIO * bio, char * pBuffer, int iLen )
    int        iRet;
 
    BIO_clear_flags( bio, BIO_FLAGS_RWS | BIO_FLAGS_SHOULD_RETRY );
+   if( pAuth->fGreeting )
+   {
+      HB_U64 nNow = leto_authTicks();
+
+      if( leto_lineSkip( pAuth->hSocket, pAuth->nDeadline > nNow ? ( int ) ( pAuth->nDeadline - nNow ) : 0 ) <= 0 )
+         return -1;
+      pAuth->fGreeting = HB_FALSE;
+   }
    do
    {
       if( ! leto_authTimeLeft( pAuth ) )
@@ -254,8 +264,11 @@ static void leto_authClientInit( void )
 {
    SSL_CTX * ctx = SSL_CTX_new( TLS_client_method() );
 
+   static const unsigned char s_mark[] = "\xC" LETO_LINE_MARK;  /* length ahead */
+
    /* any certificate is accepted, see letoauth.h */
-   if( ctx && SSL_CTX_ctrl( ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_3_VERSION, NULL ) == 1 )
+   if( ctx && SSL_CTX_ctrl( ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_3_VERSION, NULL ) == 1 &&
+       SSL_CTX_set_alpn_protos( ctx, s_mark, sizeof( s_mark ) - 1 ) == 0 )
    {
       SSL_CTX_ctrl( ctx, SSL_CTRL_SET_SESS_CACHE_MODE, SSL_SESS_CACHE_OFF, NULL );
       SSL_CTX_ctrl( ctx, SSL_CTRL_SET_READ_AHEAD, 1, NULL );
@@ -305,6 +318,7 @@ LETOAUTH * leto_authNew( HB_SOCKET hSocket, void * ctx, int iTimeOut )
 #endif
    pAuth->hSocket = hSocket;
    pAuth->fServer = ctx != NULL;
+   pAuth->fGreeting = ctx == NULL;
 
    ERR_clear_error();
    pAuth->ssl = SSL_new( ctx ? ( SSL_CTX * ) ctx : s_pClientCtx );
