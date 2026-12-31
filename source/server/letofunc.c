@@ -218,8 +218,6 @@ static HB_FHANDLE s_hLogFile = FS_ERROR;
 static HB_FOFFSET s_fOffSync = 0;
 
 
-static PHB_ITEM s_pThxArray = NULL;
-static HB_COND_NEW( s_ThxCond );
 static HB_CRITICAL_NEW( s_ThxMtx );
 
 /* ToDo: make a static struct over all one time set config settings, instead each as single static */
@@ -1172,7 +1170,15 @@ static AREAP leto_RequestArea( HB_ULONG ulAreaID, HB_BOOL bMemIO, const char * s
          pArea = ( AREAP ) hb_rddGetWorkAreaPointer( ( int ) ulAreaID );
    }
    else
-      pArea = hb_rddRequestArea( szRealAlias, NULL, HB_TRUE, s_ulTimeOut );
+   {
+      int iArea = 0;
+      /* A JOIN can leave a shared physical area attached on this thread
+       * through another handle. Reuse it before requesting a detached area. */
+      if( hb_rddGetAliasNumber( szRealAlias, &iArea ) == HB_SUCCESS && iArea > 0 )
+         pArea = ( AREAP ) hb_rddGetWorkAreaPointer( iArea );
+      if( ! pArea )
+         pArea = hb_rddRequestArea( szRealAlias, NULL, HB_TRUE, s_ulTimeOut );
+   }
 
    if( pArea )
    {
@@ -1221,7 +1227,19 @@ static HB_BOOL leto_DetachArea( PAREASTRU pAStru )
       {
          bRetVal = ( hb_rddDetachArea( pArea, NULL ) == HB_SUCCESS );
          if( bRetVal )
+         {
+            PUSERSTRU pUStru = letoGetUStru();
+            PLETO_LIST_ITEM pItem = pUStru ? pUStru->AreasList.pItem : NULL;
             pAStru->bNotDetached = HB_FALSE;
+            /* Several client handles may refer to the same physical area. */
+            while( pItem )
+            {
+               PAREASTRU pOther = ( PAREASTRU ) ( pItem + 1 );
+               if( pOther->pTStru == pAStru->pTStru )
+                  pOther->bNotDetached = HB_FALSE;
+               pItem = pItem->pNext;
+            }
+         }
       }
       else
       {
@@ -4389,6 +4407,12 @@ static HB_BOOL leto_CloseArea( PUSERSTRU pUStru, PAREASTRU pAStru )
 
    HB_GC_LOCKT();
 
+   if( ! s_bNoSaveWA && pAStru->ulAreaID != pTStru->ulAreaID )
+   {
+      char szHandle[ 32 ];
+      leto_MakeAlias( pAStru->ulAreaID, szHandle );
+      leto_DelAreaID( szHandle );
+   }
    pTStru->ulAreas--;
    if( ! pTStru->ulAreas )  /* close table if this was last area for it */
    {
@@ -5030,8 +5054,8 @@ void leto_CloseUS( PUSERSTRU pUStru )
    leto_mutex_release( pUStru );
 
    s_uiUsersCurr--;
-   if( ( HB_USHORT ) ( ( pUStru - s_users ) / sizeof( USERSTRU ) ) < s_uiUsersFree )
-      s_uiUsersFree = ( HB_USHORT ) ( ( pUStru - s_users ) / sizeof( USERSTRU ) );
+   if( ( HB_USHORT ) ( pUStru - s_users ) < s_uiUsersFree )
+      s_uiUsersFree = ( HB_USHORT ) ( pUStru - s_users );
 
    pUStru->iUserStru = 0;
    if( pUStru->hSocketErr != HB_NO_SOCKET )
@@ -9847,6 +9871,7 @@ static PHB_ITEM leto_dbEvalJoinAdd( PUSERSTRU pUStru, const char * ptr, AREAP pA
    char         szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ] = { 0 };
    char *       pAlias, * pTmp;
    const char * ptr1, * ptr2;
+   PAREASTRU    pMasterAStru = pUStru->pCurAStru, pJoinAStru;
    int          iArea;
    PHB_ITEM     pOne, pBlock, pJoins = hb_itemArrayNew( 0 );
    HB_BOOL      bNeedKey, bValid = HB_TRUE;
@@ -9902,14 +9927,22 @@ static PHB_ITEM leto_dbEvalJoinAdd( PUSERSTRU pUStru, const char * ptr, AREAP pA
             ptr1++;
          }
          ulLen = ( HB_ULONG ) ( ptr2 - ptr1 );
-         memcpy( szAlias, ptr1, HB_MIN( ulLen, HB_RDD_MAX_ALIAS_LEN ) );
-         strcpy( szAlias + HB_MIN( ulLen, HB_RDD_MAX_ALIAS_LEN - 2 ), "->" );
+         ulLen = HB_MIN( ulLen, HB_RDD_MAX_ALIAS_LEN - 2 );
+         memcpy( szAlias, ptr1, ulLen );
+         szAlias[ ulLen ] = '\0';
+         pJoinAStru = leto_FindAlias( pUStru, szAlias );
+         if( pJoinAStru && pMasterAStru && pJoinAStru != pMasterAStru )
+            leto_SelectArea( pUStru, pJoinAStru->ulAreaID );
+         strcpy( szAlias + ulLen, "->" );
          ulLen += 2;
          pAlias = leto_AliasTranslate( pUStru, szAlias, &ulLen );
          memcpy( szAlias, pAlias, ulLen - 2 );
          szAlias[ ulLen - 2 ] = '\0';
          hb_xfree( pAlias );
          hb_rddGetAliasNumber( szAlias, &iArea );
+         if( pJoinAStru && pMasterAStru && pJoinAStru != pMasterAStru &&
+             ! leto_SelectArea( pUStru, pMasterAStru->ulAreaID ) )
+            iArea = 0;
          if( iArea )
          {
 
@@ -9918,6 +9951,7 @@ static PHB_ITEM leto_dbEvalJoinAdd( PUSERSTRU pUStru, const char * ptr, AREAP pA
                if( s_iDebugMode > 0 )
                   leto_wUsLog( pUStru, -1, "ERROR leto_dbEvalJoinAdd() JOIN on WA %s as %.*s JOIN: %.*s : pointing to master WA", szAlias, ptr1 - ptr - 1, ptr );
                bValid = HB_FALSE;
+               hb_itemRelease( pOne );
                break;
             }
             hb_arraySetPtr( pOne, 2, hb_rddGetWorkAreaPointer( ( HB_AREANO ) iArea ) );
@@ -11392,8 +11426,9 @@ static void leto_Dbeval( PUSERSTRU pUStru, char * szData )
    AREAP      pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
    DBEVALINFO pEvalInfo;
    HB_ERRCODE errCode = HB_FAILURE;
-   PHB_ITEM   pFor = NULL, pWhile = NULL, pNext = NULL, pRec = NULL, pRest = NULL;
+   PHB_ITEM   pFor = NULL, pWhile = NULL, pNext = NULL, pRec = NULL, pRest = NULL, pOrderBlock = NULL;
    HB_ULONG   ulRecNo;
+   HB_U32     ulSortFields = 0;
    HB_BOOL    bValid = HB_TRUE;
    HB_BOOL    bResultAsArr, bNeedLock, bStay;
    HB_U32     uiLen;
@@ -11457,6 +11492,34 @@ static void leto_Dbeval( PUSERSTRU pUStru, char * szData )
       pEvalInfo.dbsci.lpstrFor = leto_dbEvalJoinAdd( pUStru, ptr, pArea );
       if( ! pEvalInfo.dbsci.lpstrFor )
          bValid = HB_FALSE;
+   }
+   {
+      const char * pDataEnd = ( const char * ) pUStru->pBuffer + pUStru->ulDataLen;
+
+      if( pDataEnd >= ( const char * ) pUStru->pBuffer + 20 )
+      {
+         const char * pTrailer = pDataEnd - 8;
+         HB_U32 ulSortLen = HB_GET_LE_UINT32( pTrailer );
+
+         if( ! memcmp( pTrailer + 4, "TRSL", 4 ) && ulSortLen &&
+             ulSortLen <= LETO_MAX_RECV_BLOCK &&
+             ( HB_SIZE ) ( pDataEnd - ( const char * ) pUStru->pBuffer ) >= ( HB_SIZE ) ulSortLen + 20 )
+         {
+            pTrailer -= ( HB_SIZE ) ulSortLen + 12;
+            ulSortFields = HB_GET_LE_UINT32( pTrailer + 8 );
+            if( ! memcmp( pTrailer, "LSRT", 4 ) && HB_GET_LE_UINT32( pTrailer + 4 ) == ulSortLen &&
+                ulSortFields && ulSortFields <= 100000 )
+            {
+               pOrderBlock = leto_mkCodeBlock( pUStru, pTrailer + 12, ulSortLen, HB_FALSE );
+               if( ! pOrderBlock || ! HB_IS_BLOCK( pOrderBlock ) )
+                  bValid = HB_FALSE;
+            }
+            else
+               bValid = HB_FALSE;
+         }
+         else if( ! memcmp( pTrailer + 4, "TRSL", 4 ) )
+            bValid = HB_FALSE;
+      }
    }
 
    hb_xvmSeqEnd();
@@ -11530,6 +11593,56 @@ static void leto_Dbeval( PUSERSTRU pUStru, char * szData )
       errCode = leto_dbEval( pUStru, pArea, &pEvalInfo, bNeedLock ? pUStru->iLockTimeOut : -1, bStay );
    }
 
+   if( errCode == HB_SUCCESS && pOrderBlock )
+   {
+      PHB_DYNS pSort = hb_dynsymFindName( "ASORT" );
+
+      if( ! HB_IS_ARRAY( pArea->valResult ) || ! pSort )
+         errCode = HB_FAILURE;
+      else
+      {
+         if( hb_arrayLen( pArea->valResult ) > 1 )
+         {
+            hb_xvmSeqBegin();
+            hb_vmPushDynSym( pSort );
+            hb_vmPushNil();
+            hb_vmPush( pArea->valResult );
+            hb_vmPushNil();
+            hb_vmPushNil();
+            hb_vmPush( pOrderBlock );
+            hb_vmDo( 4 );
+            hb_xvmSeqEnd();
+         }
+         if( pUStru->iHbError )
+            errCode = HB_FAILURE;
+         else
+         {
+            HB_SIZE nRow;
+
+            for( nRow = 1; nRow <= hb_arrayLen( pArea->valResult ); ++nRow )
+            {
+               PHB_ITEM pRow = hb_arrayGetItemPtr( pArea->valResult, nRow );
+
+               if( ! HB_IS_ARRAY( pRow ) || hb_arrayLen( pRow ) < ulSortFields )
+               {
+                  errCode = HB_FAILURE;
+                  break;
+               }
+               hb_arraySize( pRow, ulSortFields );
+            }
+            if( errCode == HB_SUCCESS )
+            {
+               PHB_ITEM pSorted = hb_itemArrayNew( 2 );
+
+               hb_arraySetC( pSorted, 1, "LETO_DBEVAL_SORTED_V1" );
+               hb_arraySet( pSorted, 2, pArea->valResult );
+               hb_itemRelease( pArea->valResult );
+               pArea->valResult = pSorted;
+            }
+         }
+      }
+   }
+
    if( errCode == HB_SUCCESS )
    {
       HB_SIZE  nSize;
@@ -11573,6 +11686,8 @@ static void leto_Dbeval( PUSERSTRU pUStru, char * szData )
       hb_vmDestroyBlockOrMacro( pEvalInfo.dbsci.itmCobFor );
    if( pEvalInfo.dbsci.itmCobWhile )
       hb_vmDestroyBlockOrMacro( pEvalInfo.dbsci.itmCobWhile );
+   if( pOrderBlock )
+      hb_vmDestroyBlockOrMacro( pOrderBlock );
    hb_itemRelease( pEvalInfo.abBlock );
    pEvalInfo.abBlock = NULL;
    hb_itemRelease( pFor );
@@ -11580,18 +11695,10 @@ static void leto_Dbeval( PUSERSTRU pUStru, char * szData )
    hb_itemRelease( pNext );
    hb_itemRelease( pRec );
    hb_itemRelease( pRest );
+   /* Join blocks are owned by the array. Its elements are not heap items
+      and must not be passed to hb_vmDestroyBlockOrMacro(). */
    if( pEvalInfo.dbsci.lpstrFor )  /* pJoins */
-   {
-      nPos = 0;
-      while( ++nPos <= hb_arrayLen( pEvalInfo.dbsci.lpstrFor ) )
-      {
-         PHB_ITEM pJoin = hb_arrayGetItemPtr( pEvalInfo.dbsci.lpstrFor, nPos );
-
-         if( hb_arrayGetType( pJoin, 3 ) & HB_IT_BLOCK )
-            hb_vmDestroyBlockOrMacro( hb_arrayGetItemPtr( pJoin, 3 ) );
-      }
       hb_itemRelease( pEvalInfo.dbsci.lpstrFor );
-   }
 }
 
 /* leto_udf() leto_DbEval( cbBlock, cbFor, cbWhile, nNext, nRec, lRest[, lResultArr, lNeedLock, lBackward, lStay, cJoin ] ) */
@@ -11609,6 +11716,12 @@ HB_FUNC( LETO_DBEVAL )
    HB_BOOL    bBackward = hb_parldef( 9, HB_FALSE );
    HB_BOOL    bStay = hb_parldef( 10, HB_TRUE );
    HB_BOOL    bValid = pArea ? HB_TRUE : HB_FALSE;
+
+   if( ! pArea )
+   {
+      hb_retl( HB_FALSE );
+      return;
+   }
 
    memset( &pEvalInfo, 0, sizeof( DBEVALINFO ) );
 
@@ -14974,9 +15087,18 @@ static void leto_Set( PUSERSTRU pUStru, char * szData )
          case 1000 + HB_SET_PATH:
          case 1000 + HB_SET_DEFAULT:
             {
-               HB_SIZE  nLen = strlen( pAreaID ), nPos = 4;
-               PHB_ITEM pReturn = hb_itemNew( NULL );
+               HB_SIZE  nLen, nPos = 4;
+               PHB_ITEM pReturn;
                char *   pSubPath, * szResult;
+
+               if( ! pAreaID )
+               {
+                  leto_SendAnswer2( pUStru, szErr2, 4, HB_FALSE, 1000 );
+                  return;
+               }
+
+               nLen = strlen( pAreaID );
+               pReturn = hb_itemNew( NULL );
 
                iCmd -= 1000;
                hb_setGetItem( ( HB_set_enum ) iCmd, pReturn, NULL, NULL );
@@ -15949,6 +16071,50 @@ static void letoPutDouble( char * ptr, PHB_ITEM pItem, double dSum, HB_SHORT iDe
       hb_xfree( buffer );
 }
 
+/* Decode optional aggregate scopes only after a valid order is selected. */
+static HB_BOOL leto_AggregateScopes( AREAP pArea, PAREASTRU pAStru,
+                                     const char * pOrder, const char * pFlag,
+                                     HB_ULONG ulDataLen, PHB_ITEM * ppTop,
+                                     PHB_ITEM * ppBottom )
+{
+   const char * pEnd = pOrder + ulDataLen;
+   const char * ptr;
+   int iKeyLen;
+
+   if( pFlag >= pEnd || pEnd - pFlag < 2 )
+      return HB_FALSE;
+   ptr = pFlag + 2;
+   if( ptr >= pEnd )
+      return HB_TRUE;
+
+   iKeyLen = ( HB_UCHAR ) *ptr++;
+   if( ! iKeyLen )
+      return HB_TRUE;
+   if( ! pAStru || ! pAStru->pTagCurrent || ! pAStru->pTagCurrent->pIStru ||
+       pEnd - ptr < iKeyLen )
+      return HB_FALSE;
+
+   {
+      const char * pTop = ptr;
+      int iTopLen = iKeyLen;
+
+      if( pAStru->pTagCurrent->pIStru->cKeyType == 'D' && iTopLen > 8 )
+         return HB_FALSE;
+      ptr += iKeyLen;
+      /* A zero bottom length can be the terminating byte of the request. */
+      iKeyLen = ptr < pEnd ? ( HB_UCHAR ) *ptr++ : 0;
+      if( pEnd - ptr < iKeyLen ||
+          ( pAStru->pTagCurrent->pIStru->cKeyType == 'D' && iKeyLen > 8 ) )
+         return HB_FALSE;
+      *ppTop = leto_KeyToItem( pArea, pTop, iTopLen, pOrder,
+                               pAStru->pTagCurrent->pIStru->cKeyType );
+   }
+   if( iKeyLen )
+      *ppBottom = leto_KeyToItem( pArea, ptr, iKeyLen, pOrder,
+                                 pAStru->pTagCurrent->pIStru->cKeyType );
+   return HB_TRUE;
+}
+
 static void leto_GroupBy( PUSERSTRU pUStru, char * szData )
 {
    AREAP        pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
@@ -15956,7 +16122,7 @@ static void leto_GroupBy( PUSERSTRU pUStru, char * szData )
    char       * pGroup, * pFields, * pFilter, * pFlag;
    HB_ULONG     ulDataLen = strlen( szData );
 
-   if( ! pArea || leto_GetParam( szData, &pGroup, &pFields, &pFilter, &pFlag, NULL ) < 5 )
+   if( ! pArea || ! pUStru->pCurAStru || leto_GetParam( szData, &pGroup, &pFields, &pFilter, &pFlag, NULL ) < 5 )
       leto_SendAnswer( pUStru, szErr2, 4 );
    else
    {
@@ -15970,7 +16136,7 @@ static void leto_GroupBy( PUSERSTRU pUStru, char * szData )
       HB_USHORT    uiCount = 0, uiAllocated = 10, uiIndex, uiGroup;
       HB_BOOL      bEnd = HB_FALSE;
       VALGRP *     pSumFields = ( VALGRP * ) hb_xgrab( sizeof( VALGRP ) * uiAllocated );
-      int          iKeyLen, iDec;
+      int          iDec;
       char         szFieldName[ HB_SYMBOL_NAME_LEN + 1 ];
       PHB_ITEM     pValFilter, pNumItem;
       PHB_ITEM     pGroupBlock = NULL;
@@ -16087,28 +16253,15 @@ static void leto_GroupBy( PUSERSTRU pUStru, char * szData )
 
          leto_SetFocusIf( pUStru->pCurAStru, pArea, pOrder );
 
-         ptr = pFlag + 2;
-         if( ptr < pOrder + ulDataLen )
-         {
-            iKeyLen = ( ( ( HB_UCHAR ) *ptr++ ) & 0xFF );
-
-            if( iKeyLen )
-            {
-               pTopScope = leto_KeyToItem( pArea, ptr, iKeyLen, pOrder,
-                                           pAStru->pTagCurrent->pIStru->cKeyType );
-               ptr += iKeyLen;
-               iKeyLen = ( ( ( HB_UCHAR ) *ptr++ ) & 0xFF );
-               if( iKeyLen && ptr < pOrder + ulDataLen )
-                  pBottomScope = leto_KeyToItem( pArea, ptr, iKeyLen, pOrder,
-                                                 pAStru->pTagCurrent->pIStru->cKeyType );
-            }
-         }
+         if( ! leto_AggregateScopes( pArea, pAStru, pOrder, pFlag, ulDataLen,
+                                     &pTopScope, &pBottomScope ) )
+            pUStru->iHbError = 4;
 
          hb_xvmSeqBegin();
 
-         if( *pFilter != '\0' )
+         if( ! pUStru->iHbError && *pFilter != '\0' )
             pFilterBlock = leto_mkCodeBlock( pUStru, pFilter, strlen( pFilter ), HB_FALSE );
-         if( pFilterBlock == NULL && ! ( ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) ) )
+         if( ! pUStru->iHbError && pFilterBlock == NULL && ! ( ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) ) )
             leto_SetFilter( pAStru, pArea, pUStru );
 
          while( ! pUStru->iHbError )
@@ -16371,7 +16524,7 @@ static void leto_Sum( PUSERSTRU pUStru, char * szData )
    char       * pFields, * pFilter, * pFlag;
    HB_ULONG     ulDataLen = strlen( szData );
 
-   if( ! pArea || leto_GetParam( szData, &pFields, &pFilter, &pFlag, NULL ) < 4 )
+   if( ! pArea || ! pUStru->pCurAStru || leto_GetParam( szData, &pFields, &pFilter, &pFlag, NULL ) < 4 )
       leto_SendAnswer( pUStru, szErr2, 4 );
    else
    {
@@ -16390,7 +16543,7 @@ static void leto_Sum( PUSERSTRU pUStru, char * szData )
       SUMSTRU *    pSums;
       HB_USHORT    uiCount = 0, uiAllocated = 10, uiIndex;
       HB_BOOL      bEnd = HB_FALSE;
-      int          iKeyLen, iDec;
+      int          iDec;
       char         szFieldName[ HB_SYMBOL_NAME_LEN + 1 ];
       PHB_ITEM     pValFilter, pNumItem;
       PHB_ITEM     pItem = hb_itemNew( NULL );
@@ -16465,28 +16618,15 @@ static void leto_Sum( PUSERSTRU pUStru, char * szData )
 
       leto_SetFocusIf( pUStru->pCurAStru, pArea, pOrder );
 
-      ptr = pFlag + 2;
-      if( ptr < pOrder + ulDataLen )
-      {
-         iKeyLen = ( ( ( HB_UCHAR ) *ptr++ ) & 0xFF );
-
-         if( iKeyLen )
-         {
-            pTopScope = leto_KeyToItem( pArea, ptr, iKeyLen, pOrder,
-                                        pAStru->pTagCurrent->pIStru->cKeyType );
-            ptr += iKeyLen;
-            iKeyLen = ( ( ( HB_UCHAR ) *ptr++ ) & 0xFF );
-            if( iKeyLen && ptr < pOrder + ulDataLen )
-               pBottomScope = leto_KeyToItem( pArea, ptr, iKeyLen, pOrder,
-                                              pAStru->pTagCurrent->pIStru->cKeyType );
-         }
-      }
+      if( ! leto_AggregateScopes( pArea, pAStru, pOrder, pFlag, ulDataLen,
+                                  &pTopScope, &pBottomScope ) )
+         pUStru->iHbError = 4;
 
       hb_xvmSeqBegin();
 
-      if( *pFilter != '\0' )
+      if( ! pUStru->iHbError && *pFilter != '\0' )
          pFilterBlock = leto_mkCodeBlock( pUStru, pFilter, strlen( pFilter ), HB_FALSE );
-      if( pFilterBlock == NULL && ! ( ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) ) )
+      if( ! pUStru->iHbError && pFilterBlock == NULL && ! ( ( s_bNoSaveWA && ! pAStru->pTStru->bMemIO ) ) )
          leto_SetFilter( pAStru, pArea, pUStru );
 
       while( ! pUStru->iHbError )
@@ -17064,26 +17204,34 @@ static void leto_TransNoSort( PUSERSTRU pUStru, char * szData )
    leto_Trans( pUStru, szData, HB_FALSE );
 }
 
+typedef struct
+{
+   PUSERSTRU pUStru;
+   PHB_ITEM  pArray;
+} LETO_UDF_THREAD, * PLETO_UDF_THREAD;
+
 /* the thread for 'headless' UDF threads */
 static HB_THREAD_STARTFUNC( threadX )
 {
-   PUSERSTRU pUStru = ( PUSERSTRU ) Cargo;
+   PLETO_UDF_THREAD pTask = ( PLETO_UDF_THREAD ) Cargo;
+   PUSERSTRU pUStru = pTask->pUStru;
    PHB_ITEM volatile pArray = NULL;
    PHB_DYNS  pSym = hb_dynsymFindName( pUStru->szLastRequest );
    jmp_buf   jbX;
    volatile HB_BOOL fDamaged = HB_FALSE;
+
+   /* The creator finishes setting up the thread handle before we proceed.
+      Each task owns its arguments, even when several UDFs start together. */
+   hb_threadEnterCriticalSection( &s_ThxMtx );
+   pArray = pTask->pArray;
+   hb_xfree( pTask );
+   hb_threadLeaveCriticalSection( &s_ThxMtx );
 
    leto_vmThreadInit();
    leto_initSet();
 
    pUStru->llLastAct = leto_MilliSec();
    pUStru->bRpcMode = HB_TRUE;
-
-   hb_threadEnterCriticalSection( &s_ThxMtx );
-   if( s_pThxArray && HB_IS_ARRAY( s_pThxArray ) )
-      pArray = hb_arrayClone( s_pThxArray );
-   hb_threadCondBroadcast( &s_ThxCond );
-   hb_threadLeaveCriticalSection( &s_ThxMtx );
 
    /* set TSD pUStru for the following UDF call */
    letoSetUStru( pUStru );
@@ -17256,6 +17404,8 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
          if( uCommand == 9 )  /* run command in extra thread */
          {
             PUSERSTRU pUStruT = leto_InitUS( HB_NO_SOCKET );
+            PLETO_UDF_THREAD pTask;
+            HB_BOOL bStarted;
 
             if( ! pUStruT )
             {
@@ -17269,33 +17419,37 @@ static void leto_Udf( PUSERSTRU pUStru, char * szData, HB_ULONG ulAreaID )
 
             pUStruT->cdpage = hb_vmCDP();
             strcpy( pUStruT->szDriver, pUStru->szDriver );
+            strncpy( ( char * ) pUStruT->szExename, pp4, 20 );
+            strncpy( pUStruT->szLastRequest, pp4, 63 );
+            pUStruT->szExename[ 20 ] = '\0';
+            pUStruT->szLastRequest[ 63 ] = '\0';
+
+            pTask = ( PLETO_UDF_THREAD ) hb_xgrab( sizeof( LETO_UDF_THREAD ) );
+            pTask->pUStru = pUStruT;
+            pTask->pArray = pArray;
+            pArray = NULL;
+
             hb_threadEnterCriticalSection( &pUStru->pMutex );
             hb_threadEnterCriticalSection( &s_ThxMtx );
-            if( pArray )
-            {
-               s_pThxArray = pArray;
-               pArray = NULL;
-               strncpy( ( char * ) pUStruT->szExename, pp4, 20 );
-               strncpy( pUStruT->szLastRequest, pp4, 63 );
-               pUStruT->szExename[ strlen( ( char * ) pUStruT->szExename ) ] = '\0';
-            }
-            pUStruT->hThread = hb_threadCreate( &pUStruT->hThreadID, threadX, ( void * ) pUStruT );
-            if( pUStruT->hThread )
+            pUStruT->hThread = hb_threadCreate( &pUStruT->hThreadID, threadX, ( void * ) pTask );
+            bStarted = pUStruT->hThread != 0;
+            if( bStarted )
             {
                hb_threadDetach( pUStruT->hThread );
                if( s_iDebugMode > 0 )
                   leto_wUsLog( pUStru, -1, "INFO: leto_Udf threadstart with task %s() from %s:%d  connect-ID %d",
                                pp4, pUStru->szAddr, pUStru->iPort, pUStru->iUserStru );
             }
-            hb_threadCondTimedWait( &s_ThxCond, &s_ThxMtx, 2100 );
             hb_threadLeaveCriticalSection( &s_ThxMtx );
 
-            if( s_pThxArray )
+            if( ! bStarted )
             {
-               hb_itemRelease( s_pThxArray );
-               s_pThxArray = NULL;
+               if( pTask->pArray )
+                  hb_itemRelease( pTask->pArray );
+               hb_xfree( pTask );
+               leto_CloseUS( pUStruT );
             }
-            if( pUStruT->hThread )
+            if( bStarted )
                leto_SendAnswer( pUStru, "+321", 4 );
             else
                leto_SendAnswer( pUStru, szErr4, 4 );
@@ -17667,13 +17821,13 @@ static void leto_Info( PUSERSTRU pUStru, char * szData )
             if( *pp1 && ! *s_pTrigger )
             {
                if( *pp1 == '.' )
-                  hb_itemPutL( pItem, ( *( pp1 + 1 ) == 'T' ) );
+                  pItem = hb_itemPutL( pItem, ( *( pp1 + 1 ) == 'T' ) );
                else if( strlen( pp1 ) <= HB_SYMBOL_NAME_LEN )
                {
                   PHB_DYNS pTrigger = hb_dynsymFindName( pp1 );
 
                   if( pTrigger && hb_dynsymIsFunction( pTrigger ) )
-                     hb_itemPutC( pItem, pp1 );
+                     pItem = hb_itemPutC( pItem, pp1 );
                }
             }
 
@@ -18615,6 +18769,9 @@ static HB_ULONG leto_OpenTableAnswer( PUSERSTRU pUStru, char * szRawData, char *
                if( leto_InitGlobeValidCP( iTableStru, szCdp ) )
                {
                   ( s_tables + iTableStru )->ulAreas++;
+                  /* The physical RDD area is shared, but each client opening
+                   * needs its own handle within the user's area list. */
+                  ulAreaID = leto_CreateAreaID();
                   HB_GC_UNLOCKT();
                   bUnlocked = HB_TRUE;
                   leto_InitArea( pUStru, iTableStru, ulAreaID, szAlias, NULL, ulSelectID );
@@ -18970,7 +19127,7 @@ static void leto_CreateTable( PUSERSTRU pUStru, char * szRawData )
 
    if( leto_IsServerLock( pUStru ) )
       strcpy( szReply, szErrLck );
-   else if( nParam < 4 || ( nLen < 1 && ! s_bNoSaveWA ) || ! pp3 || strlen( pp3 ) < 2 )
+   else if( nParam < 4 || ! pp4 || ( nLen < 1 && ! s_bNoSaveWA ) || ! pp3 || strlen( pp3 ) < 2 )
       strcpy( szReply, szErr2 );
    else if( nLen && ! leto_PathJailOk( szRawData, nLen ) )
    {
@@ -21355,7 +21512,7 @@ HB_BOOL leto_ActionSwitch( PUSERSTRU pUStru, HB_BOOL bLock )
       HB_SYMBOL_UNUSED( pUStru );
 
    if( ! s_bProtocol )
-      return HB_FAILURE;
+      return HB_FALSE;
 
    hb_timeStampGetLocal( &iYear, &iMonth, &iDay, &iHour, &iMinute, &iSecond, &iMillis );
    sprintf( szDateTime, "letodbf_%04d%02d%02d_%02d%02d%02d.log", iYear, iMonth, iDay, iHour, iMinute, iSecond );
@@ -21376,7 +21533,7 @@ HB_BOOL leto_ActionSwitch( PUSERSTRU pUStru, HB_BOOL bLock )
       szCopy[ 0 ] = '\0';
    hb_xfree( pLogPlace );
    if( ! *szCopy )
-      return HB_FAILURE;
+      return HB_FALSE;
 
    if( bLock )
       HB_GC_LOCKG();

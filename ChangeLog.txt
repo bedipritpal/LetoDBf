@@ -59,6 +59,392 @@
       letodbf_crash.log can not be written.
   + tests/test_two_aliases.prg, tests/test_big_index.prg
 
+2026-12-31  Itamar Lins
+  + tests/test_sql_readonly_smoke.prg
+    ; Compare remote COUNT, self JOIN and GROUP BY against direct reads
+      on a small table without writing records.
+
+2026-12-31  Itamar Lins
+  ! source/client/leto_sql.prg
+    ; Reverse remote RIGHT joins and apply outer-join filters after
+      positioning joined areas. Preserve required matches in mixed joins.
+  * tests/test_sql_left_join.prg
+    + Check filtered outer-join aggregates.
+  * tests/test_sql_join_cursor.prg
+    ; Position the competing area before locking its record.
+  * README.md
+    ; Document supported HAVING comparisons.
+
+2026-12-31  Itamar Lins
+  ! source/server/letofunc.c
+    ; Give reopened shared tables distinct client handles and synchronize
+      physical area detachment across handles.
+  * tests/test_sql_transaction_remote_read.prg
+    + Keep the caller's work area open during remote SQL and verify it
+      remains selected.
+  * README.md
+    ; Update the separate-work-area documentation.
+
+2026-12-31 11:12 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Enable supported later RIGHT and FULL joins without pending changes.
+  * tests/test_sql_transaction_remote_read.prg
+    + Close the fixture work area and verify nontransactional joins,
+      including multiple LEFT prefixes, on both server configurations.
+  * README.md
+    ; Document the outstanding interference with caller-owned open DBFs.
+
+2026-12-31 11:02 UTC-0300  Itamar Lins
+  * tests/test_sql_transaction_remote_read.prg
+    + Verify duplicate matches and reversed equality in a transactional
+      FULL JOIN, including filtered detail rows and aggregates.
+
+2026-12-31 10:37 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Run a later RIGHT or FULL JOIN remotely with pending changes when
+      preceding LEFT joins preserve the original table and the outer
+      join uses its key. Support subsequent LEFT and INNER joins.
+  * tests/test_sql_transaction_remote_read.prg
+    + Cover multiple prefixes, suffixes, filters, aggregates and pending
+      deletions with later outer joins.
+  * README.md
+    ; Document the supported chains and fallback conditions.
+
+2026-12-31 10:21 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Allow RIGHT or FULL as the first join in a remote transaction chain
+      followed by LEFT or INNER joins. Preserve join order and require
+      matches for INNER joins after positioning the work areas.
+  * tests/test_sql_transaction_remote_read.prg
+    + Check preserved rows, required matches, NULL keys and filters in
+      chains with pending changes in both TLS work-area modes.
+  * README.md
+    ; Document the supported position of RIGHT and FULL joins.
+
+2026-12-31 10:15 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Run chains of LEFT and INNER JOINs remotely with pending changes.
+      Check join references and preserve NULL for unmatched join keys.
+  * tests/test_sql_transaction_remote_read.prg
+    + Cover matching and unmatched chains, mixed joins, filters and
+      aggregates with pending updates in both TLS work-area modes.
+  * README.md
+    ; Document the supported chains and remaining RIGHT/FULL limitations.
+
+2026-12-31 10:06 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Run single LEFT, RIGHT and FULL JOINs remotely with pending updates
+      and deletions. Reverse RIGHT JOIN to LEFT JOIN and apply the overlay
+      to both join conditions and the preserved rows.
+  * tests/test_sql_transaction_remote_read.prg
+    + Check pending key changes, deletions, unmatched rows, filters,
+      grouping and ordering in both TLS work-area modes.
+  * README.md
+    ; Document the limits of remote joins within transactions.
+
+2026-12-31 09:11 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    ! Execute a single remote FULL JOIN as two LEFT JOIN passes, including
+      unmatched rows on either side. Evaluate filters after positioning
+      the joined records and preserve NULL comparisons.
+  * tests/test_sql_aggregates.prg
+    + Cover empty sources, unmatched rows, multiple matches and filtered
+      FULL JOIN results in both TLS work-area modes.
+  * README.md
+    ; Describe FULL JOIN execution and detail ordering.
+
+2026-12-31 08:24 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+  * source/client/letocl.c
+  * include/letocl.h
+  * source/client/leto_sql.prg
+  * source/server/server.prg
+    % Send pending record updates as a query overlay for remote SQL reads,
+      including filters, inner joins and aggregates. Fall back for
+      unsupported transaction buffers and outer joins with pending changes.
+  * source/server/letofunc.c
+    ! Release JOIN blocks through their owning array to prevent invalid frees.
+  * tests/test_sql_transaction_remote_read.prg
+    + Cover pending updates, joins, grouping, deletion and rollback in both
+      TLS work-area modes.
+  * README.md
+    ; Describe remote transaction reads and their limits.
+
+2026-12-30 22:18 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+  * source/server/server.prg
+    % Finalize remote aggregate projections, HAVING and ORDER BY on the
+      LetoDBf server after grouping. Return only final projected rows and keep
+      the aggregate-state fallback for servers without the finalizer.
+    + Report remote aggregate finalization in SQL execution statistics item 4.
+  * tests/test_sql_aggregates.prg
+    + Check server-side HAVING, aggregate ORDER BY and hidden HAVING values;
+      confirm remote finalization in both TLS work-area modes.
+  * README.md
+    ; Document server-side aggregate finalization and compatibility fallback.
+
+2026-12-30 22:04 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Push supported scalar and grouped aggregate scans over same-connection
+      LETO FULL JOINs to the server, preserving unmatched rows from both sides.
+  * tests/test_sql_aggregates.prg
+    + Check FULL JOIN COUNT(*), COUNT(field), SUM and groups from both
+      unmatched sides; require zero client-side source scans.
+  * README.md
+    ; Document server-side aggregate support for same-connection FULL JOINs.
+
+2026-12-30 22:01 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Push supported scalar and grouped aggregate scans over same-connection
+      LETO RIGHT JOINs to the server, preserving NULL-extended groups.
+      Keep FULL JOIN and unsupported aggregate shapes on the Harbour fallback.
+  * tests/test_sql_aggregates.prg
+    + Check RIGHT JOIN COUNT(*), COUNT(field), SUM and grouped NULL results;
+      require zero client-side source scans for the remote queries.
+  * README.md
+    ; Document server-side aggregate support for same-connection RIGHT JOINs
+      and retain the remaining aggregate limitations.
+
+2026-12-30 21:57 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Push supported LEFT JOIN aggregate scans to the server and preserve
+      NULL extension for unmatched right-side values in COUNT/SUM/AVG
+      calculations. Keep RIGHT/FULL aggregate fallback.
+  * tests/test_sql_aggregates.prg
+    + Check LEFT JOIN COUNT(*), COUNT(field) and SUM with an unmatched source
+      row; require zero client-side source scans.
+  * README.md
+    ; Document LEFT JOIN aggregate pushdown and the remaining RIGHT/FULL
+      aggregate fallback.
+
+2026-12-30 21:52 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Push supported scalar and grouped aggregate scans over same-connection
+      LETO INNER JOINs to the server. Resolve grouping and aggregate fields
+      against source aliases and retain the fallback for outer joins.
+  * tests/test_sql_aggregates.prg
+    + Check scalar and grouped joined COUNT, SUM, AVG, MIN and MAX results and
+      require zero client-side source scans for the remote queries.
+  * README.md
+    ; Document remote INNER JOIN aggregate support and remaining client-side
+      aggregate result finalization.
+
+2026-12-30 21:39 UTC-0300  Itamar Lins
+  * source/client/leto1.c, source/client/leto_sql.prg
+    % Run supported SQL detail and aggregate reads inside the owning LETO
+      transaction on the server when the client has no buffered writes.
+      Keep the overlay-aware Harbour executor for queries after pending writes.
+  * tests/test_sql_transaction_remote_read.prg
+    + Check remote JOIN and aggregate reads before writes, then overlay-aware
+      detail and aggregate reads after pending writes, over TLS in both server
+      work-area modes.
+  * tests/test_sql_aggregates.prg
+    ; Report remote execution counters alongside a failing FULL JOIN result.
+  * README.md
+    ; Document the remaining read-your-writes client fallback.
+
+2026-12-30 21:30 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Reattach the JOIN work area before resolving its server alias when
+      work areas are detached between requests. Restore the master area after
+      alias resolution so remote joins also work with No_Save_WA=0.
+  * tests/test_sql_aggregates.prg
+    + Require remote INNER, LEFT, RIGHT and FULL JOIN execution with zero
+      client-side source scans.
+  * README.md
+    ; Document server-side join execution in both Leto work-area modes.
+
+2026-12-30 21:26 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg, source/client/letocl.c
+  * source/server/letofunc.c
+    % Execute supported LETO detail SELECT INNER, LEFT and RIGHT joins,
+      filters, projections and ORDER BY on the server. Require all source
+      work areas to share one connection and preserve NIL for unmatched
+    outer-join fields. Keep the existing LetoDbEval API and add a validated
+    optional sort trailer; remove hidden ORDER BY fields on the server before
+    serializing result rows. Validation uses No_Save_WA=1. With
+    Share_Tables=1 and No_Save_WA=0, the DBEVAL request currently returns
+    -002; this mode is not yet supported for remote JOIN execution. Queries
+    inside an active LETO transaction retain the Harbour executor until server
+    semantics match.
+  * tests/test_sql_aggregates.prg
+    + Check remote INNER, LEFT, RIGHT and FULL joins, unmatched rows, remote
+      ordering, and zero client-side source scans.
+  * README.md
+    ; Document remote detail joins, same-connection and server-mode limits.
+
+2026-12-30 19:46 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    + Accept positional parameters in LETO_SQLQuery, including typed Date
+      values for SQL WHERE comparisons and remote aggregate predicate pushdown.
+    % Evaluate supported single-table LETO detail filters and projections on
+      the server with LETO_DBEVAL; transfer only matching result values.
+  * tests/test_sql_aggregates.prg
+    + Check inclusive date parameters locally and through remote TLS, including
+      grouped aggregation and detail-query results; assert remote detail scans
+      do not visit source records in the client.
+  * README.md
+    ; Document the fifth argument, date-range syntax and remote detail plan.
+
+2026-12-30 20:10 UTC-0300  Itamar Lins
+  * include/letocl.h, source/client/leto1.c, source/client/letocl.c
+  * source/server/letofunc.c, source/client/leto_sql.prg
+    + Add an optional remote result-sort block to LETO_DBEVAL. Sort detail
+      SELECT results on the server before serialization and verify server
+      support in the response to avoid silently returning unsorted data.
+      Preserve the existing LetoDbEval C signature and add LetoDbEvalSort.
+  * tests/test_sql_aggregates.prg
+    + Check remote ascending and descending multi-column ORDER BY over TLS.
+  * README.md
+    ; Document server-side detail ordering and supported field types.
+
+2026-12-30 17:01 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Push supported single-table remote WHERE filters and GROUP BY aggregate
+      state through LETO_DBEVAL. Keep joins, transactions and unsupported
+      predicates on the existing client path.
+  * tests/test_sql_aggregates.prg
+    + Check numeric and character WHERE, grouped COUNT/SUM/AVG/MIN/MAX and OR
+      results, and verify that remote aggregate queries do not scan rows in
+      the SQL client.
+  * docs/implementation-checklist.md, docs/sql-query-optimization.md
+    ; Document the completed remote WHERE and GROUP BY aggregate pushdown and
+      its fallback conditions.
+
+2026-12-30 15:00 UTC-0300  Itamar Lins
+  * source/client/leto_sql.prg
+    % Push ungrouped remote COUNT(*), SUM and AVG through LETO_DBEVAL and
+      return only the aggregate row. Keep local DBFCDX and unsupported SQL
+      cases on the existing execution path.
+  * tests/test_sql_aggregates.prg
+    + Check scalar aggregate results and confirm the remote path does not
+      scan result rows in the client while DBFCDX behavior remains unchanged.
+  * docs/implementation-checklist.md, docs/sql-query-optimization.md
+    ; Record the implemented scope and remaining grouped/filter pushdown work.
+
+2026-12-30 14:40 UTC-0300  Itamar Lins
+  * docs/implementation-checklist.md, docs/sql-query-optimization.md
+    + Document that remote SQL aggregates currently execute in the Harbour
+      client and track bounded server-side aggregate pushdown as an open item.
+
+2026-12-30 12:27 UTC-0300  Itamar Lins
+  * source/common/common_c.c
+    ! Decode lowercase hexadecimal digits in leto_hexchar2byte, preserving
+      compatibility with uppercase hexadecimal input.
+
+2026-12-30 12:24 UTC-0300  Itamar Lins
+  * source/common/common_c.c
+    ! Format minimum signed integer values in eprintf without negating
+      the minimum value in a signed type.
+
+
+2026-12-30 12:19 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+    ! Resolve numeric LETO_DBUPDATE source areas directly and retrieve
+      their alias without changing the current work area.
+
+
+2026-12-30 12:18 UTC-0300  Itamar Lins
+  * source/client/letocl.c
+    ! Classify T fields after reading their declared length in leto_AddFields.
+
+
+2026-12-30 12:16 UTC-0300  Itamar Lins
+  * source/client/leto1.c
+    ! Resolve LETO_DBARRANGE destination aliases from the destination item
+      passed to leto_DbArrange.
+
+
+2026-12-30 12:15 UTC-0300  Itamar Lins
+  * source/client/letocl.c
+    ! Store C API codepage values in the codepage field. Read transaction
+      field length prefixes from the field payload for long strings and ANY.
+  * source/client/letomgmn.c
+    ! Calculate the decimal count from the numeric value's decimal point.
+
+
+2026-12-30 12:12 UTC-0300  Itamar Lins
+  * source/client/letomgmn.c
+    ! Release partially decoded arrays when management responses are
+      truncated in GETUSERS, GETTABLES, GETINDEX, or GETLOCKS.
+
+
+2026-12-30 12:12 UTC-0300  Itamar Lins
+  * source/client/letomgmn.c
+    ! Free the optional LETO_FILE path buffer whether the remote file exists
+      or not.
+
+
+2026-12-30 12:11 UTC-0300  Itamar Lins
+  * source/client/letocl.c
+    ! Allocate the memo request buffer after read-only and field-index checks
+      in LetoDbPutMemo.
+
+
+2026-12-30 12:09 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Reject LETOCMD_creat requests missing memo parameters before parsing
+      the memo type.
+    ; Memo table creation passed on Linux with ASan/LSan.
+
+
+2026-12-30 11:57 UTC-0300  Itamar Lins
+  * source/server/letoacc.c
+    ! Clear the previous stored password before freeing it and erase the
+      temporary SCRAM verifier on all return paths.
+    ; Account read buffers are already freed after a failed read.
+    ; Validate password changes and TLS login on Linux with ASan/LSan.
+
+
+2026-12-30 11:53 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Reject missing PATH and DEFAULT values in leto_Set before reading
+      the parameter. Preserve empty strings as valid values.
+    ; PATH and DEFAULT round trips passed on Linux with ASan/LSan.
+
+
+2026-12-30 11:51 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Return HB_FALSE from leto_ActionSwitch when protocol logging is
+      disabled or the destination path cannot fit.
+    ; Validate the disabled-protocol response on Linux with ASan/LSan.
+
+
+2026-12-30 11:49 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Return false from LETO_DBEVAL when no work area is selected,
+      before accessing the work area's result.
+    ; Validate the no-area call on Linux with ASan/LSan.
+
+
+2026-12-30 11:47 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Reject scoped SUM and GROUP BY requests when the selected index is
+      unavailable. Validate scope lengths before converting keys.
+    ; Scoped SUM and GROUP BY passed on Linux with ASan/LSan.
+
+
+2026-12-30 11:42 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Use the USERSTRU pointer difference directly when updating the first
+      free user slot.
+    ! Retain and release the DBI_TRIGGER item when setting logical values
+      or registered function names.
+    ; Validate trigger updates and connection reuse on Linux with ASan/LSan.
+
+2026-12-30 11:38 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Give each background UDF task ownership of its arguments. Remove
+      the shared argument item and timed wait, and clean up on thread
+      creation failure.
+    ; Validate argument delivery for 40 tasks from four concurrent clients
+      on Linux with ASan/LSan.
+
+2026-12-30 11:30 UTC-0300  Itamar Lins
+  * source/server/letofunc.c
+    ! Release the temporary JOIN item when the joined work area is the
+      master area. Verify repeated rejection with ASan/LSan on Linux.
+
 2026-12-30 00:11 UTC-0300  Itamar Lins
   * source/client/letocl.c, source/client/letomgmn.c
     ! Use correctly sized Harbour length variables when decoding replies

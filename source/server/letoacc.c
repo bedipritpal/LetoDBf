@@ -777,6 +777,15 @@ static HB_BOOL leto_acc_accdel( const char * szUser )
    return fRes;
 }
 
+/* Volatile writes keep the clearing of sensitive buffers from being removed. */
+static void leto_acc_clearsecret( char * pData, HB_SIZE nLen )
+{
+   volatile char * p = pData;
+
+   while( nLen-- )
+      *p++ = '\0';
+}
+
 static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
 {
    HB_USHORT uiLen = ( HB_USHORT ) strlen( szUser );
@@ -785,7 +794,10 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
 #if defined( LETO_TLS )
    char verifier[ LETO_SCRAM_VERIFIER_SIZE ];
    if( szPass && *szPass && ! leto_scramCreate( szPass, verifier ) )
+   {
+      leto_acc_clearsecret( verifier, sizeof( verifier ) );
       return HB_FALSE;
+   }
 #endif
 
    HB_GC_LOCKA();
@@ -798,14 +810,16 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
          if( uiLen == pacc->uiUslen && ! strncmp( szUser, pacc->szUser, uiLen ) )
          {
             if( pacc->szPass )
+            {
+               leto_acc_clearsecret( pacc->szPass, pacc->uiPasslen );
                hb_xfree( pacc->szPass );
+            }
             uiLen = szPass ? ( HB_USHORT ) strlen( szPass ) : 0;
             if( uiLen )
             {
 #if defined( LETO_TLS )
                pacc->szPass = hb_strdup( verifier );
                pacc->uiPasslen = ( HB_USHORT ) strlen( verifier );
-               memset( verifier, 0, sizeof( verifier ) );
 #else
                char *   pBuf = ( char * ) hb_xgrab( uiLen + 8 );
                char *   szPassword;
@@ -819,9 +833,9 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
                pacc->uiPasslen = ( HB_USHORT ) ulLen * 2;
                szPassword[ pacc->uiPasslen ] = '\0';
                pacc->szPass = szPassword;
+               leto_acc_clearsecret( pBuf, ulLen );
                hb_xfree( pBuf );
 #endif
-               s_fAccUpdated = HB_TRUE;
             }
             else
             {
@@ -836,6 +850,9 @@ static HB_BOOL leto_acc_setpass( const char * szUser, const char * szPass )
    }
    HB_GC_UNLOCKA();
 
+#if defined( LETO_TLS )
+   leto_acc_clearsecret( verifier, sizeof( verifier ) );
+#endif
    return fRes;
 }
 

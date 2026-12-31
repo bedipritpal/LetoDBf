@@ -80,6 +80,13 @@ PROCEDURE Main(cPort,cFlag)
    ELSEIF Len(rows)!=3
       failures++
    ENDIF
+   rows:=leto_SQLQuery("SELECT COUNT(*) FROM A a LEFT JOIN B b ON a.ID = b.REF WHERE b.ID IS NULL",src,@err)
+   IF ValType(rows)!="A"
+      OutStd("Filtered aggregate failed: "+err+Chr(10))
+      failures++
+   ELSEIF Len(rows)!=1 .OR. rows[1][1]!=1
+      failures++
+   ENDIF
    rows:=leto_SQLQuery("SELECT a.ID, c.ID AS CID FROM A a LEFT JOIN B b ON a.ID = b.REF " + ;
       "JOIN C c ON b.ID = c.REF",src,@err)
    IF ValType(rows)!="A"

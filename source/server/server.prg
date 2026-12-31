@@ -144,6 +144,7 @@ REQUEST LETO_FSEEK, LETO_FWRITE, LETO_FREADSTR, LETO_FREADLEN, LETO_FEOF
 
 REQUEST LETO_VARSET, LETO_VARGET, LETO_VARINCR, LETO_VARDECR, LETO_VARDEL, LETO_VARGETLIST
 REQUEST LETO_VARGETCACHED, LETO_BVALUE, LETO_BSEARCH
+REQUEST LETO_SQLTXFIELD, LETO_SQLTXDELETED
 
 REQUEST LETO_GETUSTRUID, LETO_WUSLOG, LETO_GETAPPOPTIONS
 REQUEST LETO_SELECT, LETO_SELECTAREA, LETO_ALIAS, LETO_AREAID, LETO_FTS
@@ -156,6 +157,10 @@ REQUEST __dbTotal
 REQUEST LETO_IDLESLEEP
 REQUEST LETO_UDFMUSTQUIT
 REQUEST LETO_PROCESSRUN
+REQUEST LETO_SQLAGGFINISH
+REQUEST LETO_SQLAGGLESS
+REQUEST LETO_SQLAGGCMP
+REQUEST hb_HGetDef, hb_HHasKey
 
 /* don't !! use, a ToDo to remove elch special ;-) */
 REQUEST MIXKEY
@@ -1161,4 +1166,201 @@ HB_FUNC( MIXKEY )
 }
 
 #pragma ENDDUMP
+
+/* Read a field from the per-query transaction overlay when the current
+ * record was staged by this client's transaction. Otherwise read the
+ * committed server workarea. No DBF record is modified by these helpers. */
+FUNCTION LETO_SQLTXFIELD(cGroup,cAlias,nRec,nField,nArea)
+   LOCAL aRow:=LETO_VARGET(cGroup,"TX"+cAlias+"_"+hb_ntos(nRec),NIL)
+   LOCAL nOldArea:=Select(), xValue:=NIL
+   IF ValType(aRow)=="A" .AND. Len(aRow)>=5 .AND. HB_ISARRAY(aRow[4]) .AND. HB_ISARRAY(aRow[5]) .AND. ;
+      nField>=1 .AND. nField<=Len(aRow[4]) .AND. AScan(aRow[5],nField)>0
+      RETURN aRow[4][nField]
+   ENDIF
+   IF nArea>0
+      dbSelectArea(nArea)
+      IF !Eof() .AND. nField>=1 .AND. nField<=FCount()
+         xValue:=FieldGet(nField)
+      ENDIF
+      dbSelectArea(nOldArea)
+   ENDIF
+   RETURN xValue
+
+FUNCTION LETO_SQLTXDELETED(cGroup,cAlias,nRec,nArea)
+   LOCAL aRow:=LETO_VARGET(cGroup,"TX"+cAlias+"_"+hb_ntos(nRec),NIL)
+   LOCAL nOldArea:=Select(), lDeleted:=.F.
+   IF ValType(aRow)=="A" .AND. Len(aRow)>=3
+      RETURN aRow[3]
+   ENDIF
+   IF nArea>0
+      dbSelectArea(nArea)
+      lDeleted:=!Eof() .AND. Deleted()
+      dbSelectArea(nOldArea)
+   ENDIF
+   RETURN lDeleted
+
+/* Finalize LetoSQL aggregate state on the server. The client scan block has
+ * stored typed group keys and accumulator values in a connection-owned group. */
+FUNCTION LETO_SQLAGGFINISH(cGroup)
+   LOCAL aPlan:=LETO_VARGET(cGroup,"_P"), aVars, hValues:={=>}, aVar, aItem
+   LOCAL aProjection, aGroups, aProjectionGroups, aOrders, aHaving, nVisible
+   LOCAL aRows:={}, aValues, aSort, aGroupValues, cGroupKey, xValue, aAcc
+   LOCAL n, nGroupRows:=0, nRemoteRows, lGrouped
+
+   IF ValType(aPlan)!="A" .OR. Len(aPlan)!=6
+      RETURN .F.
+   ENDIF
+   aProjection:=aPlan[1]
+   aGroups:=aPlan[2]
+   aProjectionGroups:=aPlan[3]
+   aOrders:=aPlan[4]
+   aHaving:=aPlan[5]
+   nVisible:=aPlan[6]
+   lGrouped:=Len(aGroups)>0
+   aVars:=LETO_VARGETLIST(cGroup,.T.)
+   IF ValType(aVars)!="A"
+      RETURN .F.
+   ENDIF
+   FOR EACH aVar IN aVars
+      IF ValType(aVar)=="A" .AND. Len(aVar)==2
+         hValues[aVar[1]]:=aVar[2]
+      ENDIF
+   NEXT
+   nRemoteRows:=hb_HGetDef(hValues,"_R",NIL)
+   IF lGrouped .AND. nRemoteRows==NIL
+      RETURN .F.
+   ENDIF
+   FOR EACH aVar IN aVars
+      IF ValType(aVar[1])!="C" .OR. Left(aVar[1],1)!="G"
+         LOOP
+      ENDIF
+      cGroupKey:=SubStr(aVar[1],2)
+      aGroupValues:=aVar[2]
+      IF ValType(aGroupValues)!="A" .OR. (lGrouped .AND. Len(aGroupValues)!=Len(aGroups))
+         RETURN .F.
+      ENDIF
+      IF lGrouped
+         nGroupRows+=hb_HGetDef(hValues,"R"+cGroupKey,0)
+      ENDIF
+      aValues:={}
+      FOR n:=1 TO Len(aProjection)
+         aItem:=aProjection[n]
+         IF aItem[1]!="A"
+            IF !lGrouped .OR. aProjectionGroups[n]<1 .OR. aProjectionGroups[n]>Len(aGroupValues)
+               RETURN .F.
+            ENDIF
+            xValue:=aGroupValues[aProjectionGroups[n]]
+         ELSE
+            DO CASE
+            CASE aItem[2]=="COUNT"
+               xValue:=hb_HGetDef(hValues,"C"+hb_ntos(n)+cGroupKey,0)
+            CASE aItem[2]=="SUM"
+               xValue:=NIL
+               IF hb_HGetDef(hValues,"N"+hb_ntos(n)+cGroupKey,0)>0
+                  xValue:=hb_HGetDef(hValues,"S"+hb_ntos(n)+cGroupKey,NIL)
+               ENDIF
+            CASE aItem[2]=="AVG"
+               xValue:=NIL
+               aAcc:=hb_HGetDef(hValues,"N"+hb_ntos(n)+cGroupKey,0)
+               IF aAcc>0
+                  xValue:=hb_HGetDef(hValues,"A"+hb_ntos(n)+cGroupKey,0)/aAcc
+               ENDIF
+            CASE aItem[2]=="MIN"
+               xValue:=hb_HGetDef(hValues,"M"+hb_ntos(n)+cGroupKey,NIL)
+            OTHERWISE
+               xValue:=hb_HGetDef(hValues,"X"+hb_ntos(n)+cGroupKey,NIL)
+            ENDCASE
+         ENDIF
+         AAdd(aValues,xValue)
+      NEXT
+      IF ValType(aHaving)=="A" .AND. Len(aHaving)>0 .AND. ;
+         !LETO_SQLAGGHASTEST(aHaving[1],aValues)
+         LOOP
+      ENDIF
+      aSort:={}
+      FOR n:=1 TO Len(aOrders)
+         aItem:=aOrders[n][1]
+         IF aItem[1]=="O"
+            AAdd(aSort,aValues[aItem[2]])
+         ELSEIF aItem[1]=="G"
+            AAdd(aSort,aGroupValues[aItem[2]])
+         ELSE
+            RETURN .F.
+         ENDIF
+      NEXT
+      ASize(aValues,nVisible)
+      AAdd(aRows,{aValues,aSort})
+   NEXT
+   IF lGrouped .AND. nGroupRows!=nRemoteRows
+      RETURN .F.
+   ENDIF
+   IF Len(aOrders)>0
+      ASort(aRows,,, {|aLeft,aRight| LETO_SQLAGGLESS(aLeft[2],aRight[2],aOrders)})
+   ENDIF
+   RETURN HB_ISARRAY(LETO_VARSET(cGroup,"_RESULT",aRows,3))
+
+FUNCTION LETO_SQLAGGHASTEST(aNode,aValues)
+   LOCAL aLeft, aRight, xLeft, xRight, nCompare, cOperator
+   IF aNode[1]=="AND"
+      RETURN LETO_SQLAGGHASTEST(aNode[2],aValues) .AND. LETO_SQLAGGHASTEST(aNode[3],aValues)
+   ELSEIF aNode[1]=="OR"
+      RETURN LETO_SQLAGGHASTEST(aNode[2],aValues) .OR. LETO_SQLAGGHASTEST(aNode[3],aValues)
+   ELSEIF aNode[1]!="P"
+      RETURN .F.
+   ENDIF
+   aLeft:=aNode[2]
+   aRight:=aNode[3][2]
+   xLeft:=IIF(aLeft[1]=="H",aValues[aLeft[2]],aLeft[2])
+   xRight:=IIF(aRight[1]=="H",aValues[aRight[2]],aRight[2])
+   cOperator:=aNode[3][1]
+   IF cOperator=="IS NULL"
+      RETURN xLeft==NIL
+   ELSEIF cOperator=="IS NOT NULL"
+      RETURN xLeft!=NIL
+   ELSEIF xLeft==NIL .OR. xRight==NIL .OR. ValType(xLeft)!=ValType(xRight)
+      RETURN .F.
+   ENDIF
+   nCompare:=LETO_SQLAGGCMP(xLeft,xRight)
+   DO CASE
+   CASE cOperator=="="
+      RETURN nCompare==0
+   CASE cOperator=="<>" .OR. cOperator=="!="
+      RETURN nCompare!=0
+   CASE cOperator=="<"
+      RETURN nCompare<0
+   CASE cOperator==">"
+      RETURN nCompare>0
+   CASE cOperator=="<="
+      RETURN nCompare<=0
+   CASE cOperator==">="
+      RETURN nCompare>=0
+   ENDCASE
+   RETURN .F.
+
+FUNCTION LETO_SQLAGGLESS(aLeft,aRight,aOrders)
+   LOCAL n, nCompare
+   FOR n:=1 TO Len(aOrders)
+      nCompare:=LETO_SQLAGGCMP(aLeft[n],aRight[n])
+      IF nCompare!=0
+         RETURN IIF(aOrders[n][2],nCompare<0,nCompare>0)
+      ENDIF
+   NEXT
+   RETURN .F.
+
+FUNCTION LETO_SQLAGGCMP(xLeft,xRight)
+   LOCAL cLeftType:=ValType(xLeft), cRightType:=ValType(xRight)
+   IF cLeftType=="C" .AND. cRightType=="C"
+      xLeft:=RTrim(xLeft)
+      xRight:=RTrim(xRight)
+   ENDIF
+   IF cLeftType!=cRightType
+      RETURN IIF(cLeftType<cRightType,-1,1)
+   ENDIF
+   IF cLeftType=="U" .OR. xLeft==xRight
+      RETURN 0
+   ENDIF
+   IF cLeftType=="L"
+      RETURN IIF(xLeft,1,-1)
+   ENDIF
+   RETURN IIF(xLeft<xRight,-1,1)
 

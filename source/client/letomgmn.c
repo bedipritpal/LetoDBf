@@ -272,10 +272,9 @@ static void LETO_FILE_impl( void )
          szFoundPath = ( char * ) hb_xgrabz( HB_PATH_MAX );
       fFound = LetoFileExist( pConnection, szFile, &szFoundPath );
       if( fFound && szFoundPath )
-      {
          hb_storc( szFoundPath, 2 );
+      if( szFoundPath )
          hb_xfree( szFoundPath );
-      }
 
       hb_retl( fFound );
    }
@@ -1801,7 +1800,10 @@ static void LETO_MGGETUSERS_impl( void )
                for( j = 1; j <= 9; j++ )
                {
                   if( ( ptr2 = LetoFindCmdItem( ptr ) ) == NULL )
+                  {
+                     hb_itemRelease( pArray );
                      return;
+                  }
                   hb_itemPutCL( hb_arrayGetItemPtr( pArrayItm, j ), ptr, ptr2 - ptr );
                   ptr = ++ptr2;
                }
@@ -1867,7 +1869,10 @@ static void LETO_MGGETTABLES_impl( void )
                for( j = 1; j <= 7; j++ )
                {
                   if( ( ptr2 = LetoFindCmdItem( ptr ) ) == NULL )
+                  {
+                     hb_itemRelease( pArray );
                      return;
+                  }
                   if( j != 5 )
                      hb_itemPutCL( hb_arrayGetItemPtr( pArrayItm, j ), ptr, ptr2 - ptr );
                   else
@@ -1943,7 +1948,10 @@ static void LETO_MGGETINDEX_impl( void )
                for( j = 1; j <= 4; j++ )
                {
                   if( ( ptr2 = LetoFindCmdItem( ptr ) ) == NULL )
+                  {
+                     hb_itemRelease( pArray );
                      return;
+                  }
                   hb_itemPutCL( hb_arrayGetItemPtr( pArrayItm, j ), ptr, ptr2 - ptr );
                   ptr = ++ptr2;
                }
@@ -2014,7 +2022,10 @@ static void LETO_MGGETLOCKS_impl( void )
                for( j = 1; j <= 2; j++ )
                {
                   if( ( ptr2 = LetoFindCmdItem( ptr ) ) == NULL )
+                  {
+                     hb_itemRelease( pArray );
                      return;
+                  }
                   hb_itemPutCL( hb_arrayGetItemPtr( pArrayItm, j ), ptr, ptr2 - ptr );
                   ptr = ++ptr2;
                }
@@ -2962,7 +2973,8 @@ static PHB_ITEM Leto_VarGet( LETOCONNECTION * pCurrentConn, const char * szGroup
             {
                int iLen = strlen( pData + 2 );
 
-               pValue = hb_itemPutNDLen( pValue, atof( pData + 2 ), iLen, iLen - ( ptr - pData + 3 ) );
+               pValue = hb_itemPutNDLen( pValue, atof( pData + 2 ), iLen,
+                                         iLen - ( int ) ( ptr - ( pData + 2 ) ) - 1 );
             }
             else
                pValue = hb_itemPutNL( pValue, atol( pData + 2 ) );

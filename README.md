@@ -103,24 +103,83 @@ directory such as `"./data/"` selects DBFCDX. For exceptional filenames
 or mixed sources, the second argument can also be a source map with
 entries `{ "sql_name", "path", "RDD" }`.
 
+The optional fifth argument supplies positional SQL parameters. The fourth
+argument remains the statistics output, so existing calls keep their meaning.
+Each `?` in a supported `WHERE` comparison consumes the next value from the parameter array;
+supported scalar values include character, numeric, date, logical and
+timestamp values. For example, date fields can be filtered with Harbour `Date`
+values without converting them to strings:
+
+```harbour
+aRows := leto_SQLQuery( ;
+   "SELECT id_venda, data_emissao, cliente, valor_total " + ;
+   "FROM vendas " + ;
+   "WHERE codigo = ? AND data_emissao >= ? AND data_emissao <= ? " + ;
+   "ORDER BY data_emissao", ;
+   NIL, @cError, @aStats, { cCod, dIni, dFim } )
+```
+
+Parameters are matched in order. A missing or unused parameter causes an SQL
+error. Comparisons between a date field and a date parameter preserve the date
+type in local evaluation and in remote LETO evaluation. A supported detail
+SELECT on LETO evaluates its WHERE predicate, joins, projection and supported
+`ORDER BY` on the server and returns only final projected rows. `INNER`,
+`LEFT` and `RIGHT` joins with one field equality are supported when every
+source uses the same LETO connection. A single `FULL JOIN` uses two server
+passes and combines the projected results. Its detail rows are sorted in
+the client when ORDER BY is present. Other supported joins and aggregates
+use the server. Supported one-table aggregates and
+aggregates over same-connection `INNER`, `LEFT`, `RIGHT` and `FULL JOIN`s also
+run on the server. Remote joins work with both `No_Save_WA=1` and
+`Share_Tables=1`/`No_Save_WA=0`; the server reattaches joined work areas before
+resolving aliases. The caller
+receives result rows, not copies of the source DBFs. Remote `ORDER BY`
+currently accepts character, numeric, date and logical fields.
+
 The default RDD for mapped sources is DBFCDX. With LETO, the server's
-configured RDD and access rules apply. SQL execution takes place in the
-client, so scans can generate network traffic. Use a simple CDX tag on the
-joined field for indexed lookups. Conditional, unique and custom tags are
-not used for join lookups. When no suitable tag is available, the client
-builds a bounded lookup for scalar join keys. It falls back to scans when
-the lookup exceeds 32,768 entries or its estimated 4 MiB budget per source.
-Inside a transaction, lookups are built from the visible buffered records
-instead of using potentially stale CDX keys.
+configured RDD and access rules apply. Local DBFCDX sources are evaluated in
+the client. Supported detail SELECTs and aggregates inside the owning LETO
+transaction run on the server. Pending updates are sent as a temporary query
+overlay so filters, joins and aggregates can see them before commit. A single
+LEFT, RIGHT or FULL JOIN between two tables also respects pending deletions.
+RIGHT JOIN uses a reversed LEFT JOIN and FULL JOIN uses two passes. Their
+detail results are ordered in the client when ORDER BY is present.
+Chains of LEFT and INNER JOINs also run remotely with pending changes when
+each join compares a field from the new table with one from an earlier table.
+RIGHT or FULL JOIN may be the first join in such a chain. A later RIGHT or
+FULL JOIN is supported inside and outside transactions when all preceding
+joins are LEFT joins and
+the outer join compares a field of the original table with the new table.
+Subsequent joins may be LEFT or INNER joins.
+Queries with pending appends, changes beyond field 64, or writes through a
+separate handle use the Harbour executor where supported. SQL reads of tables
+with pending inserts are rejected until commit. Other chains with a later
+RIGHT or FULL JOIN use the Harbour executor.
+With separate server work areas, SQL uses its own client handles even when
+the caller already has the same DBF open.
+Unsupported query shapes use the Harbour
+executor. Use a simple CDX tag on the joined field for
+indexed lookups. Conditional, unique
+and custom tags are not used for join lookups. When no suitable tag is
+available, the client builds a bounded lookup for scalar join keys. It falls
+back to scans when the lookup exceeds 32,768 entries or its estimated 4 MiB
+budget per source. These limits describe the Harbour executor fallback. Remote
+LETO joins use the server's indexes and join execution.
+
+Remote aggregate scans update group accumulators on the server, then finalize
+the aggregate projection, `HAVING` and aggregate `ORDER BY` there as well.
+The client receives only the final projected rows. When an older server does
+not provide the finalizer, the client falls back to the returned group states.
 
 Supported syntax includes SELECT field lists or *, FROM with aliases,
-INNER JOIN / JOIN and LEFT [OUTER] JOIN with a single field equality,
-WHERE with comparisons or IS [NOT] NULL joined by AND, and ORDER BY with
-ASC or DESC. LEFT JOIN is available through `leto_SQLQuery()` only.
-Unmatched fields are returned as NIL. String literals use single
+INNER JOIN / JOIN, LEFT [OUTER] JOIN, RIGHT JOIN and FULL JOIN with a single
+field equality, WHERE comparisons or IS [NOT] NULL joined by AND or OR, and
+ORDER BY with ASC or DESC. Remote outer joins return NIL for unmatched fields.
+The optional SQL execution statistics array reports server-side aggregate
+finalization in item 4 (`1` means the finalizer ran on the server).
+String literals use single
 quotes. Each query is limited to 100,000 result rows. Deleted records are
-excluded. Queries do not provide a transactional snapshot. OR, RIGHT and
-FULL joins are not yet supported.
+excluded. Queries do not provide a transactional snapshot.
 
 ### SQL aggregates
 
@@ -139,10 +198,13 @@ fields. COUNT(field) ignores NIL, including unmatched LEFT JOIN fields.
 An ungrouped empty input returns one row with zero counts and NIL for the
 other aggregates. Empty grouped input returns no rows.
 
-Aggregation runs in the client. Groups are limited to 100,000 and an
-estimated 64 MiB of group state. Numeric arithmetic uses Harbour numeric
-semantics. DISTINCT, HAVING, aggregate expressions and aggregate cursors
-are unsupported.
+Supported single-table and same-connection `INNER`, `LEFT`, `RIGHT` and
+`FULL JOIN` LETO aggregates run on the server. Other unsupported aggregate
+query shapes run in the Harbour executor; groups are
+limited to 100,000 and an estimated 64 MiB of group state. Numeric arithmetic
+uses Harbour numeric semantics. `HAVING` supports comparisons on grouped
+fields, aggregate values and SELECT aliases, combined with AND or OR.
+Aggregate expressions and aggregate cursors are unsupported.
 
 ### Editable SQL cursors
 

@@ -52,3 +52,21 @@ missing-side and key rejection, duplicate source references, commit,
 rollback and enlistment in a caller transaction. Windows peak sampled CPU
 was 59%, with at least 3349 MiB free. On Windows, run
 `python tests/run_integrated_regression_windows.py --left-cursor-only`.
+
+## Remote SQL aggregation — implemented
+
+For a single remote LETO table outside an active transaction, `leto_SQLQuery()`
+pushes typed `WHERE` predicates and `GROUP BY` accumulation through
+`LETO_DBEVAL()`. Supported aggregates are `COUNT(*)`, `COUNT(field)`, `SUM`,
+`AVG`, `MIN` and `MAX`; `ORDER BY` and `HAVING` run over the returned group
+rows. The client receives aggregate rows rather than the matching table rows.
+Local DBFCDX execution remains unchanged.
+
+Expressions that cannot be represented safely, joined queries, active
+transactions and group sets that exceed the server variable capacity use the
+existing client execution path. Group capacity is checked against a server
+row counter so a partial variable set cannot be returned as a complete result.
+The regression compares scalar, filtered, grouped and OR-filtered results and
+checks that the LETO path visits no result rows in the client.
+
+See [SQL query optimization](sql-query-optimization.md) for the exact scope.

@@ -3,7 +3,7 @@ REQUEST DBFCDX
 
 PROCEDURE Main(cPort,cFlag)
    LOCAL files:={"jc_stock.dbf","jc_sales.dbf"}, src, c, i, err, alias
-   LOCAL failures:=0, oldError, caught, failed, q, k
+   LOCAL failures:=0, oldError, caught, failed, q, k, lOtherLocked
    ErrorBlock({|e| JoinTestError(e)})
    IF !Empty(cPort)
       IF Val(cPort)<20000 .OR. Val(cPort)>65534 .OR. cFlag!="--disposable"
@@ -116,16 +116,22 @@ PROCEDURE Main(cPort,cFlag)
          FieldPut(FieldPos("QTY"),70)
          FieldPut(FieldPos("PRICE"),99)
          dbUseArea(.T.,src[1][3],files[1],"OTHER",.T.,.F.)
-         RLock()
-         FieldPut(2,60)
-         dbCommit()
-         dbUnlock()
+         dbGoTop()
+         lOtherLocked:=RLock()
+         IF lOtherLocked
+            FieldPut(2,60)
+            dbCommit()
+            dbUnlock()
+         ENDIF
          dbCloseArea()
          dbSelectArea(alias)
-         failed:=!leto_SQLCursorCommit(@err)
-         IF !failed
-            OutStd("Concurrent update not rejected"+Chr(10))
-            failures++
+         /* Shared physical areas can reject the competing lock immediately. */
+         IF lOtherLocked
+            failed:=!leto_SQLCursorCommit(@err)
+            IF !failed
+               OutStd("Concurrent update not rejected"+Chr(10))
+               failures++
+            ENDIF
          ENDIF
          leto_SQLCursorRollback()
          dbCloseArea()

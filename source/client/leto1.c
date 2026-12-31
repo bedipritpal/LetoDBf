@@ -8959,6 +8959,165 @@ HB_FUNC( LETO_SQLCANJOIN )
    leto_mtxUnlock();
 }
 
+/* A server-side SELECT can see transaction state only while the client has
+   not staged any writes locally. Keep queries with pending writes on the
+   existing overlay-aware executor. */
+HB_FUNC( LETO_SQLTRANSACTIONREMOTEREAD )
+{
+   LETOCONNECTION * pConnection;
+   leto_mtxLockCurrent();
+   pConnection = letoGetCurrConn();
+   hb_retl( pConnection && pConnection->fTransActive &&
+            pConnection->pTransOwner == leto_SqlStack() &&
+            ! pConnection->fSqlRollbackOnly &&
+            ! pConnection->ulTransDataLen && ! pConnection->ulRecsInTrans &&
+            ! pConnection->ulRecsInList && ! pConnection->uiTransAppend &&
+            ! pConnection->pTransAppend && ! pConnection->pLockedAppends );
+   leto_mtxUnlock();
+}
+
+/* Build the transaction's pending record images for the SQL areas. The
+   returned array contains only rows already staged by this connection; it
+   never changes server DBF files. NIL means the transaction cannot be
+   represented safely (for example, a pending append). */
+HB_FUNC( LETO_SQLTRANSACTIONOVERLAY )
+{
+   PHB_ITEM pAreas = hb_param( 1, HB_IT_ARRAY );
+   PHB_ITEM pResult = NULL;
+   LETOAREAP pFirst = NULL;
+   LETOCONNECTION * pConnection = NULL;
+   HB_ULONG ulAreaIndex, ulTransIndex;
+   int iOldArea = hb_rddGetCurrentWorkAreaNumber();
+   HB_BOOL fValid = HB_TRUE;
+
+   if( ! pAreas || ! hb_arrayLen( pAreas ) )
+   {
+      hb_ret();
+      return;
+   }
+
+   pFirst = ( LETOAREAP ) hb_rddGetWorkAreaPointer( hb_arrayGetNI( pAreas, 1 ) );
+   if( ! pFirst || ! leto_CheckArea( pFirst ) || ! pFirst->pTable ||
+       ( pConnection = letoGetConnPool( pFirst->pTable->uiConnection ) ) == NULL ||
+       ! pConnection->fTransActive || pConnection->pTransOwner != leto_SqlStack() ||
+       pConnection->fSqlRollbackOnly || pConnection->uiTransAppend ||
+       pConnection->pTransAppend || pConnection->pLockedAppends )
+   {
+      hb_ret();
+      return;
+   }
+
+   pResult = hb_itemArrayNew( 0 );
+   for( ulAreaIndex = 1; fValid && ulAreaIndex <= hb_arrayLen( pAreas ); ++ulAreaIndex )
+   {
+      LETOAREAP pArea = ( LETOAREAP ) hb_rddGetWorkAreaPointer( hb_arrayGetNI( pAreas, ulAreaIndex ) );
+      LETOTABLE * pTable;
+      char szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
+      HB_ULONG ulSavedRecNo;
+
+      if( ! pArea || ! leto_CheckArea( pArea ) || ! pArea->pTable ||
+          letoGetConnPool( pArea->pTable->uiConnection ) != pConnection ||
+          SELF_ALIAS( ( AREAP ) pArea, szAlias ) != HB_SUCCESS )
+      {
+         fValid = HB_FALSE;
+         break;
+      }
+      pTable = pArea->pTable;
+      if( pTable->uiUpdated & LETO_FLAG_UPD_APPEND )
+      {
+         fValid = HB_FALSE;
+         break;
+      }
+      if( pTable->uiUpdated )
+      {
+         leto_LockArea( ( AREAP ) pArea );
+         leto_PutRec( pArea );
+         if( leto_UnlockArea( ( AREAP ) pArea ) != HB_SUCCESS )
+         {
+            fValid = HB_FALSE;
+            break;
+         }
+      }
+      ulSavedRecNo = pTable->ulRecNo;
+
+      for( ulTransIndex = 0; fValid && ulTransIndex < pConnection->ulRecsInList; ++ulTransIndex )
+      {
+         TRANSACTLIST * pEntry = &pConnection->pTransList[ ulTransIndex ];
+         PHB_ITEM pRow = NULL, pValues = NULL, pChanged = NULL, pValue = NULL;
+         HB_USHORT uiField;
+         HB_ERRCODE errCode;
+         HB_BOOL fRestore = HB_FALSE;
+
+         if( pEntry->hTable != pTable->hTable &&
+             ( ! pTable->ullTableIdentity || pEntry->ullTableIdentity != pTable->ullTableIdentity ) )
+            continue;
+
+         /* Separate handles require a local merge. The field mask cannot
+            describe changes past field 64. */
+         if( pEntry->fFieldsOverflow || pEntry->hTable != pTable->hTable )
+         {
+            fValid = HB_FALSE;
+            break;
+         }
+
+         leto_LockArea( ( AREAP ) pArea );
+         errCode = letoGoTo( pArea, pEntry->ulRecNo );
+         if( errCode == HB_SUCCESS )
+         {
+            pRow = hb_itemArrayNew( 6 );
+            hb_arraySetC( pRow, 1, szAlias );
+            hb_arraySetNInt( pRow, 2, ( HB_MAXINT ) pEntry->ulRecNo );
+            hb_arraySetL( pRow, 3, pTable->fDeleted );
+            pValues = hb_itemArrayNew( pArea->area.uiFieldCount );
+            pValue = hb_itemNew( NULL );
+            for( uiField = 1; errCode == HB_SUCCESS && uiField <= pArea->area.uiFieldCount; ++uiField )
+            {
+               errCode = letoGetValue( pArea, uiField, pValue );
+               if( errCode == HB_SUCCESS )
+                  hb_arraySet( pValues, uiField, pValue );
+            }
+            if( errCode == HB_SUCCESS )
+            {
+               pChanged = hb_itemArrayNew( 0 );
+               for( uiField = 0; uiField < 64; ++uiField )
+                  if( pEntry->ullFieldsChanged & ( ( HB_U64 ) 1 << uiField ) )
+                     hb_arrayAddForward( pChanged, hb_itemPutNInt( NULL, ( HB_MAXINT ) uiField + 1 ) );
+               hb_arraySet( pRow, 4, pValues );
+               hb_arraySet( pRow, 5, pChanged );
+               hb_arraySetL( pRow, 6, pEntry->fFieldsOverflow );
+               hb_arrayAdd( pResult, pRow );
+            }
+            fRestore = HB_TRUE;
+         }
+
+         if( fRestore && letoGoTo( pArea, ulSavedRecNo ) != HB_SUCCESS )
+            errCode = HB_FAILURE;
+         if( leto_UnlockArea( ( AREAP ) pArea ) != HB_SUCCESS )
+            errCode = HB_FAILURE;
+
+         if( pChanged )
+            hb_itemRelease( pChanged );
+         if( pValue )
+            hb_itemRelease( pValue );
+         if( pValues )
+            hb_itemRelease( pValues );
+         if( pRow )
+            hb_itemRelease( pRow );
+         if( errCode != HB_SUCCESS )
+            fValid = HB_FALSE;
+      }
+   }
+
+   hb_rddSelectWorkAreaNumber( iOldArea );
+   if( fValid )
+      hb_itemReturnRelease( pResult );
+   else
+   {
+      hb_itemRelease( pResult );
+      hb_ret();
+   }
+}
+
 /* Identify the owning transaction without issuing a server request. */
 HB_FUNC( LETO_SQLTRANSACTIONTOKEN )
 {
@@ -10220,8 +10379,10 @@ static void LETO_DBEVAL_impl( void )
 
       do
       {
-         if( LetoDbEval( pArea->pTable, szBlock, szFor, szWhile, lNext, lRecNo, iRest,
-                         fResultAsArr, fNeedLock, fBackward, fStay, &pParams, szJoin ) )
+         if( LetoDbEvalSort( pArea->pTable, szBlock, szFor, szWhile, lNext, lRecNo, iRest,
+                         fResultAsArr, fNeedLock, fBackward, fStay, &pParams, szJoin,
+                         hb_parclen( 12 ) ? hb_parc( 12 ) : NULL,
+                         ( HB_U32 ) hb_parnl( 13 ) ) )
          {
             hb_itemRelease( pParams );
             if( HB_ISBYREF( 7 ) )  /* clean ref. value */
@@ -10663,7 +10824,7 @@ static HB_ERRCODE leto_DbArrange( PHB_ITEM pDestArea, PHB_ITEM pStruct, PHB_ITEM
    iDstArea = hb_itemGetNI( pDestArea );
    if( ! iDstArea && ( hb_itemType( pDestArea ) & HB_IT_STRING ) )
    {
-      hb_rddGetAliasNumber( hb_parc( 1 ), &iDstArea );
+      hb_rddGetAliasNumber( hb_itemGetCPtr( pDestArea ), &iDstArea );
       hb_itemPutNI( pDestArea, iDstArea );
    }
    pDstArea = ( AREAP ) hb_rddGetWorkAreaPointer( ( HB_AREANO ) iDstArea );
@@ -11655,11 +11816,14 @@ static void LETO_DBUPDATE_impl( void )
    {
       pMArea.pArea = ( AREAP ) hb_rddGetCurrentWorkAreaPointer();
       pMArea.iArea = hb_rddGetCurrentWorkAreaNumber();
-      if( pMArea.iArea && HB_ISNUM( 1 ) && hb_parni( 1 ) > 0 )
+      if( HB_ISNUM( 1 ) )
       {
-         hb_rddSelectWorkAreaNumber( hb_parni( 1 ) );
-         hb_rddGetAliasNumber( pSArea.szAlias, &pMArea.iArea );
-         hb_rddSelectWorkAreaNumber( pMArea.iArea );
+         if( hb_parni( 1 ) > 0 )
+         {
+            pSArea.pArea = ( AREAP ) hb_rddGetWorkAreaPointer( ( HB_AREANO ) hb_parni( 1 ) );
+            if( pSArea.pArea )
+               SELF_ALIAS( pSArea.pArea, pSArea.szAlias );
+         }
       }
       else
          hb_strncpy( pSArea.szAlias, hb_parc( 1 ), HB_RDD_MAX_ALIAS_LEN );
