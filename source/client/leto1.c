@@ -13640,6 +13640,7 @@ static HB_ERRCODE leto_PreReopen( AREAP pArea, void * p )
       LETOTABLE * pTable = pLetoArea->pTable;
 
       pTable->llCentiSec = 1;
+      pTable->fReopen = HB_TRUE;
       pTable->uiUpdated = LETO_FLAG_UPD_NONE;
    }
    else if( leto_CheckArea( ( LETOAREAP ) pArea ) )
@@ -13648,6 +13649,7 @@ static HB_ERRCODE leto_PreReopen( AREAP pArea, void * p )
       LETOTABLE * pTable = pLetoArea->pTable;
 
       pTable->llCentiSec = 0;
+      pTable->fReopen = HB_FALSE;
    }
 
    return HB_SUCCESS;
@@ -13665,7 +13667,9 @@ static HB_ERRCODE leto_doReopen( AREAP pArea, void * p )
       char        szAlias[ HB_RDD_MAX_ALIAS_LEN + 1 ];
       HB_ULONG    ulRecNo = pTable->ulRecNo;
 
-      if( pTable->llCentiSec && SELF_ALIAS( pArea, szAlias ) == HB_SUCCESS && *szAlias )
+      /* hb_rddIterateWorkAreas() comes again to an area which is not at the same place in
+         memory as before: a table just opened has no mark, so it is not opened for ever */
+      if( pTable->fReopen && SELF_ALIAS( pArea, szAlias ) == HB_SUCCESS && *szAlias )
       {
          LETOTAGINFO * pTagInfo = pTable->pTagInfo;
          PHB_ITEM      pOrderList = hb_itemArrayNew( 0 ), pOrder;

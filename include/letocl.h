@@ -249,6 +249,7 @@ typedef struct _LETOTABLE
    unsigned long     ulLocksAlloc;      /* Number of records locked (allocated) */
    HB_USHORT         uiLockScheme;      /* elch new */
    HB_U64            llCentiSec;        /* timepoint last access record[-buffer] data in 1/ 1000 s */
+   HB_BOOL           fReopen;           /* LETO_RECONNECT() has to open it again */
    PHB_ITEM          pFilterVar;        /* PHB_ITEM array with LETO_VAR in filter expression to sync */
    LETOTAGINFO *     pTagClosed;        /* tags just closed by OrdListClear(), see leto_ReopenBag() */
    HB_USHORT         uiTagsClosed;

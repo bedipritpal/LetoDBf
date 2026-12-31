@@ -17,6 +17,9 @@
     + LETOF_LineAllow( "tcp" | "auth" | "tls" [, lAllow ] ): the program decides
       which kinds of connections it uses, also those of threads and of tables
       with an address. LETO_ERR_OFF. All are allowed without the call.
+  * source/client/leto1.c, include/letocl.h
+    ! LETO_RECONNECT() with an open table could open and close this table for
+      ever, depending on where the memory of the workarea was
   * tests/auth_module.prg
   + tests/test_auth_data.prg, tests/test_line_allow.prg
   * bin/letodb.ini, Readme.txt
