@@ -50,12 +50,14 @@
 #define LETO_AUTH_MODULE_MAX  ( 1024 * 1024 )
 
 /* request to the worker at its standard input: one byte, then 32 bytes nonce, then
-   two texts each with its length in 4 bytes. The answer is at its standard output. */
+   two texts each with its length in 4 bytes, and if Auth_Data has a file for this
+   login its content as a third one. The answer is at its standard output. */
 #define LETO_AUTHW_PROBE      'P'    /* only this byte: load the module, answer is LETO_AUTHW_READY */
 #define LETO_AUTHW_SERVER     'B'    /* transcript, path -> proof of the server */
 #define LETO_AUTHW_VERIFY     'M'    /* transcript, proof of the client -> user and password */
 #define LETO_AUTHW_READY      "READY2"
 #define LETO_AUTHW_IN_MAX     16384
+#define LETO_AUTHW_DATA_MAX   4096   /* content of a file of Auth_Data */
 #define LETO_AUTHW_OUT_MAX    4363   /* 7 + 2 + 256 + 2 + 4096 */
 
 /* the content, to be given back with free(); NULL if it is not protected, or not readable */

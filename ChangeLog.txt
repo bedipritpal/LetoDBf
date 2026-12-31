@@ -3,6 +3,19 @@
      * Change, ! Fix, % Optimization, + Addition, - Removal, ; Comment
 */
 
+2026-12-31 15:55 UTC  Pritpal Bedi
+  * source/server/letoauths.c, source/server/server.prg, source/server/leto_2.c
+    + Auth_Data in letodb.ini: a folder with one file per customer. The server
+      hands the content of <firm>.dat to the module as fourth parameter, so each
+      customer can have a key of its own, and files can be added or changed
+      without a new start. Off by default; without a file the module is called
+      as before. letodbf.log shows which file was used.
+  * source/auth/letoauthw.c, include/letoauthf.h
+    + The third text of a question to the module
+  * tests/auth_module.prg
+  + tests/test_auth_data.prg
+  * bin/letodb.ini, Readme.txt
+
 2026-12-30 10:59 UTC  Pritpal Bedi
   * source/server/leto_2.c, source/server/server.prg, include/srvleto.h
     + Plain connections, auth:// and tls:// at the same time and at the same

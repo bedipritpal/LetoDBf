@@ -384,11 +384,15 @@ STATIC FUNCTION AuthConfig( oApp, lClient )
 
    LOCAL cModule := oApp:cAuthModule
    LOCAL cWorker := s_cDirBase + "letoauth"
+   LOCAL lInside := .F.
    LOCAL cError
 
    IF Empty( cModule )
       IF ! Empty( oApp:aAuthUsers ) .AND. ! lClient
          WrLog( "LetoDBf Server: Auth_User without Auth_Module, there is no login by auth://" )
+      ENDIF
+      IF ! Empty( oApp:cAuthData ) .AND. ! lClient
+         WrLog( "LetoDBf Server: Auth_Data without Auth_Module is not used" )
       ENDIF
       RETURN .T.
    ENDIF
@@ -401,7 +405,7 @@ STATIC FUNCTION AuthConfig( oApp, lClient )
       cModule := s_cDirBase + cModule
    ENDIF
 
-   cError := leto_AuthConfig( cModule, cWorker, oApp:DataPath, oApp:aAuthUsers, lClient )
+   cError := leto_AuthConfig( cModule, cWorker, oApp:DataPath, oApp:aAuthUsers, lClient, IniFile( oApp:cAuthData ), @lInside )
    IF ! Empty( cError )
       WrLog( "LetoDBf Server: Auth_Module: " + cError )
       RETURN .F.
@@ -409,7 +413,11 @@ STATIC FUNCTION AuthConfig( oApp, lClient )
    IF ! lClient
       WrLog( "LetoDBf Server: Auth_Module " + cModule + ", " + ;
              iif( Empty( oApp:aAuthUsers ), "no Auth_User: the module alone decides", ;
-                  hb_ntos( Len( oApp:aAuthUsers ) ) + " Auth_User" ) )
+                  hb_ntos( Len( oApp:aAuthUsers ) ) + " Auth_User" ) + ;
+             iif( Empty( oApp:cAuthData ), "", ", Auth_Data " + IniFile( oApp:cAuthData ) ) )
+      IF lInside
+         WrLog( "LetoDBf Server: WARNING: Auth_Data is inside of DataPath, clients can read and change its files" )
+      ENDIF
    ENDIF
 
    RETURN .T.
@@ -567,6 +575,7 @@ CLASS HApp
    DATA nSGroupID     INIT 0
    DATA cSUser        INIT NIL
    DATA cAuthModule   INIT ""
+   DATA cAuthData     INIT ""
    DATA aAuthUsers    INIT {}
    DATA nTcp          INIT -1     /* -1 = not in letodb.ini */
    DATA nAuth         INIT -1
@@ -714,6 +723,9 @@ METHOD New() CLASS HApp
                   EXIT
                CASE "AUTH_MODULE"
                   ::cAuthModule := cValue
+                  EXIT
+               CASE "AUTH_DATA"
+                  ::cAuthData := cValue
                   EXIT
                CASE "AUTH_USER"  /* user:password, can be there more than once */
                   IF ! Empty( cValue )

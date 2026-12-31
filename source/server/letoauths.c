@@ -75,6 +75,7 @@
 #if ! defined( HB_OS_WIN )
    #include <errno.h>
    #include <fcntl.h>
+   #include <sys/stat.h>
    #include <poll.h>
    #include <signal.h>
    #include <spawn.h>
@@ -90,6 +91,7 @@
 #define LETO_AUTH_T_WORKER    5000   /* ms for one call */
 #define LETO_AUTH_T_PROBE     20000  /* ms for the first one: a virus scanner may look at the new program */
 #define LETO_AUTH_T_SILENT    5000   /* ms without a word: a client without auth:// */
+#define LETO_AUTH_NAME_MAX    64     /* characters of a name in Auth_Data */
 #define LETO_AUTH_BLOCKED     512    /* addresses with wrong logins */
 #define LETO_AUTH_BLOCK_MAX   300    /* seconds */
 
@@ -123,6 +125,7 @@ static HB_BOOL         s_fEnabled = HB_FALSE;
 static char            s_szModule[ HB_PATH_MAX ] = "";
 static char            s_szWorker[ HB_PATH_MAX ] = "";
 static char            s_szRoot[ HB_PATH_MAX ] = "";
+static char            s_szData[ HB_PATH_MAX ] = "";  /* folder of Auth_Data, empty = not used */
 static unsigned char   s_aUserKey[ LETO_AUTH_KEY ];
 static unsigned char * s_pUsers = NULL;   /* the Auth_User lines as HMAC, no plain password stays in memory */
 static int             s_iUsers = 0;
@@ -450,7 +453,7 @@ static HB_BOOL leto_authRunNow( const char * pIn, int iIn, char * pOut, int * pi
 
 /* pOut must have LETO_AUTHW_OUT_MAX + 1 bytes */
 static HB_BOOL leto_authRun( char cType, const unsigned char * pNonce, const char * p1, int i1,
-                             const char * p2, int i2, char * pOut, int * piOut, HB_BOOL * pfBusy )
+                             const char * p2, int i2, const char * p3, int i3, char * pOut, int * piOut, HB_BOOL * pfBusy )
 {
    HB_U64  llStart = leto_MilliSec();
    char *  pIn;
@@ -459,7 +462,7 @@ static HB_BOOL leto_authRun( char cType, const unsigned char * pNonce, const cha
 
    *piOut = 0;
    *pfBusy = HB_FALSE;
-   if( i1 + i2 + 41 > LETO_AUTHW_IN_MAX )
+   if( i1 + i2 + i3 + 45 > LETO_AUTHW_IN_MAX )
       return HB_FALSE;
 
    for( ;; )  /* hundreds of programs may start at once: let them wait a while */
@@ -493,6 +496,12 @@ static HB_BOOL leto_authRun( char cType, const unsigned char * pNonce, const cha
          HB_PUT_LE_UINT32( pIn + iIn, i2 );
          memcpy( pIn + iIn + 4, p2, i2 );
          iIn += 4 + i2;
+         if( i3 )
+         {
+            HB_PUT_LE_UINT32( pIn + iIn, i3 );
+            memcpy( pIn + iIn + 4, p3, i3 );
+            iIn += 4 + i3;
+         }
       }
       fOk = leto_authRunNow( pIn, iIn, pOut, piOut, pNonce ? LETO_AUTH_T_WORKER : LETO_AUTH_T_PROBE );
       OPENSSL_cleanse( pIn, iIn );
@@ -671,6 +680,125 @@ static HB_BOOL leto_authPath( const char * pPath, int iPath, char * szResolved, 
    return HB_TRUE;
 }
 
+/* --- Auth_Data: the file <firm>.dat, handed to the module --- */
+
+/* length of the content in pData, 0 = there is no file for this firm, -1 = it is not usable.
+   szName gets the name of the file, and only if it is there: firm may be a secret. */
+static int leto_authData( const char * pFirm, int iFirm, char * pData, char * szName, char * szError, int iErrLen )
+{
+   char szFile[ HB_PATH_MAX + LETO_AUTH_NAME_MAX + 8 ];
+   char szDat[ LETO_AUTH_NAME_MAX + 5 ];
+   int  i, iLen = -1;
+
+   *szName = '\0';
+   if( ! *s_szData || iFirm > LETO_AUTH_NAME_MAX )
+      return 0;
+   /* only characters which can not lead to another folder, small ones as the same on all systems */
+   for( i = 0; i < iFirm; i++ )
+   {
+      char c = pFirm[ i ];
+
+      if( c >= 'A' && c <= 'Z' )
+         c += 'a' - 'A';
+      if( ! ( ( c >= 'a' && c <= 'z' ) || ( c >= '0' && c <= '9' ) || c == '-' || c == '_' ) )
+         return 0;
+      szDat[ i ] = c;
+   }
+   strcpy( szDat + i, ".dat" );
+   hb_snprintf( szFile, sizeof( szFile ), "%s%s", s_szData, szDat );
+
+   {
+#if defined( HB_OS_WIN )
+      BY_HANDLE_FILE_INFORMATION fi;
+      DWORD  dw = 0;
+      HANDLE hFile = CreateFileA( szFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+
+      if( hFile == INVALID_HANDLE_VALUE )
+      {
+         dw = GetLastError();
+         if( dw == ERROR_FILE_NOT_FOUND )
+            return 0;
+         hb_snprintf( szError, iErrLen, "a .dat file cannot be opened (Windows error %lu)", dw );
+         return -1;
+      }
+      /* the name of a device, as con or nul, ends here too */
+      if( GetFileType( hFile ) != FILE_TYPE_DISK || ! GetFileInformationByHandle( hFile, &fi ) ||
+          ( fi.dwFileAttributes & ( FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT ) ) )
+         hb_snprintf( szError, iErrLen, "%s is not a regular file", szDat );
+      else if( fi.nFileSizeHigh || ! fi.nFileSizeLow || fi.nFileSizeLow > LETO_AUTHW_DATA_MAX )
+         hb_snprintf( szError, iErrLen, "%s is empty or larger than %d bytes", szDat, LETO_AUTHW_DATA_MAX );
+      else if( ! ReadFile( hFile, pData, fi.nFileSizeLow, &dw, NULL ) || dw != fi.nFileSizeLow )
+         hb_snprintf( szError, iErrLen, "%s cannot be read (Windows error %lu)", szDat, GetLastError() );
+      else
+         iLen = ( int ) dw;
+      CloseHandle( hFile );
+#else
+      struct stat st;
+      int         fd = open( szFile, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK );
+
+      if( fd < 0 )
+      {
+         if( errno == ENOENT )
+            return 0;
+         hb_snprintf( szError, iErrLen, "a .dat file cannot be opened (%s)", strerror( errno ) );
+         return -1;
+      }
+      if( fstat( fd, &st ) != 0 || ! S_ISREG( st.st_mode ) )
+         hb_snprintf( szError, iErrLen, "%s is not a regular file", szDat );
+      else if( st.st_size <= 0 || st.st_size > LETO_AUTHW_DATA_MAX )
+         hb_snprintf( szError, iErrLen, "%s is empty or larger than %d bytes", szDat, LETO_AUTHW_DATA_MAX );
+      else if( read( fd, pData, st.st_size ) != ( ssize_t ) st.st_size )
+         hb_snprintf( szError, iErrLen, "%s cannot be read", szDat );
+      else
+         iLen = ( int ) st.st_size;
+      close( fd );
+#endif
+   }
+   if( iLen > 0 )
+      strcpy( szName, szDat );
+   return iLen;
+}
+
+/* the real name of a folder, with a separator at its end */
+static HB_BOOL leto_authFolder( const char * szFolder, char * szReal, int iMax )
+{
+   int iLen;
+#if defined( HB_OS_WIN )
+   HANDLE hFolder = CreateFileA( szFolder, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL );
+   BY_HANDLE_FILE_INFORMATION fi;
+
+   if( hFolder == INVALID_HANDLE_VALUE )
+      return HB_FALSE;
+   iLen = ( int ) GetFinalPathNameByHandleA( hFolder, szReal, iMax - 2, 0 );
+   if( ! GetFileInformationByHandle( hFolder, &fi ) || ! ( fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) )
+      iLen = 0;
+   CloseHandle( hFolder );
+   if( iLen <= 0 || iLen >= iMax - 2 )
+      return HB_FALSE;
+   if( szReal[ iLen - 1 ] != '\\' )
+      strcpy( szReal + iLen, "\\" );
+#else
+   struct stat st;
+   char *      ptr = realpath( szFolder, NULL );
+
+   if( ! ptr )
+      return HB_FALSE;
+   iLen = ( int ) strlen( ptr );
+   if( stat( ptr, &st ) != 0 || ! S_ISDIR( st.st_mode ) || iLen >= iMax - 2 )
+      iLen = 0;
+   else
+      strcpy( szReal, ptr );
+   free( ptr );
+   if( ! iLen )
+      return HB_FALSE;
+   if( szReal[ iLen - 1 ] != '/' )
+      strcpy( szReal + iLen, "/" );
+#endif
+   return HB_TRUE;
+}
+
 /* --- logins --- */
 
 static LETOAUTHLOGIN * leto_authEnter( LETOAUTH * pAuth, const char * szUser )
@@ -836,8 +964,8 @@ static int leto_authPut( char * pTo, const void * pData, int iLen )
 
 /* The whole login of one connection, up to the greeting. Without HVM: it waits for
    the network and for the module. NULL = refused, szLog tells why; the client is
-   told only what helps nobody to guess. Accepted: szLog is empty after a login with
-   the module, not empty if a further connection joined a login. */
+   told only what helps nobody to guess. Accepted: szLog is "joined" if a further
+   connection joined a login, else empty or the name of the file from Auth_Data. */
 LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser, HB_BOOL * pfAdmin,
                            LETOAUTHLOGIN ** ppLogin, char * szLog, int iLogLen )
 {
@@ -845,11 +973,12 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
    LETOAUTHLOGIN * pLogin = NULL;
    const char *    szTell = "login refused";
    const char *    szWhy = NULL;
-   char *          pMsg, * pTrans, * pOut;
+   char *          pMsg, * pTrans, * pOut, * pData;
+   char            szName[ LETO_AUTH_NAME_MAX + 5 ] = "";
    char            szPath[ HB_PATH_MAX + LETO_AUTH_PATH_MAX ];
    unsigned char   aNonce[ LETO_AUTH_NONCE ], aMac[ LETO_AUTH_MAC ];
    char            cType;
-   int             iTrans = 0, iOut;
+   int             iTrans = 0, iOut, iData = 0;
    long            lLen;
    HB_BOOL         fBusy = HB_FALSE, fOk = HB_FALSE;
 
@@ -874,7 +1003,9 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
    pTrans = ( char * ) OPENSSL_zalloc( 64 + 4 * 4 + LETO_AUTH_NONCE + LETO_AUTH_BIND + LETO_AUTH_FIRM_MAX + LETO_AUTH_PATH_MAX );
    pOut = ( char * ) OPENSSL_zalloc( LETO_AUTH_NONCE + LETO_AUTHW_OUT_MAX + 1 );
 
-   lLen = pMsg && pTrans && pOut ? leto_authMsgRecv( pAuth, &cType, pMsg, LETO_AUTH_MSG_MAX ) : -1;
+   pData = ( char * ) OPENSSL_zalloc( LETO_AUTHW_DATA_MAX );
+
+   lLen = pMsg && pTrans && pOut && pData ? leto_authMsgRecv( pAuth, &cType, pMsg, LETO_AUTH_MSG_MAX ) : -1;
    if( lLen < 0 )
       szWhy = "no login request came";
    else if( cType == LETO_AUTH_JOIN && lLen == LETO_AUTH_SID + LETO_AUTH_MAC )
@@ -916,6 +1047,9 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
          szWhy = "firm or path are not valid";
       else if( ! leto_authRandom( aNonce, sizeof( aNonce ) ) )
          szWhy = "no random numbers";
+      /* read once, so both calls of the module see the same if the file is changed meanwhile */
+      else if( ( iData = leto_authData( pMsg + 4, ( int ) ulFirm, pData, szName, szLog, iLogLen ) ) < 0 )
+         szWhy = szLog;
       else
       {
          iTrans = ( int ) strlen( LETO_AUTH_TRANSCRIPT );
@@ -928,14 +1062,15 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
          leto_authDeadline( pAuth, LETO_AUTH_T_LOGIN );
          memcpy( pOut, aNonce, LETO_AUTH_NONCE );
          if( ! leto_authRun( LETO_AUTHW_SERVER, aNonce, pTrans, iTrans, szPath, ( int ) strlen( szPath ),
-                             pOut + LETO_AUTH_NONCE, &iOut, &fBusy ) ||
+                             pData, iData, pOut + LETO_AUTH_NONCE, &iOut, &fBusy ) ||
              iOut < 1 || iOut > LETO_AUTH_PROOF_MAX )
             szWhy = fBusy ? "server is busy with other logins" : "no proof from OADS_AUTH_SERVER_V2()";
          else if( ! leto_authMsgSend( pAuth, LETO_AUTH_BEGUN, pOut, LETO_AUTH_NONCE + iOut ) )
             szWhy = "lost during login";
          else if( ( lLen = leto_authMsgRecv( pAuth, &cType, pMsg, LETO_AUTH_PROOF_MAX ) ) < 1 || cType != LETO_AUTH_COMPLETE )
             szWhy = "login cancelled by the application, or no answer in 30 seconds";
-         else if( ! leto_authRun( LETO_AUTHW_VERIFY, aNonce, pTrans, iTrans, pMsg, ( int ) lLen, pOut, &iOut, &fBusy ) )
+         else if( ! leto_authRun( LETO_AUTHW_VERIFY, aNonce, pTrans, iTrans, pMsg, ( int ) lLen,
+                                  pData, iData, pOut, &iOut, &fBusy ) )
          {
             szWhy = fBusy ? "server is busy with other logins" : "OADS_AUTH_VERIFY_V2() failed";
             if( ! fBusy )
@@ -963,12 +1098,15 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
    OPENSSL_clear_free( pMsg, LETO_AUTH_MSG_MAX );
    OPENSSL_clear_free( pTrans, iTrans );
    OPENSSL_clear_free( pOut, LETO_AUTH_NONCE + LETO_AUTHW_OUT_MAX + 1 );
+   OPENSSL_clear_free( pData, LETO_AUTHW_DATA_MAX );
 
    if( fOk )
    {
       leto_authDeadline( pAuth, 0 );
       if( pLogin )
          hb_strncpy( szUser, pLogin->szUser, LETO_AUTH_USER_MAX );
+      if( *szName )
+         hb_strncpy( szLog, szName, iLogLen - 1 );
       *ppLogin = pLogin;
    }
    else
@@ -979,12 +1117,14 @@ LETOAUTH * leto_authServe( HB_SOCKET hSocket, const char * szAddr, char * szUser
       pAuth = NULL;
       *szUser = '\0';
       if( ! *szLog )
-         hb_snprintf( szLog, iLogLen, "%s", szWhy ? szWhy : "?" );
+         hb_snprintf( szLog, iLogLen, "%s%s%s", szWhy ? szWhy : "?", *szName ? ", with " : "",
+                      *szName ? szName : iTrans && *s_szData ? ", without a .dat file" : "" );
    }
    return pAuth;
 }
 
-/* leto_AuthConfig( cModule, cWorker, cDataPath, aUsers, lOnlyClient ) -> "" or why it does not work */
+/* leto_AuthConfig( cModule, cWorker, cDataPath, aUsers, lOnlyClient, cData, @lInside )
+   -> "" or why it does not work. lInside = .T. if clients can reach the folder cData */
 HB_FUNC( LETO_AUTHCONFIG )
 {
    PHB_ITEM        pUsers = hb_param( 4, HB_IT_ARRAY );
@@ -1006,7 +1146,7 @@ HB_FUNC( LETO_AUTHCONFIG )
          hb_snprintf( szError, sizeof( szError ), "module '%s' %s", s_szModule, szWhy );
       else if( ! leto_authRandom( s_aUserKey, sizeof( s_aUserKey ) ) || ( s_pCtx = leto_authContext() ) == NULL )
          hb_snprintf( szError, sizeof( szError ), "OpenSSL cannot make the certificate" );
-      else if( ! leto_authRun( LETO_AUTHW_PROBE, NULL, NULL, 0, NULL, 0, szOut, &iOut, &fBusy ) ||
+      else if( ! leto_authRun( LETO_AUTHW_PROBE, NULL, NULL, 0, NULL, 0, NULL, 0, szOut, &iOut, &fBusy ) ||
                iOut != ( int ) strlen( LETO_AUTHW_READY ) || memcmp( szOut, LETO_AUTHW_READY, iOut ) )
          hb_snprintf( szError, sizeof( szError ), "'%s' cannot run the module '%s': %.*s", s_szWorker, s_szModule,
                       iOut > 0 ? HB_MIN( iOut, 200 ) : 9, iOut > 0 ? szOut : "no answer" );
@@ -1014,6 +1154,29 @@ HB_FUNC( LETO_AUTHCONFIG )
       {
          OPENSSL_cleanse( pModule, ulLen );
          free( pModule );
+      }
+      s_szData[ 0 ] = '\0';
+      if( ! *szError && hb_parclen( 6 ) )
+      {
+         char szRoot[ HB_PATH_MAX ];
+         int  iRoot;
+
+         if( ! leto_authFolder( hb_parc( 6 ), s_szData, sizeof( s_szData ) ) )
+         {
+            s_szData[ 0 ] = '\0';
+            hb_snprintf( szError, sizeof( szError ), "Auth_Data '%s' is not a folder, or not reachable", hb_parc( 6 ) );
+         }
+         else if( ! *s_szRoot )
+            hb_storl( HB_TRUE, 7 );
+         else if( leto_authFolder( s_szRoot, szRoot, sizeof( szRoot ) ) )
+         {
+            iRoot = ( int ) strlen( szRoot );
+#if defined( HB_OS_WIN )
+            hb_storl( ! hb_strnicmp( s_szData, szRoot, iRoot ), 7 );
+#else
+            hb_storl( ! strncmp( s_szData, szRoot, iRoot ), 7 );
+#endif
+         }
       }
       if( ! *szError && nUsers )
       {

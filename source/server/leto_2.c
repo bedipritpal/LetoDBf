@@ -2071,8 +2071,13 @@ static HB_BOOL leto_LineOpen( PUSERSTRU pUStru, int iKind )
       pUStru->pAuthLogin = pLogin;
       pUStru->pAuth = pAuth;
       if( iDebugMode() > 0 && ! pUStru->bAuthAdmin )
-         leto_writelog( NULL, -1, *szWhy ? "INFO: auth:// %s:%d joins the login of '%s'" : "INFO: auth:// login of %s:%d as '%s'",
-                        pUStru->szAddr, pUStru->iPort, szUser );
+      {
+         if( ! strcmp( szWhy, "joined" ) )
+            leto_writelog( NULL, -1, "INFO: auth:// %s:%d joins the login of '%s'", pUStru->szAddr, pUStru->iPort, szUser );
+         else
+            leto_writelog( NULL, -1, "INFO: auth:// login of %s:%d as '%s'%s%s", pUStru->szAddr, pUStru->iPort, szUser,
+                           *szWhy ? " with " : "", szWhy );
+      }
    }
 #endif
 #if defined( LETO_TLS )

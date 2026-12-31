@@ -395,13 +395,15 @@ static int leto_authwFail( const char * szText, PHB_ITEM pError )
    return 1;
 }
 
-static HB_BOOL leto_authwCall( const char * szFunc, PHB_ITEM p1, PHB_ITEM p2, PHB_ITEM p3, PHB_ITEM * ppResult )
+static HB_BOOL leto_authwCall( const char * szFunc, PHB_ITEM p1, PHB_ITEM p2, PHB_ITEM p3, PHB_ITEM p4, PHB_ITEM * ppResult )
 {
    PHB_ITEM pName = hb_itemPutC( NULL, szFunc );
    HB_BOOL  fOk;
 
    *ppResult = NULL;
-   if( p3 )
+   if( p4 )
+      fOk = hb_vmTryEval( ppResult, pName, 4, p1, p2, p3, p4 );
+   else if( p3 )
       fOk = hb_vmTryEval( ppResult, pName, 3, p1, p2, p3 );
    else
       fOk = hb_vmTryEval( ppResult, pName, 1, p1 );
@@ -435,7 +437,7 @@ int main( int argc, char * argv[] )
    unsigned long   ulModule;
    char            szError[ 256 ];
    size_t          nIn, nPos, nLen;
-   PHB_ITEM        pItem, pResult, aArg[ 3 ];
+   PHB_ITEM        pItem, pResult, aArg[ 4 ] = { NULL, NULL, NULL, NULL };
    int             i;
 
 #if defined( HB_OS_WIN )
@@ -473,7 +475,7 @@ int main( int argc, char * argv[] )
    hb_gtSetDefault( "NUL" );
    hb_vmInit( HB_FALSE );
    pItem = hb_itemPutCL( NULL, ( const char * ) pModule, ulModule );
-   if( ! leto_authwCall( "LETO_AUTHLOAD", pItem, NULL, NULL, &pResult ) || ! pResult || ! HB_IS_POINTER( pResult ) )
+   if( ! leto_authwCall( "LETO_AUTHLOAD", pItem, NULL, NULL, NULL, &pResult ) || ! pResult || ! HB_IS_POINTER( pResult ) )
       return leto_authwFail( "module does not load", pResult );
    if( ! leto_authwHas( "OADS_AUTH_SERVER_V2" ) || ! leto_authwHas( "OADS_AUTH_VERIFY_V2" ) )
       return leto_authwFail( "module needs the functions OADS_AUTH_SERVER_V2() and OADS_AUTH_VERIFY_V2()", NULL );
@@ -488,7 +490,8 @@ int main( int argc, char * argv[] )
 
    aArg[ 0 ] = hb_itemPutCL( NULL, s_aIn + 1, 32 );
    nPos = 33;
-   for( i = 1; i < 3; i++ )
+   /* the fourth only if there is one: a module sees the difference by HB_ISSTRING() */
+   for( i = 1; i < 3 || ( i == 3 && nPos < nIn ); i++ )
    {
       if( nPos + 4 > nIn || ( nLen = HB_GET_LE_UINT32( s_aIn + nPos ) ) > nIn - nPos - 4 )
          return leto_authwFail( "question is not complete", NULL );
@@ -499,7 +502,7 @@ int main( int argc, char * argv[] )
       return leto_authwFail( "question is too long", NULL );
 
    if( ! leto_authwCall( s_aIn[ 0 ] == LETO_AUTHW_SERVER ? "OADS_AUTH_SERVER_V2" : "OADS_AUTH_VERIFY_V2",
-                         aArg[ 0 ], aArg[ 1 ], aArg[ 2 ], &pResult ) )
+                         aArg[ 0 ], aArg[ 1 ], aArg[ 2 ], aArg[ 3 ], &pResult ) )
       return leto_authwFail( "module stopped with an error", pResult );
    if( ! pResult || ! HB_IS_STRING( pResult ) || hb_itemGetCLen( pResult ) > LETO_AUTHW_OUT_MAX )
       return leto_authwFail( "module returned no text, or a too long one", NULL );

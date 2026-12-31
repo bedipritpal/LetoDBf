@@ -879,6 +879,10 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
       OADS_AUTH_VERIFY_V2( cNonce, cTranscript, cClientProof )   ==> cAnswer
          "OAUTH" + Chr( 1 ) + Chr( 1 = yes, 0 = no ) + I2Bin( Len( cUser ) ) + cUser
                  + I2Bin( Len( cPassword ) ) + cPassword
+   With 'Auth_Data' in letodb.ini both get a fourth parameter, cData: the content of the file
+   <cFirm>.dat in that folder, for example a key of this customer alone, encrypted as you like. If
+   there is no such file the parameter is missing, test it with HB_ISSTRING( cData ). So one module can
+   accept logins with and without a file. The file is read once per login, both calls get the same.
    These are the functions of auth:// in OpenADS ( version 2 ), a module for it works as it is. The
    older version 1 without a proof of the server ( OADS_AUTH_VERIFY ) is not supported.
    <cResolvedPath> is the path completed with 'DataPath'. The path is only told to the module: table
