@@ -70,6 +70,7 @@
 #define LETO_ERR_RESTORE     10
 #define LETO_ERR_TLS         11
 #define LETO_ERR_LINE        12
+#define LETO_ERR_OFF         13
 
 #define LETO_DBF
 #define LETO_CDX              0

@@ -923,6 +923,17 @@ The legacy make_vc.bat requires HB_PATH to point to Harbour.
    - Nothing changes to plain by itself: if tls:// is refused, or the certificate is not trusted, or has
      another name, LETO_CONNECT() gives -1 and LETO_CONNECT_ERR() is LETO_ERR_TLS ( 11 ).
    - LETOF_Line() ==> "tcp", "auth" or "tls", the kind of the current connection, "" without one.
+   - LETOF_LineAllow( cLine [, lAllow ] ) ==> lBefore. The program itself decides which kinds it may use,
+     whatever an address, a configuration file or the environment says. <cLine> is "tcp", "auth" or "tls",
+     anything else is a runtime error. Without the call all are allowed. Call it before the first
+     connection, for example to use only auth://:
+        LETOF_LineAllow( "tcp", .F. )
+        LETOF_LineAllow( "tls", .F. )
+     It is valid for the whole program with all threads, also for connections which are made without
+     LETO_CONNECT(): of a new thread, or for a table with "//host:port/" in its name. The server is not
+     even asked, and no other kind is taken instead: LETO_CONNECT() gives -1 with LETO_ERR_OFF ( 13 ),
+     LETOF_BeginMutual() gives "" with a text in LETOF_AuthError(), a table does not open ( error ).
+     Connections which are already there stay until they are closed. Nothing changes at the server.
    - LETOF_TlsCA( [ cFile ] ) ==> lDone. Must be called before the first tls://. <cFile> ( PEM ) has the
      certificates to trust, without it those of the system are used ( Linux only ). Only a program which calls it, or
      LETOF_BeginMutual(), needs OpenSSL, for tls:// it is 3.5 or newer.

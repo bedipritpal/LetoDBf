@@ -12,8 +12,13 @@
       as before. letodbf.log shows which file was used.
   * source/auth/letoauthw.c, include/letoauthf.h
     + The third text of a question to the module
+  * source/client/letocl.c, source/client/letomgmn.c, source/client/letoauthc.c,
+    source/client/leto1.c, include/letocl.h, include/rddleto.ch
+    + LETOF_LineAllow( "tcp" | "auth" | "tls" [, lAllow ] ): the program decides
+      which kinds of connections it uses, also those of threads and of tables
+      with an address. LETO_ERR_OFF. All are allowed without the call.
   * tests/auth_module.prg
-  + tests/test_auth_data.prg
+  + tests/test_auth_data.prg, tests/test_line_allow.prg
   * bin/letodb.ini, Readme.txt
 
 2026-12-30 10:59 UTC  Pritpal Bedi

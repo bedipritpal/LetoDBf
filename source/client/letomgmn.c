@@ -46,6 +46,7 @@
  */
 
 #include "rddleto.h"
+#include "letoline.h"
 
 /* Split objects intentionally contain functions used only by other objects. */
 #if defined( __GNUC__ ) || defined( __clang__ )
@@ -1314,6 +1315,28 @@ static void LETOF_LINE_impl( void )
 
    hb_retc_const( ! pConnection || pConnection->hSocket == HB_NO_SOCKET ? "" :
                   pConnection->pAuth ? "auth" : pConnection->pTls ? "tls" : "tcp" );
+}
+
+/* LETOF_LineAllow( cLine [, lAllow ] ) ==> lBefore. cLine is "tcp", "auth" or "tls" */
+HB_FUNC( LETOF_LINEALLOW )
+{
+   const char * szLine = hb_parcx( 1 );
+   int          iLine = ! hb_stricmp( szLine, "tcp" ) ? LETO_LINE_TCP : ! hb_stricmp( szLine, "auth" ) ? LETO_LINE_AUTH :
+                        ! hb_stricmp( szLine, "tls" ) ? LETO_LINE_TLS : 0;
+
+   if( iLine && ( hb_pcount() < 2 || HB_ISLOG( 2 ) ) )
+   {
+      HB_BOOL fBefore;
+
+      leto_mtxLock();
+      fBefore = leto_LineAllowed( iLine );
+      if( HB_ISLOG( 2 ) )
+         leto_LineAllow( iLine, hb_parl( 2 ) );
+      leto_mtxUnlock();
+      hb_retl( fBefore );
+   }
+   else  /* a slip must not leave something open */
+      hb_errRT_BASE( EG_ARG, 3012, NULL, HB_ERR_FUNCNAME, HB_ERR_ARGS_BASEPARAMS );
 }
 
 static void LETO_DISCONNECT_impl( void );

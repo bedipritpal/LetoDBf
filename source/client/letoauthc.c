@@ -58,6 +58,7 @@
 #include "rddleto.h"
 #include "letocl.h"
 #include "letoauth.h"
+#include "letoline.h"
 
 #if defined( LETO_AUTH ) && ! defined( __LETO_C_API__ )
 
@@ -253,6 +254,11 @@ HB_FUNC( LETOF_BEGINMUTUAL )
    if( ! hb_parclen( 1 ) || ! leto_authUrl( hb_parc( 1 ), szHost, sizeof( szHost ), &iPort, &szPath ) )
    {
       leto_authError( "address must be auth://host:port/path" );
+      return;
+   }
+   if( ! leto_LineAllowed( LETO_LINE_AUTH ) )
+   {
+      leto_authError( "auth:// is switched off by the program" );
       return;
    }
    ulPath = ( unsigned long ) strlen( szPath );

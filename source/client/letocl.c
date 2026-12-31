@@ -3054,6 +3054,23 @@ void leto_BeautifyPath( char * szPath, const char cReplace )
    }
 }
 
+/* LETO_LINE_* which the program does not want to use, for all its threads. Only
+   LETOF_LineAllow() sets it: no address, environment or .ini can change it. */
+static volatile int s_iLinesOff = 0;
+
+HB_BOOL leto_LineAllowed( int iLine )
+{
+   return ( s_iLinesOff & iLine ) == 0;
+}
+
+void leto_LineAllow( int iLine, HB_BOOL fAllow )
+{
+   if( fAllow )
+      s_iLinesOff &= ~iLine;
+   else
+      s_iLinesOff |= iLine;
+}
+
 #if defined( LETO_TLS )
 /* Asked for by tls:// or tcp://, else as another connection of the program to this
    server, else as is the default. */
@@ -3278,10 +3295,17 @@ int leto_Connect( const char * szAddress, const char * szUser, const char * szPa
        ( ( ( pConnection = leto_ConnectionFind( szAddr, iPort ) ) != NULL ) ||
          ( ( pConnection = leto_ConnectionNew( szAddr, iPort, szUser, szPass, iTimeOut, fZombieCheck, NULL, NULL, iLine ) ) != NULL ) ) )
    {
+      int iIs = pConnection->pAuth ? LETO_LINE_AUTH : pConnection->pTls ? LETO_LINE_TLS : LETO_LINE_TCP;
+
       /* never pretend that an existing connection is what was asked for */
-      if( iLine && ( pConnection->pAuth ? LETO_LINE_AUTH : pConnection->pTls ? LETO_LINE_TLS : LETO_LINE_TCP ) != iLine )
+      if( iLine && iIs != iLine )
       {
          leto_ConnectResult( LETO_ERR_LINE );
+         return -1;
+      }
+      if( ! leto_LineAllowed( iIs ) )  /* made before it was switched off */
+      {
+         leto_ConnectResult( LETO_ERR_OFF );
          return -1;
       }
       if( iTimeOut > -2 )  /* -2 == not determined */
@@ -4951,6 +4975,26 @@ void LetoConnectionOpen( LETOCONNECTION * pConnection, const char * szAddr, int 
 #if defined( LETO_AUTH )
    if( ! pConnection->pAuthLogin && ! pConnection->iLine )
       pConnection->pAuthLogin = leto_AuthSource( pConnection, szAddr, iPort );
+#endif
+   /* All connections come through here: of LETO_CONNECT(), of a thread, for a table with
+      an address, and again after a loss. A login by auth:// was asked before it began. */
+   if( ! pConnection->pAuth )
+   {
+      int iLine = pConnection->pAuthLogin ? LETO_LINE_AUTH : pConnection->iLine;
+
+      if( ! iLine )
+#if defined( LETO_TLS )
+         iLine = leto_LineSource( pConnection, szAddr, iPort );
+#else
+         iLine = LETO_LINE_TCP;
+#endif
+      if( ! leto_LineAllowed( iLine ) )
+      {
+         pConnection->iConnectRes = LETO_ERR_OFF;
+         return;
+      }
+   }
+#if defined( LETO_AUTH )
    if( pConnection->pAuth )  /* line of LETOF_CompleteAuth() */
    {
       hSocket = leto_pAuthApi->socket( ( LETOAUTH * ) pConnection->pAuth );

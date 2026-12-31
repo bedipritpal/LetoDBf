@@ -459,6 +459,8 @@ extern HB_EXPORT void LetoConnectionOpen( LETOCONNECTION * pConnection, const ch
 extern HB_EXPORT LETOCONNECTION * LetoConnectionNew( const char * szAddr, int iPort, const char * szUser, const char * szPass, int iTimeOut, HB_BOOL fZombieCheck );
 extern HB_EXPORT LETOCONNECTION * LetoConnectionNewAuth( void * pAuth, void * pLogin, const char * szAddr, int iPort );
 extern HB_SOCKET leto_ipConnect( const char * szHost, int iPort, int iTimeOut, LETOCONNECTION * pConnection );
+extern HB_BOOL leto_LineAllowed( int iLine );                /* LETO_LINE_*, see letoline.h */
+extern void leto_LineAllow( int iLine, HB_BOOL fAllow );
 extern HB_EXPORT void LetoConnectionClose( LETOCONNECTION * pConnection );
 extern HB_EXPORT void LetoConnectionReset( LETOCONNECTION * pConnection, const char * szAddr, int iPort );
 extern HB_EXPORT const char * LetoGetServerVer( LETOCONNECTION * pConnection );

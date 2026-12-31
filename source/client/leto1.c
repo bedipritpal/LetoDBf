@@ -216,6 +216,9 @@ static const char * leto_ConnectResText( int iResult )
       case LETO_ERR_LINE:
          szResult = "server already connected in another way (tcp, auth, tls)";
          break;
+      case LETO_ERR_OFF:
+         szResult = "tcp, auth or tls switched off by program";
+         break;
       case 0:
          szResult = "connection ok";
          break;
